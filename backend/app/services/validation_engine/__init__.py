@@ -272,11 +272,15 @@ def get_validation_status(
         isinstance(q, dict) and q.get("reason") for q in queue
     ):
         queue_source = "cash_bridge_residual"
+    from app.services.close_context.freeze_blob_service import get_freeze_rebuild_status
+
+    freeze_rebuild = get_freeze_rebuild_status(organization_id, as_of_period)
     return {
         "organization_id": str(organization_id),
         "as_of_period": as_of_period,
         "freeze_status": blob.status if blob else None,
         "freeze_built_at": blob.built_at.isoformat() if blob and blob.built_at else None,
+        "freeze_rebuild": freeze_rebuild,
         "validation_allow": allow,
         "allowed": bool(allow and allow.get("allowed")),
         "mapping_queue": queue,
