@@ -937,12 +937,20 @@ def sync_mapping_queue_from_gl_actuals(
     period_start = date(year, month, 1)
     period_end = date(year, month, monthrange(year, month)[1])
 
+    from app.services.reporting.account_maps import load_account_maps
+    from app.services.reporting.gl_income_statement import classify_gl_line
+
+    saved_maps = load_account_maps(db, organization_id)
     rows = db.execute(
         select(
             GlActual.account_number,
             GlActual.account_name,
             GlActual.statement,
+            GlActual.statement_category,
             GlActual.category,
+            GlActual.account_group,
+            GlActual.expense_type,
+            GlActual.department,
             func.coalesce(func.sum(GlActual.amount), 0),
         )
         .where(
@@ -955,14 +963,45 @@ def sync_mapping_queue_from_gl_actuals(
             GlActual.account_number,
             GlActual.account_name,
             GlActual.statement,
+            GlActual.statement_category,
             GlActual.category,
+            GlActual.account_group,
+            GlActual.expense_type,
+            GlActual.department,
         )
     ).all()
 
     items: list[dict[str, Any]] = []
-    for account_number, account_name, statement, category, amount in rows:
+    for (
+        account_number,
+        account_name,
+        statement,
+        statement_category,
+        category,
+        account_group,
+        expense_type,
+        department,
+        amount,
+    ) in rows:
         acct = str(account_number or "").strip()
         if not acct:
+            continue
+        if saved_maps.get(acct):
+            continue
+        # Same placement rules as the P&L build — don't queue G&A/etc. just because
+        # the narrower `category` column is blank (e.g. rent 6510 with account_group set).
+        natural = classify_gl_line(
+            {
+                "statement": statement,
+                "statement_category": statement_category,
+                "category": category,
+                "account_group": account_group,
+                "expense_type": expense_type,
+                "department": department,
+                "account_name": account_name,
+            }
+        )
+        if natural and natural != "unmapped":
             continue
         if not _gl_row_needs_mapping(
             statement=statement, category=category, account_name=account_name
