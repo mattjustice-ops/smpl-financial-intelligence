@@ -76,6 +76,43 @@ def test_schedule_auto_freeze_skips_fail_without_thread() -> None:
     assert queued is False
 
 
+def test_enqueue_freeze_rebuild_is_idempotent(monkeypatch) -> None:
+    import uuid
+
+    from app.services.close_context import freeze_blob_service as fbs
+
+    org_id = uuid.uuid4()
+    started: list[dict] = []
+
+    def _fake_thread(*, target, kwargs, name, daemon):  # noqa: ANN001
+        started.append({"name": name, "kwargs": kwargs})
+        return SimpleNamespace(start=lambda: None)
+
+    monkeypatch.setattr(fbs.threading, "Thread", _fake_thread)
+    first = fbs.enqueue_freeze_rebuild(
+        org_id,
+        as_of_period="2026-07",
+        start_period="2026-01",
+        end_period="2026-12",
+    )
+    second = fbs.enqueue_freeze_rebuild(
+        org_id,
+        as_of_period="2026-07",
+        start_period="2026-01",
+        end_period="2026-12",
+    )
+    assert first["status"] == "queued"
+    assert second["status"] == "queued"
+    assert first["started_at"] == second["started_at"]
+    assert len(started) == 1
+    status = fbs.get_freeze_rebuild_status(org_id, "2026-07")
+    assert status["status"] == "queued"
+    # Clear so other tests do not see leftover in-process state.
+    key = fbs._org_period_key(org_id, "2026-07")
+    with fbs._auto_freeze_lock:
+        fbs._auto_freeze_state.pop(key, None)
+
+
 def test_refreeze_keeps_wording_and_clears_reviews() -> None:
     sections: dict = {"kpis": True}
     keep_owner_sections(
@@ -102,6 +139,83 @@ def test_refreeze_keeps_wording_and_clears_reviews() -> None:
     assert sections["commentary"]["history"]["mom|income_statement|revenue"][0]["text"] == "Revenue moved."
     assert sections["commentary"]["reviews"] == {}
     assert "approval" not in sections["commentary"]
+
+
+def test_validation_refreeze_returns_202_without_inline_build(monkeypatch) -> None:
+    """Close Engine Update dataset must enqueue and return immediately (202)."""
+    import json
+    import uuid
+
+    from fastapi import HTTPException
+
+    from app.api import validation_engine_routes as routes
+
+    org_id = uuid.uuid4()
+    db = MagicMock()
+    build_calls: list[object] = []
+
+    monkeypatch.setattr(
+        routes,
+        "get_organization_or_404",
+        lambda _db, oid: SimpleNamespace(id=oid, name="Demo"),
+    )
+    monkeypatch.setattr(
+        routes,
+        "get_validation_status",
+        lambda _db, oid, period: {
+            "organization_id": str(oid),
+            "as_of_period": period,
+            "allowed": False,
+            "freeze_status": "COMPLETE",
+            "freeze_built_at": "2026-11-24T12:00:00+00:00",
+            "freeze_rebuild": {"status": "queued", "started_at": "2026-12-01T20:00:00+00:00", "error": None},
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.reporting.org_reporting_settings.review_reporting_window",
+        lambda _db, _org, as_of_period=None: ("2026-07", "2026-01", "2026-12", None, None),
+    )
+
+    def _enqueue(organization_id, **kwargs):  # noqa: ANN001
+        return {"status": "queued", "started_at": "2026-12-01T20:00:00+00:00", "error": None}
+
+    def _build(*_a, **_k):  # noqa: ANN001
+        build_calls.append(1)
+        raise AssertionError("inline build must not run on POST /freeze")
+
+    monkeypatch.setattr(
+        "app.services.close_context.freeze_blob_service.enqueue_freeze_rebuild",
+        _enqueue,
+    )
+    monkeypatch.setattr(
+        "app.services.close_context.freeze_blob_service.build_and_store_freeze_blob",
+        _build,
+    )
+
+    resp = routes.validation_refreeze(
+        organization_id=org_id, as_of_period="2026-07", db=db
+    )
+    assert resp.status_code == 202
+    payload = json.loads(resp.body.decode("utf-8"))
+    assert payload["freeze_rebuild"]["status"] == "queued"
+    assert build_calls == []
+
+    monkeypatch.setattr(
+        routes,
+        "get_validation_status",
+        lambda *_a, **_k: {
+            "organization_id": str(org_id),
+            "as_of_period": "2026-07",
+            "allowed": True,
+        },
+    )
+    try:
+        routes.validation_refreeze(
+            organization_id=org_id, as_of_period="2026-07", db=db
+        )
+        raise AssertionError("expected 409 when month is finalized")
+    except HTTPException as exc:
+        assert exc.status_code == 409
 
 
 def test_prewarm_isolates_per_org_failures(monkeypatch) -> None:

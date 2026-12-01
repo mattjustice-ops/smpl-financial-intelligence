@@ -1236,7 +1236,14 @@
         if (v == null) complete = false;
         else if (sum != null) sum += v;
       });
-      var arrTie = complete ? calculatedTie([[sum, calculatedNum(ending)]]) : null;
+      // Within-month identity is not enough — prior ending must equal this beginning (A1).
+      var checks = [];
+      if (complete) checks.push([sum, calculatedNum(ending)]);
+      if (idx > 0 && beginning != null && wf.Ending) {
+        var priorEnd = calculatedNum(wf.Ending[idx - 1]);
+        if (priorEnd != null) checks.push([priorEnd, calculatedNum(beginning)]);
+      }
+      var arrTie = checks.length ? calculatedTie(checks) : null;
       return arrTie || calculatedStatus("Built", "ve-ok");
     }
     if (line.name === "Customer ARR history") {
@@ -1332,20 +1339,30 @@
 
   function renderFreezeHtml(st) {
     var s = (st && st.status) || {};
+    var rebuild = s.freeze_rebuild || {};
+    var rebuildBusy = rebuild.status === "queued" || rebuild.status === "running";
     var allowOk = !!(s.validation_allow && s.validation_allow.allowed);
     var freezeOk = s.freeze_status === "COMPLETE" || s.freeze_status === "STALE";
     var month = monthTitle(closeMonth());
     var freezeWhen = freezeOk ? month + " · Built " + datasetBuilt(s.freeze_built_at) : "No dataset for " + month + " yet";
     var pack = getEvidencePack() || {};
+    var busy = !!(st && st.freezeBusy) || rebuildBusy;
+    var note =
+      (st && st.freezeNote) ||
+      (rebuild.status === "failed" && rebuild.error
+        ? String(rebuild.error)
+        : rebuildBusy
+          ? "Building the dataset from the current books. This can take several minutes."
+          : "");
     return '<div class="card-title" style="margin-bottom:12px">Freeze pack</div>' +
       '<div class="slide-sub" style="margin-top:0">This is the dataset the commentary and the deck read. Build it after tie-out. A later load does not change this pack until you build it again.</div>' +
       '<div class="card"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><strong>' + esc(freezeWhen) + '</strong>' +
       '<button type="button" class="ai-global-btn ve-allow-btn" id="veRefreezeBtn"' +
-      (st && st.freezeBusy || allowOk ? " disabled" : "") + ">" +
-      (st && st.freezeBusy ? "Updating the dataset…" : "Update dataset") +
+      (busy || allowOk ? " disabled" : "") + ">" +
+      (busy ? "Updating the dataset…" : "Update dataset") +
       "</button></div>" +
       (allowOk ? '<p class="ve-foot" style="margin-top:8px">This month is finalized. Unclose it on Approval before updating the dataset.</p>' : "") +
-      (st && st.freezeNote ? '<p class="ve-foot" style="margin-top:8px">' + esc(st.freezeNote) + "</p>" : "") +
+      (note ? '<p class="ve-foot" style="margin-top:8px">' + esc(note) + "</p>" : "") +
       "</div>" +
       '<div class="card" style="margin-top:14px"><div class="card-title">AI fidelity (Evidence Pack)</div>' +
       '<div class="smpl-cont-grid">' +
@@ -2528,8 +2545,10 @@
       if (refreezeBtn) {
         refreezeBtn.onclick = function () {
           if (st.freezeBusy) return;
+          var rebuild = st.status && st.status.freeze_rebuild;
+          if (rebuild && (rebuild.status === "queued" || rebuild.status === "running")) return;
           st.freezeBusy = true;
-          st.freezeNote = "";
+          st.freezeNote = "Building the dataset from the current books. This can take several minutes.";
           paintValidationPanel(area);
           var beforeBuilt = st.status && st.status.freeze_built_at;
           postRefreeze()
@@ -2822,6 +2841,61 @@
       });
   }
 
+  var FREEZE_POLL_MS = 3000;
+  var FREEZE_POLL_MAX_MS = 30 * 60 * 1000;
+
+  function delayMs(ms) {
+    return new Promise(function (resolve) {
+      setTimeout(resolve, ms);
+    });
+  }
+
+  function pollFreezeRebuild(beforeBuilt) {
+    var started = Date.now();
+    function once() {
+      if (Date.now() - started > FREEZE_POLL_MAX_MS) {
+        return Promise.reject(
+          new Error(
+            "Dataset update is still running after 30 minutes. Check status again or contact ops."
+          )
+        );
+      }
+      return fetchValidationStatus().then(function (next) {
+        if (!next) {
+          return delayMs(FREEZE_POLL_MS).then(once);
+        }
+        var rebuild = next.freeze_rebuild || {};
+        if (rebuild.status === "failed") {
+          return Promise.reject(
+            new Error(rebuild.error || "The dataset could not be updated.")
+          );
+        }
+        var built = next.freeze_built_at;
+        var advanced = !!(built && built !== beforeBuilt);
+        if (
+          advanced &&
+          (next.freeze_status === "COMPLETE" || next.freeze_status === "STALE")
+        ) {
+          refreshValidatedStamp();
+          notePublication();
+          return next;
+        }
+        if (rebuild.status === "idle") {
+          if (Date.now() - started < 15000) {
+            return delayMs(FREEZE_POLL_MS).then(once);
+          }
+          return Promise.reject(
+            new Error(
+              "The dataset update finished without a new pack. Try Update dataset again."
+            )
+          );
+        }
+        return delayMs(FREEZE_POLL_MS).then(once);
+      });
+    }
+    return once();
+  }
+
   function postRefreeze() {
     var oid = orgId();
     if (!oid) return Promise.reject(new Error("No organization is loaded."));
@@ -2829,13 +2903,14 @@
     if (current && (current.allowed || (current.monthly_align && current.monthly_align.allow))) {
       return Promise.reject(new Error("This month is finalized. Unclose it before updating the dataset."));
     }
+    var beforeBuilt = current && current.freeze_built_at;
     var url =
       apiBase() +
       "/validation-engine/freeze?organization_id=" +
       encodeURIComponent(oid) +
       "&as_of_period=" +
       encodeURIComponent(closeMonth());
-    return fetch(url, { method: "POST", credentials: "include" }).then(function (response) {
+    return fetch(url, { method: "POST", credentials: "include", cache: "no-store" }).then(function (response) {
       return response.text().then(function (raw) {
         var body = {};
         if (raw) {
@@ -2850,6 +2925,14 @@
           throw new Error(typeof detail === "string" && detail ? detail : "The dataset could not be updated.");
         }
         global.SMPL_VALIDATION_STATUS = body;
+        var rebuild = body.freeze_rebuild || {};
+        if (
+          response.status === 202 ||
+          rebuild.status === "queued" ||
+          rebuild.status === "running"
+        ) {
+          return pollFreezeRebuild(beforeBuilt);
+        }
         refreshValidatedStamp();
         notePublication();
         return body;

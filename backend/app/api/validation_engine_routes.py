@@ -6,7 +6,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -91,10 +91,18 @@ def validation_status(
             return seed_demo_mapping_queue_if_empty(db, organization_id, as_of_period)
         except ValueError as exc:
             if str(exc) == "no_freeze_pack":
+                from app.services.close_context.freeze_blob_service import (
+                    get_freeze_rebuild_status,
+                )
+
                 return {
                     "organization_id": str(organization_id),
                     "as_of_period": as_of_period,
                     "freeze_status": None,
+                    "freeze_built_at": None,
+                    "freeze_rebuild": get_freeze_rebuild_status(
+                        organization_id, as_of_period
+                    ),
                     "allowed": False,
                     "mapping_queue": [],
                     "mapping_open_count": 0,
@@ -291,10 +299,13 @@ def validation_refreeze(
     organization_id: uuid.UUID = Query(...),
     as_of_period: str = Query(..., min_length=7, max_length=7),
     db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """Rebuild the close dataset from the current books."""
-    from app.services.close_context.freeze_blob_service import build_and_store_freeze_blob
-    from app.services.reporting.as_of_period import bind_as_of_period, reset_as_of_period
+) -> JSONResponse:
+    """Enqueue a close-dataset rebuild (async — poll GET /status for freeze_rebuild).
+
+    Full packs take minutes; holding the Vercel proxy open hits FUNCTION_INVOCATION_TIMEOUT.
+    Railway builds in the background; Close Engine polls until freeze_built_at advances.
+    """
+    from app.services.close_context.freeze_blob_service import enqueue_freeze_rebuild
     from app.services.reporting.org_reporting_settings import review_reporting_window
 
     org = get_organization_or_404(db, organization_id)
@@ -307,10 +318,8 @@ def validation_refreeze(
             status_code=409,
             detail="This month is finalized. Unclose it before updating the dataset.",
         )
-    token = bind_as_of_period(chosen)
     try:
-        build_and_store_freeze_blob(
-            db,
+        enqueue_freeze_rebuild(
             organization_id,
             as_of_period=chosen,
             start_period=start_period,
@@ -321,9 +330,8 @@ def validation_refreeze(
             status_code=503,
             detail=f"The dataset could not be updated. {type(exc).__name__}",
         ) from exc
-    finally:
-        reset_as_of_period(token)
-    return get_validation_status(db, organization_id, chosen)
+    payload = get_validation_status(db, organization_id, chosen)
+    return JSONResponse(status_code=202, content=payload)
 
 
 class CommentaryAnalysis(BaseModel):

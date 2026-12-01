@@ -25,10 +25,12 @@ logger = logging.getLogger(__name__)
 
 BlobStatus = Literal["COMPLETE", "STALE"]
 ContextSource = Literal["freeze", "live"]
+FreezeRebuildState = Literal["idle", "queued", "running", "failed"]
 
 _AUTO_FREEZE_DEBOUNCE_SECONDS = 120
 _auto_freeze_lock = threading.Lock()
-_auto_freeze_inflight: set[str] = set()
+# org:period → {status, started_at, error}. Success clears the entry (idle).
+_auto_freeze_state: dict[str, dict[str, Any]] = {}
 
 
 @dataclass
@@ -352,6 +354,65 @@ def _recent_complete_exists(
     return age < within_seconds
 
 
+def get_freeze_rebuild_status(
+    organization_id: uuid.UUID,
+    as_of_period: str,
+) -> dict[str, Any]:
+    """In-memory rebuild status for Close Engine polling (idle when no job)."""
+    key = _org_period_key(organization_id, as_of_period)
+    with _auto_freeze_lock:
+        state = _auto_freeze_state.get(key)
+        if not state:
+            return {"status": "idle", "started_at": None, "error": None}
+        return {
+            "status": state.get("status") or "idle",
+            "started_at": state.get("started_at"),
+            "error": state.get("error"),
+        }
+
+
+def enqueue_freeze_rebuild(
+    organization_id: uuid.UUID,
+    *,
+    as_of_period: str,
+    start_period: str,
+    end_period: str,
+) -> dict[str, Any]:
+    """Enqueue a background freeze rebuild for Close Engine Update dataset.
+
+    Idempotent for the same (org, period): if already queued/running, returns
+    the existing status without starting a second thread. No validation debounce.
+    """
+    period = to_period(as_of_period)
+    key = _org_period_key(organization_id, period)
+    with _auto_freeze_lock:
+        existing = _auto_freeze_state.get(key)
+        if existing and existing.get("status") in ("queued", "running"):
+            return {
+                "status": existing.get("status") or "running",
+                "started_at": existing.get("started_at"),
+                "error": existing.get("error"),
+            }
+        started_at = _utcnow().isoformat()
+        _auto_freeze_state[key] = {
+            "status": "queued",
+            "started_at": started_at,
+            "error": None,
+        }
+    threading.Thread(
+        target=_run_auto_freeze_job,
+        kwargs={
+            "organization_id": organization_id,
+            "as_of_period": period,
+            "start_period": start_period,
+            "end_period": end_period,
+        },
+        name=f"freeze-rebuild-{period}",
+        daemon=True,
+    ).start()
+    return get_freeze_rebuild_status(organization_id, period)
+
+
 def _run_auto_freeze_job(
     organization_id: uuid.UUID,
     *,
@@ -363,6 +424,13 @@ def _run_auto_freeze_job(
     from app.services.reporting.as_of_period import bind_as_of_period, reset_as_of_period
 
     key = _org_period_key(organization_id, as_of_period)
+    with _auto_freeze_lock:
+        prior = _auto_freeze_state.get(key) or {}
+        _auto_freeze_state[key] = {
+            "status": "running",
+            "started_at": prior.get("started_at") or _utcnow().isoformat(),
+            "error": None,
+        }
     db = SessionLocal()
     token = bind_as_of_period(as_of_period)
     try:
@@ -374,21 +442,28 @@ def _run_auto_freeze_job(
             end_period=end_period,
         )
         logger.info(
-            "Auto-freeze COMPLETE for org=%s period=%s",
+            "Freeze rebuild COMPLETE for org=%s period=%s",
             organization_id,
             as_of_period,
         )
-    except Exception:
+        with _auto_freeze_lock:
+            _auto_freeze_state.pop(key, None)
+    except Exception as exc:
         logger.exception(
-            "Auto-freeze failed for org=%s period=%s (non-blocking)",
+            "Freeze rebuild failed for org=%s period=%s",
             organization_id,
             as_of_period,
         )
+        with _auto_freeze_lock:
+            prior = _auto_freeze_state.get(key) or {}
+            _auto_freeze_state[key] = {
+                "status": "failed",
+                "started_at": prior.get("started_at"),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
     finally:
         reset_as_of_period(token)
         db.close()
-        with _auto_freeze_lock:
-            _auto_freeze_inflight.discard(key)
 
 
 def schedule_auto_freeze_after_validation(
@@ -417,23 +492,13 @@ def schedule_auto_freeze_after_validation(
                 period,
             )
             return False
-        key = _org_period_key(organization_id, period)
-        with _auto_freeze_lock:
-            if key in _auto_freeze_inflight:
-                return False
-            _auto_freeze_inflight.add(key)
-        threading.Thread(
-            target=_run_auto_freeze_job,
-            kwargs={
-                "organization_id": organization_id,
-                "as_of_period": period,
-                "start_period": start_period,
-                "end_period": end_period,
-            },
-            name=f"auto-freeze-{period}",
-            daemon=True,
-        ).start()
-        return True
+        status = enqueue_freeze_rebuild(
+            organization_id,
+            as_of_period=period,
+            start_period=start_period,
+            end_period=end_period,
+        )
+        return status.get("status") in ("queued", "running")
     except Exception:
         logger.exception("Failed to schedule auto-freeze for org=%s", organization_id)
         return False
