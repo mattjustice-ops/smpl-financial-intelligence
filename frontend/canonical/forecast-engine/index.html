@@ -5096,7 +5096,7 @@ function fcOvHistArrRow(period) {
 }
 
 const FC_OV_FIELDS = {
-  eop: 'ending ARR', nn: 'net new ARR', rev: 'revenue', ebitda: 'EBITDA', opex: 'OpEx',
+  eop: 'ending ARR', nn: 'net new ARR', rev: 'revenue', ebitda: 'EBITDA', cogs: 'cost of revenue', opex: 'OpEx',
   mkt: 'marketing spend', mqls: 'MQLs', cash: 'cash', hc: 'headcount',
 };
 
@@ -5119,6 +5119,7 @@ function fcOvPriorYear(year) {
     nn: arr.map(r => (r ? r.nn : null)),
     rev: isRows.map(r => (r ? num(r.revenue) : null)),
     ebitda: isRows.map(r => (r ? num(r.ebitda) : null)),
+    cogs: isRows.map(r => (r ? num(r.cogs) : null)),
     opex: isRows.map(r => {
       if (!r) return null;
       if (r.total_opex != null) return Number(r.total_opex);
@@ -5166,6 +5167,7 @@ function buildFcYoyCompare() {
     nn: ALL_P.map(p => fcArrComponent(p, 'nn')),
     rev: ALL_P.map(p => { const is = isOf(p); return is && is.revenue != null ? Number(is.revenue) : null; }),
     ebitda: ALL_P.map(p => { const is = isOf(p); return is && is.ebitda != null ? Number(is.ebitda) : null; }),
+    cogs: ALL_P.map(p => { const is = isOf(p); return is && is.cogs != null ? Number(is.cogs) : null; }),
     opex: ALL_P.map(p => {
       const is = isOf(p);
       if (!is) return null;
@@ -5437,6 +5439,7 @@ function paintFcOverviewCharts() {
   mkLine('ovNnC', 'nn', 'sum', 'm');
   mkLine('ovRevC', 'rev', 'sum', 'm');
   mkLine('ovEbitdaC', 'ebitda', 'sum', 'm');
+  mkLine('ovCogsC', 'cogs', 'sum', 'm');
   mkLine('ovOpexC', 'opex', 'sum', 'm');
   mkLine('ovMktC', 'mkt', 'sum', 'm');
   mkLine('ovMqlC', 'mqls', 'sum', 'n');
@@ -5552,6 +5555,11 @@ function renderOverview(area) {
         <div class="ov-card-title">EBITDA</div>
         <div class="ov-card-sub">${grainQ ? 'Quarter total' : 'Monthly'} · from Income Statement</div>
         <div class="chart-wrap"><canvas id="ovEbitdaC"></canvas></div>
+      </div>
+      <div class="ov-card">
+        <div class="ov-card-title">Cost of revenue</div>
+        <div class="ov-card-sub">${grainQ ? 'Quarter total' : 'Monthly'} · hosting + delivery COGS</div>
+        <div class="chart-wrap"><canvas id="ovCogsC"></canvas></div>
       </div>
       <div class="ov-card">
         <div class="ov-card-title">Operating expenses</div>

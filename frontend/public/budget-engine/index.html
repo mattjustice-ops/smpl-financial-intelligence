@@ -7648,7 +7648,7 @@ function tsIsRow(period) {
   return null;
 }
 
-const BUDGET_YOY_FIELDS = ['eop', 'nn', 'rev', 'ebitda', 'opex', 'mkt', 'mqls', 'cash', 'hc'];
+const BUDGET_YOY_FIELDS = ['eop', 'nn', 'rev', 'ebitda', 'cogs', 'opex', 'mkt', 'mqls', 'cash', 'hc'];
 
 /** Loaded marketing funnel totals for a month; null when not loaded. */
 function loadedFunnel(p) {
@@ -7709,6 +7709,7 @@ function budgetPriorYear(year) {
     nn: ps.map((p) => { const r = hist(p); return r && r.nn != null ? r.nn : null; }),
     rev: ps.map((p) => isVal(p, 'revenue')),
     ebitda: ps.map((p) => isVal(p, 'ebitda')),
+    cogs: ps.map((p) => isVal(p, 'cogs')),
     opex: ps.map((p) => isVal(p, 'total_opex')),
     mkt: ps.map(programs),
     mqls: ps.map(outlookMqls),
@@ -7751,7 +7752,8 @@ function buildYoyCompare() {
       cashOpen: fy27Cfs[BUD_P[0]] && fy27Cfs[BUD_P[0]].beginning_cash != null ? fy27Cfs[BUD_P[0]].beginning_cash : null,
       hcOpen: hc[BUD_P[0]] && hc[BUD_P[0]].bopTotal != null ? hc[BUD_P[0]].bopTotal : null,
       eop: BUD_P.map(p => plan[p].eop), nn: BUD_P.map(p => plan[p].nn), rev: BUD_P.map(p => is[p].revenue),
-      hc: BUD_P.map(p => hc[p].headsTotal), ebitda: BUD_P.map(p => is[p].ebitda), opex: BUD_P.map(p => is[p].opex),
+      hc: BUD_P.map(p => hc[p].headsTotal), ebitda: BUD_P.map(p => is[p].ebitda), cogs: BUD_P.map(p => is[p].cogs),
+      opex: BUD_P.map(p => is[p].opex),
       mkt: BUD_P.map(p => gtm[p].spend), mqls: BUD_P.map(p => gtm[p].mqls), cash: BUD_P.map(p => fy27Cfs[p].ending_cash),
     },
   ];
@@ -7915,6 +7917,7 @@ function paintOverviewCharts() {
   mkLine('ovNnC', 'nn', 'sum', 'm');
   mkLine('ovRevC', 'rev', 'sum', 'm');
   mkLine('ovEbitdaC', 'ebitda', 'sum', 'm');
+  mkLine('ovCogsC', 'cogs', 'sum', 'm');
   mkLine('ovOpexC', 'opex', 'sum', 'm');
   mkLine('ovMktC', 'mkt', 'sum', 'm');
   mkLine('ovMqlC', 'mqls', 'sum', 'n');
@@ -8019,6 +8022,11 @@ function renderOverview() {
         <div class="ov-card-title">EBITDA</div>
         <div class="ov-card-sub">${grainQ ? 'Quarter total' : 'Monthly'} · from Income Statement</div>
         <div class="chart-wrap"><canvas id="ovEbitdaC"></canvas></div>
+      </div>
+      <div class="ov-card">
+        <div class="ov-card-title">Cost of revenue</div>
+        <div class="ov-card-sub">${grainQ ? 'Quarter total' : 'Monthly'} · hosting + delivery COGS</div>
+        <div class="chart-wrap"><canvas id="ovCogsC"></canvas></div>
       </div>
       <div class="ov-card">
         <div class="ov-card-title">Operating expenses</div>
