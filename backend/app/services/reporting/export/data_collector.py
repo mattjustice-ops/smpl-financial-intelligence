@@ -622,6 +622,7 @@ def collect_copilot_bundle(
     as_of_period: str | None = None,
     focus_period: str | None = None,
     lightweight: bool = True,
+    include_gl_detail: bool = True,
     **dashboard_filters,
 ) -> ReportingBundle:
     """Interactive Copilot metrics.
@@ -629,6 +630,9 @@ def collect_copilot_bundle(
     Default lightweight=True skips GL/headcount/drilldown/marketing so live
     fallback stays demo-fast when no freeze pack exists. Heavy extras remain
     available for offline / batch callers with lightweight=False.
+
+    Close-time hydrate uses lightweight=False with include_gl_detail=False so
+    MD&A can reuse the pack without a full-org gl_actuals SELECT * on click.
     """
     start = to_period(start_period)
     end = to_period(end_period)
@@ -657,7 +661,8 @@ def collect_copilot_bundle(
     )
 
     bundle.headcount = _load_headcount(db, organization_id, focus, focus)
-    bundle.gl_detail = _load_gl_detail(db, organization_id, focus, focus)
+    if include_gl_detail:
+        bundle.gl_detail = _load_gl_detail(db, organization_id, focus, focus)
 
     drill_filters = {
         k: v

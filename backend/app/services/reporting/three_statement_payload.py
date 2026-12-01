@@ -1357,9 +1357,12 @@ def build_outlook_api_payload(
     )
     compiled: dict[str, Any] = {"bookings": None, "deferred": None, "wrote": False}
     if compile:
+        from app.services.close_context.freeze_blob_service import enqueue_close_hydrate
         from app.services.warehouse.compile_schedules import compile_close_month
 
         compiled = compile_close_month(db, organization_id, as_of)
+        # Table Update: hydrate freeze + MD&A artifacts in the background.
+        enqueue_close_hydrate(db, organization_id, as_of_period=as_of)
 
     active = get_active_forecast_version(db, org)
     outlook = build_unified_outlook_payload(

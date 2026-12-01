@@ -2969,6 +2969,19 @@
         }
         global.SMPL_VALIDATION_STATUS = body;
         var rebuild = body.freeze_rebuild || {};
+        // Fresh COMPLETE pack was stamped — no wait.
+        if (
+          response.status === 200 ||
+          rebuild.stamped ||
+          (rebuild.status === "idle" &&
+            body.freeze_status === "COMPLETE" &&
+            body.freeze_built_at &&
+            body.freeze_built_at === beforeBuilt)
+        ) {
+          refreshValidatedStamp();
+          notePublication();
+          return body;
+        }
         if (
           response.status === 202 ||
           rebuild.status === "queued" ||

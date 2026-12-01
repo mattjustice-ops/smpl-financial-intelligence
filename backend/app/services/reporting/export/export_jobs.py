@@ -611,7 +611,12 @@ def progress_stages_for_job(job: ExportJob) -> list[dict[str, Any]]:
         word in message for word in ("generating", "prompt", "building", "rendering", "filling", "export failed")
     )
     loading = "three-statement" in message or "cash bridge" in message or "loading" in message
-    collecting = "collecting" in message or "starting" in message
+    collecting = (
+        "collecting" in message
+        or "starting" in message
+        or "frozen close" in message
+        or "using frozen" in message
+    )
     queued = status == "queued" or message in ("", "queued") or message.startswith("queued")
     if deck:
         if filling:

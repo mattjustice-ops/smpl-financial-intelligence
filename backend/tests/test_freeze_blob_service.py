@@ -94,12 +94,14 @@ def test_enqueue_freeze_rebuild_is_idempotent(monkeypatch) -> None:
         as_of_period="2026-07",
         start_period="2026-01",
         end_period="2026-12",
+        force=True,
     )
     second = fbs.enqueue_freeze_rebuild(
         org_id,
         as_of_period="2026-07",
         start_period="2026-01",
         end_period="2026-12",
+        force=True,
     )
     assert first["status"] == "queued"
     assert second["status"] == "queued"
@@ -111,6 +113,31 @@ def test_enqueue_freeze_rebuild_is_idempotent(monkeypatch) -> None:
     key = fbs._org_period_key(org_id, "2026-07")
     with fbs._auto_freeze_lock:
         fbs._auto_freeze_state.pop(key, None)
+
+
+def test_enqueue_freeze_rebuild_stamps_fresh_complete(monkeypatch) -> None:
+    import uuid
+
+    from app.services.close_context import freeze_blob_service as fbs
+
+    org_id = uuid.uuid4()
+    db = MagicMock()
+    monkeypatch.setattr(fbs, "_complete_freeze_is_fresh", lambda *_a, **_k: True)
+
+    def _boom(*_a, **_k):  # noqa: ANN001
+        raise AssertionError("thread must not start when stamping")
+
+    monkeypatch.setattr(fbs.threading, "Thread", _boom)
+    out = fbs.enqueue_freeze_rebuild(
+        org_id,
+        as_of_period="2026-07",
+        start_period="2026-01",
+        end_period="2026-12",
+        force=False,
+        db=db,
+    )
+    assert out["status"] == "idle"
+    assert out["stamped"] is True
 
 
 def test_refreeze_keeps_wording_and_clears_reviews() -> None:

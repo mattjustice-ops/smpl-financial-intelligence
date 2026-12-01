@@ -85,10 +85,10 @@ def _org_for_board_export(
 
 
 def _require_servable_freeze_for_mda(db: Session, organization_id: uuid.UUID, as_of_period: str):
-    """§4B: allow COMPLETE or STALE; hard-block only when no pack exists.
+    """MD&A requires a COMPLETE freeze with prebuilt artifacts (no live GL collect).
 
-    Under SMPL_FAST_AI, auto-build a COMPLETE pack once so demos are not dead-ended
-    when validation/prewarm never ran.
+    STALE packs mean books moved — Update dataset / wait for close hydrate first.
+    Under SMPL_FAST_AI, auto-build once when nothing exists so demos are not dead-ended.
     """
     from app.core.config import get_settings
     from app.services.close_context.freeze_blob_service import (
@@ -99,11 +99,11 @@ def _require_servable_freeze_for_mda(db: Session, organization_id: uuid.UUID, as
 
     period = to_period(as_of_period)
     freeze = get_servable_freeze(db, organization_id, period)
-    if freeze is not None:
-        return freeze
-
-    settings = get_settings()
-    if bool(getattr(settings, "smpl_fast_ai", True)):
+    if freeze is not None and freeze.status == "COMPLETE" and not freeze.stale:
+        sections = freeze.sections if isinstance(freeze.sections, dict) else {}
+        if isinstance(sections.get("mda_reporting_bundle"), dict):
+            return freeze
+        # COMPLETE but pre-hydrate pack — rebuild once so MD&A can stamp artifacts.
         try:
             freeze = build_and_store_freeze_blob(
                 db,
@@ -112,7 +112,41 @@ def _require_servable_freeze_for_mda(db: Session, organization_id: uuid.UUID, as
                 start_period=period,
                 end_period=period,
             )
-            if freeze is not None and get_servable_freeze(db, organization_id, period) is not None:
+            if freeze is not None and freeze.status == "COMPLETE":
+                return freeze
+        except Exception as exc:
+            logger.warning(
+                "MD&A freeze snapshot rebuild failed org=%s period=%s: %s",
+                organization_id,
+                period,
+                exc,
+                exc_info=True,
+            )
+
+    if freeze is not None and (freeze.status == "STALE" or freeze.stale):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "freeze_pack_stale",
+                "as_of_period": period,
+                "message": (
+                    f"Close dataset for {period} is stale after a load. "
+                    "Run Update dataset (or wait for close hydrate), then export MD&A."
+                ),
+            },
+        )
+
+    settings = get_settings()
+    if freeze is None and bool(getattr(settings, "smpl_fast_ai", True)):
+        try:
+            freeze = build_and_store_freeze_blob(
+                db,
+                organization_id,
+                as_of_period=period,
+                start_period=period,
+                end_period=period,
+            )
+            if freeze is not None and freeze.status == "COMPLETE":
                 return freeze
         except Exception as exc:
             logger.warning(
@@ -129,9 +163,8 @@ def _require_servable_freeze_for_mda(db: Session, organization_id: uuid.UUID, as
             "code": "freeze_pack_required",
             "as_of_period": period,
             "message": (
-                f"No COMPLETE/STALE close-context pack for {period}. "
-                "Run validation (or ops prewarm-freeze) so the first freeze reaches COMPLETE, "
-                "then regenerate the MD&A deck."
+                f"No COMPLETE close-context pack for {period}. "
+                "Finish Freeze pack / Update dataset so hydrate completes, then regenerate MD&A."
             ),
         },
     )
@@ -686,30 +719,25 @@ def _run_mda_package_job(
     try:
         get_organization_or_404(db, organization_id)
 
-        update_export_job_message(job_id, "Collecting warehouse bundle…")
-        bundle = collect_bundle(
-            db,
-            organization_id,
-            include_ai_commentary=False,
-            **bundle_params,
-        )
+        update_export_job_message(job_id, "Using frozen close…")
+        from app.services.close_context.freeze_blob_service import load_mda_export_artifacts
+
+        as_of = str(bundle_params.get("as_of_period") or "")
+        try:
+            bundle, ts_data, cash_bridge_data, freeze = load_mda_export_artifacts(
+                db, organization_id, as_of
+            )
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
         if block_on_failure:
             _check_validation(bundle, True)
-        update_export_job_message(job_id, "Loading three-statement and cash bridge…")
-        ts_data, cash_bridge_data = _load_board_export_enrichment(db, organization_id, bundle)
-        freeze_kwargs: dict = {}
-        context_source = "live"
-        from app.services.close_context.freeze_blob_service import get_servable_freeze
-
-        freeze = get_servable_freeze(db, organization_id, bundle.as_of_period)
-        if freeze is not None:
-            context_source = "freeze"
-            freeze_kwargs = {
-                "freeze_context_text": freeze.context_text,
-                "freeze_context_as_of": freeze.context_as_of_iso,
-                "freeze_status": freeze.status,
-                "freeze_stale": freeze.stale,
-            }
+        context_source = "freeze"
+        freeze_kwargs = {
+            "freeze_context_text": freeze.context_text,
+            "freeze_context_as_of": freeze.context_as_of_iso,
+            "freeze_status": freeze.status,
+            "freeze_stale": freeze.stale,
+        }
     finally:
         db.close()
 
@@ -791,46 +819,25 @@ def _run_mda_deck_job(
             db.execute(text("SET statement_timeout = '120s'"))
         get_organization_or_404(db, organization_id)
 
-        update_export_job_message(job_id, "Collecting warehouse bundle…")
-        bundle = collect_bundle(
-            db,
-            organization_id,
-            include_ai_commentary=False,
-            include_validation=False,
-            **bundle_params,
-        )
-        from app.services.reporting.export.board_review.from_bundle import attach_prior_year
+        update_export_job_message(job_id, "Using frozen close…")
+        from app.services.close_context.freeze_blob_service import load_mda_export_artifacts
 
-        attach_prior_year(db, organization_id, bundle)
-        update_export_job_message(job_id, "Loading three-statement and cash bridge…")
-        ts_data, cash_bridge_data = _load_board_export_enrichment(db, organization_id, bundle)
+        as_of = str(bundle_params.get("as_of_period") or "")
+        try:
+            bundle, ts_data, cash_bridge_data, freeze = load_mda_export_artifacts(
+                db, organization_id, as_of
+            )
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        finalized = _close_finalized(db, organization_id, bundle.as_of_period)
+        freeze_status = freeze.status
+        freeze_as_of = freeze.context_as_of_iso
+        freeze_stale = freeze.stale
+        freeze_context_text = freeze.context_text
     finally:
         db.close()
 
     try:
-        freeze_status = "unknown"
-        freeze_as_of = ""
-        freeze_stale = False
-        freeze_context_text: str | None = None
-        finalized = False
-        from app.db.session import SessionLocal as _SessionLocal
-        from app.services.close_context.freeze_blob_service import get_servable_freeze
-
-        _fdb = _SessionLocal()
-        try:
-            freeze = get_servable_freeze(_fdb, organization_id, bundle.as_of_period)
-            if freeze is None:
-                raise RuntimeError(
-                    f"Freeze pack disappeared for {bundle.as_of_period} before deck generation"
-                )
-            freeze_status = freeze.status
-            freeze_as_of = freeze.context_as_of_iso
-            freeze_stale = freeze.stale
-            freeze_context_text = freeze.context_text
-            finalized = _close_finalized(_fdb, organization_id, bundle.as_of_period)
-        finally:
-            _fdb.close()
-
         update_export_job_message(job_id, "Filling the board review…")
         content, pptx_source = build_pptx_mda_deck(
             bundle,
@@ -929,7 +936,9 @@ def start_mda_package_job(
         segment,
         owner,
     )
-    period_label = (as_of or bundle_params["as_of_period"]).replace("-", "_")
+    pack_period = as_of or bundle_params["as_of_period"]
+    _require_servable_freeze_for_mda(db, organization_id, pack_period)
+    period_label = pack_period.replace("-", "_")
     try:
         job = submit_export_job(
             "mda_package",

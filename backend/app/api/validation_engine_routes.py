@@ -302,12 +302,16 @@ def validation_commentary_save(
 def validation_refreeze(
     organization_id: uuid.UUID = Query(...),
     as_of_period: str = Query(..., min_length=7, max_length=7),
+    force: bool = Query(
+        False,
+        description="Rebuild even when a fresh COMPLETE pack already exists.",
+    ),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
-    """Enqueue a close-dataset rebuild (async — poll GET /status for freeze_rebuild).
+    """Stamp a fresh pack, or enqueue hydrate and poll GET /status for freeze_rebuild.
 
-    Full packs take minutes; holding the Vercel proxy open hits FUNCTION_INVOCATION_TIMEOUT.
-    Railway builds in the background; Close Engine polls until freeze_built_at advances.
+    After load/compile the pack is usually already hydrating. Update dataset stamps
+    when COMPLETE+fresh; otherwise waits on the running job (202).
     """
     from app.services.close_context.freeze_blob_service import enqueue_freeze_rebuild
     from app.services.reporting.org_reporting_settings import review_reporting_window
@@ -323,11 +327,13 @@ def validation_refreeze(
             detail="This month is finalized. Unclose it before updating the dataset.",
         )
     try:
-        enqueue_freeze_rebuild(
+        rebuild = enqueue_freeze_rebuild(
             organization_id,
             as_of_period=chosen,
             start_period=start_period,
             end_period=end_period,
+            force=force,
+            db=db,
         )
     except Exception as exc:
         raise HTTPException(
@@ -335,6 +341,9 @@ def validation_refreeze(
             detail=f"The dataset could not be updated. {type(exc).__name__}",
         ) from exc
     payload = get_validation_status(db, organization_id, chosen)
+    # Stamped fresh pack — no background wait.
+    if rebuild.get("stamped") and rebuild.get("status") == "idle":
+        return JSONResponse(status_code=200, content=payload)
     return JSONResponse(status_code=202, content=payload)
 
 
