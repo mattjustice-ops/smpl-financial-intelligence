@@ -1100,6 +1100,13 @@
       churn: field("arr", "arr_churn"),
       rev: field("is", "revenue"),
       ebitda: field("is", "ebitda"),
+      cogs: periods.map(function (p) {
+        var r = row("is", p);
+        if (!r) return null;
+        if (r.cogs != null) return num(r.cogs);
+        if (r.cost_of_revenue != null) return num(r.cost_of_revenue);
+        return null;
+      }),
       opex: periods.map(function (p) {
         var r = row("is", p);
         if (!r) return null;
