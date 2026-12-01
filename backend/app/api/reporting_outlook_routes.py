@@ -60,10 +60,16 @@ def reporting_outlook_payload(
 
         active = get_active_forecast_version(db, org)
         key = (str(organization_id), viewed, str(active.id) if active else "")
+        do_compile = bool(compile)
 
         def build() -> dict[str, Any]:
             with outlook_read_scope():
-                return build_outlook_api_payload(db, organization_id, as_of_period=as_of_period)
+                return build_outlook_api_payload(
+                    db,
+                    organization_id,
+                    as_of_period=as_of_period,
+                    compile=do_compile,
+                )
 
         return get_or_build(key, build)
     except ValueError as exc:

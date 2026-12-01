@@ -80,8 +80,12 @@ def validation_status(
     as_of_period: str = Query(..., min_length=7, max_length=7),
     seed_demo_queue: bool = Query(default=False),
     sync_from_gl: bool = Query(
-        default=True,
-        description="Merge unclassified gl_actuals into the mapping queue (ingest path).",
+        default=False,
+        description=(
+            "Merge unclassified gl_actuals into the mapping queue. "
+            "Default off so stamp/poll/refresh stay fast; use POST /mapping/sync-from-gl "
+            "or sync_from_gl=true when opening Mapping."
+        ),
     ),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:

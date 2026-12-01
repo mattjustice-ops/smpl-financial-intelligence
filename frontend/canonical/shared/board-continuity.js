@@ -2631,6 +2631,11 @@
     fetchValidationStatus({ seedDemoQueue: true }).then(function (s) {
       st.status = s || global.SMPL_VALIDATION_STATUS;
       paintValidationPanel(area);
+      return syncMappingFromGl();
+    }).then(function (next) {
+      if (!next) return;
+      st.status = next;
+      paintValidationPanel(area);
     });
   }
 
@@ -2676,6 +2681,13 @@
           b.classList.toggle("on", b === btn);
         });
         paintValidationPanel(area);
+        if (st.panel === "mapping") {
+          syncMappingFromGl().then(function (next) {
+            if (!next) return;
+            st.status = next;
+            paintValidationPanel(area);
+          });
+        }
       });
     }
     paintValidationPanel(area);
@@ -2792,6 +2804,32 @@
 
   var _statusEpoch = 0;
 
+  function syncMappingFromGl() {
+    var oid = orgId();
+    var period = closeMonth();
+    if (!oid || !/^\d{4}-\d{2}$/.test(String(period || ""))) return Promise.resolve(null);
+    var url =
+      apiBase() +
+      "/validation-engine/mapping/sync-from-gl?organization_id=" +
+      encodeURIComponent(oid) +
+      "&as_of_period=" +
+      encodeURIComponent(period);
+    return fetch(url, { method: "POST", credentials: "include", cache: "no-store" })
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (data) {
+        if (data) {
+          global.SMPL_VALIDATION_STATUS = data;
+          refreshValidatedStamp();
+        }
+        return data;
+      })
+      .catch(function () {
+        return null;
+      });
+  }
+
   function fetchValidationStatus(opts) {
     opts = opts || {};
     var oid = orgId();
@@ -2806,7 +2844,11 @@
           : Promise.resolve(null);
       return Promise.resolve(wait).then(function (id) {
         if (id) global.SMPL_ORG_ID = id;
-        return fetchValidationStatus({ seedDemoQueue: !!opts.seedDemoQueue, _orgWait: true });
+        return fetchValidationStatus({
+          seedDemoQueue: !!opts.seedDemoQueue,
+          syncFromGl: !!opts.syncFromGl,
+          _orgWait: true,
+        });
       });
     }
     if (!/^\d{4}-\d{2}$/.test(String(period || ""))) return Promise.resolve(null);
@@ -2816,7 +2858,8 @@
       encodeURIComponent(oid) +
       "&as_of_period=" +
       encodeURIComponent(period) +
-      (opts.seedDemoQueue ? "&seed_demo_queue=true" : "");
+      (opts.seedDemoQueue ? "&seed_demo_queue=true" : "") +
+      (opts.syncFromGl ? "&sync_from_gl=true" : "&sync_from_gl=false");
     var requested = period;
     var token = ++_statusEpoch;
     return fetch(url, { credentials: "include", cache: "no-store" })
@@ -3108,6 +3151,7 @@
     downloadStoredEvidenceHtml: downloadStoredEvidenceHtml,
     trustSummary: trustSummary,
     fetchValidationStatus: fetchValidationStatus,
+    syncMappingFromGl: syncMappingFromGl,
     postAllow: postAllow,
     postUnclose: postUnclose,
     renderAlignHtml: renderAlignHtml,
