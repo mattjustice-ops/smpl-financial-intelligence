@@ -36,8 +36,11 @@ def stubbed(monkeypatch):
     from app.services.reporting.outlook_cache import forget_outlook
 
     forget_outlook()
-    monkeypatch.setattr(routes, "build_outlook_api_payload",
-                        lambda db, org_id, as_of_period=None: {k: {"block": k} for k in BLOCKS})
+    monkeypatch.setattr(
+        routes,
+        "build_outlook_api_payload",
+        lambda db, org_id, as_of_period=None, compile=False: {k: {"block": k} for k in BLOCKS},
+    )
     monkeypatch.setattr(routes, "build_shared_reporting_payload",
                         lambda db, org_id, **kw: {**{k: {"block": k} for k in BLOCKS}, "validation": {"status": "pass"}})
     app.dependency_overrides[get_db] = lambda: iter([None])
@@ -62,18 +65,26 @@ def test_outlook_returns_every_built_block(stubbed):
 def test_outlook_forwards_the_chosen_close(stubbed, monkeypatch):
     seen = {}
 
-    def fake(db, org_id, as_of_period=None):
+    def fake(db, org_id, as_of_period=None, compile=False):
         seen["as_of"] = as_of_period
+        seen["compile"] = compile
         return {k: {"block": k} for k in BLOCKS}
 
     monkeypatch.setattr(routes, "build_outlook_api_payload", fake)
     res = client.get(f"/api/v1/reporting/outlook?organization_id={ORG}&as_of_period=2026-05")
     assert res.status_code == 200
     assert seen["as_of"] == "2026-05"
+    assert seen["compile"] is False
+
+    res2 = client.get(
+        f"/api/v1/reporting/outlook?organization_id={ORG}&as_of_period=2026-05&compile=true"
+    )
+    assert res2.status_code == 200
+    assert seen["compile"] is True
 
 
 def test_outlook_rejects_a_close_that_is_not_loaded(stubbed, monkeypatch):
-    def fake(db, org_id, as_of_period=None):
+    def fake(db, org_id, as_of_period=None, compile=False):
         raise ValueError("That close period is not loaded")
 
     monkeypatch.setattr(routes, "build_outlook_api_payload", fake)

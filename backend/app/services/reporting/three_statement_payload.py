@@ -1337,8 +1337,13 @@ def build_outlook_api_payload(
     organization_id: uuid.UUID,
     *,
     as_of_period: str | None = None,
+    compile: bool = False,
 ) -> dict[str, Any]:
-    """Fast outlook payload for board + forecast — no export/reporting bundle."""
+    """Outlook payload for board + forecast — no export/reporting bundle.
+
+    Schedule compile is opt-in (``compile=True`` / Table Update). Refresh and
+    cache rebuilds read already-written warehouse tables so first paint stays fast.
+    """
     from app.models.organization import Organization
     from app.services.forecast_version_service import get_active_forecast_version
     from app.services.reporting.board_modules_payload import build_board_modules_payload
@@ -1350,9 +1355,11 @@ def build_outlook_api_payload(
     as_of, start_period, end_period, close_periods, org_close = review_reporting_window(
         db, org, as_of_period=as_of_period
     )
-    from app.services.warehouse.compile_schedules import compile_close_month
+    compiled: dict[str, Any] = {"bookings": None, "deferred": None, "wrote": False}
+    if compile:
+        from app.services.warehouse.compile_schedules import compile_close_month
 
-    compiled = compile_close_month(db, organization_id, as_of)
+        compiled = compile_close_month(db, organization_id, as_of)
 
     active = get_active_forecast_version(db, org)
     outlook = build_unified_outlook_payload(
