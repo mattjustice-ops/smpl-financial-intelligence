@@ -105,6 +105,8 @@ def test_enqueue_freeze_rebuild_is_idempotent(monkeypatch) -> None:
     )
     assert first["status"] == "queued"
     assert second["status"] == "queued"
+    assert first.get("joined") is not True
+    assert second.get("joined") is True
     assert first["started_at"] == second["started_at"]
     assert len(started) == 1
     status = fbs.get_freeze_rebuild_status(org_id, "2026-07")
@@ -138,6 +140,101 @@ def test_enqueue_freeze_rebuild_stamps_fresh_complete(monkeypatch) -> None:
     )
     assert out["status"] == "idle"
     assert out["stamped"] is True
+
+
+def test_get_freeze_rebuild_status_falls_back_to_blob_metadata() -> None:
+    import uuid
+    from datetime import datetime, timezone
+
+    from app.services.close_context import freeze_blob_service as fbs
+
+    org_id = uuid.uuid4()
+    key = fbs._org_period_key(org_id, "2026-07")
+    with fbs._auto_freeze_lock:
+        fbs._auto_freeze_state.pop(key, None)
+    db = MagicMock()
+    db.scalars.return_value.first.return_value = SimpleNamespace(
+        metadata_json={
+            "freeze_rebuild": {
+                "status": "running",
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "error": None,
+                "stamped": False,
+                "message": "Hydrating close pack…",
+            }
+        }
+    )
+    status = fbs.get_freeze_rebuild_status(org_id, "2026-07", db=db)
+    assert status["status"] == "running"
+    assert status["message"] == "Hydrating close pack…"
+
+
+def test_get_freeze_rebuild_status_clears_when_pack_newer_than_job() -> None:
+    import uuid
+    from datetime import datetime, timedelta, timezone
+
+    from app.services.close_context import freeze_blob_service as fbs
+
+    org_id = uuid.uuid4()
+    key = fbs._org_period_key(org_id, "2026-07")
+    started = datetime.now(timezone.utc) - timedelta(hours=2)
+    built = datetime.now(timezone.utc) - timedelta(hours=1)
+    with fbs._auto_freeze_lock:
+        fbs._auto_freeze_state[key] = {
+            "status": "running",
+            "started_at": started.isoformat(),
+            "error": None,
+            "stamped": False,
+            "message": "Hydrating close pack…",
+        }
+    db = MagicMock()
+    db.scalars.return_value.first.return_value = SimpleNamespace(
+        built_at=built,
+        sections_json={"mda_reporting_bundle": {"ok": True}},
+        metadata_json={},
+    )
+    status = fbs.get_freeze_rebuild_status(org_id, "2026-07", db=db)
+    assert status["status"] == "idle"
+    with fbs._auto_freeze_lock:
+        assert key not in fbs._auto_freeze_state
+
+
+def test_enqueue_joins_persisted_running_without_new_thread(monkeypatch) -> None:
+    import uuid
+    from datetime import datetime, timezone
+
+    from app.services.close_context import freeze_blob_service as fbs
+
+    org_id = uuid.uuid4()
+    key = fbs._org_period_key(org_id, "2026-07")
+    with fbs._auto_freeze_lock:
+        fbs._auto_freeze_state.pop(key, None)
+    db = MagicMock()
+    monkeypatch.setattr(
+        fbs,
+        "_read_persisted_rebuild",
+        lambda *_a, **_k: {
+            "status": "running",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "error": None,
+            "stamped": False,
+            "message": "Hydrating close pack…",
+        },
+    )
+
+    def _boom(*_a, **_k):  # noqa: ANN001
+        raise AssertionError("must join persisted job")
+
+    monkeypatch.setattr(fbs.threading, "Thread", _boom)
+    out = fbs.enqueue_freeze_rebuild(
+        org_id,
+        as_of_period="2026-07",
+        start_period="2026-01",
+        end_period="2026-12",
+        force=True,
+        db=db,
+    )
+    assert out["status"] == "running"
 
 
 def test_refreeze_keeps_wording_and_clears_reviews() -> None:

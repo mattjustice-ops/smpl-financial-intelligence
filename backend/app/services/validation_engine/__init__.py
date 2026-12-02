@@ -274,7 +274,7 @@ def get_validation_status(
         queue_source = "cash_bridge_residual"
     from app.services.close_context.freeze_blob_service import get_freeze_rebuild_status
 
-    freeze_rebuild = get_freeze_rebuild_status(organization_id, as_of_period)
+    freeze_rebuild = get_freeze_rebuild_status(organization_id, as_of_period, db=db)
     return {
         "organization_id": str(organization_id),
         "as_of_period": as_of_period,

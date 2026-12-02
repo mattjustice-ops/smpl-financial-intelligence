@@ -28,9 +28,154 @@ ContextSource = Literal["freeze", "live"]
 FreezeRebuildState = Literal["idle", "queued", "running", "failed"]
 
 _AUTO_FREEZE_DEBOUNCE_SECONDS = 120
+# Survives hard refresh / multi-worker: in-memory is authoritative for this
+# process; metadata.freeze_rebuild is the shared fallback so status polls keep
+# showing Building after a reload. Stale "running" rows older than this are
+# treated as dead so a new hydrate can start.
+_REBUILD_STALE_SECONDS = 45 * 60
+_REBUILD_META_KEY = "freeze_rebuild"
 _auto_freeze_lock = threading.Lock()
 # org:period → {status, started_at, error}. Success clears the entry (idle).
 _auto_freeze_state: dict[str, dict[str, Any]] = {}
+
+
+def _org_period_key(organization_id: uuid.UUID, as_of_period: str) -> str:
+    return f"{organization_id}:{to_period(as_of_period)}"
+
+
+def _idle_rebuild_status() -> dict[str, Any]:
+    return {
+        "status": "idle",
+        "started_at": None,
+        "error": None,
+        "stamped": False,
+        "joined": False,
+        "message": None,
+    }
+
+
+def _public_rebuild_status(
+    state: dict[str, Any] | None,
+    *,
+    joined: bool = False,
+) -> dict[str, Any]:
+    if not state:
+        return _idle_rebuild_status()
+    message = state.get("message")
+    if joined and state.get("status") in ("queued", "running"):
+        message = "Already hydrating — joined the in-progress build."
+    return {
+        "status": state.get("status") or "idle",
+        "started_at": state.get("started_at"),
+        "error": state.get("error"),
+        "stamped": bool(state.get("stamped")),
+        "joined": bool(joined),
+        "message": message,
+    }
+
+
+def _rebuild_started_age_seconds(started_at: Any) -> float | None:
+    if not started_at:
+        return None
+    try:
+        raw = str(started_at).replace("Z", "+00:00")
+        started = datetime.fromisoformat(raw)
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        return (_utcnow() - started.astimezone(timezone.utc)).total_seconds()
+    except Exception:
+        return None
+
+
+def _persisted_rebuild_is_live(state: dict[str, Any] | None) -> bool:
+    if not state:
+        return False
+    status = state.get("status")
+    if status not in ("queued", "running", "failed"):
+        return False
+    if status == "failed":
+        return True
+    age = _rebuild_started_age_seconds(state.get("started_at"))
+    if age is None:
+        return True
+    return age < _REBUILD_STALE_SECONDS
+
+
+def _read_persisted_rebuild(
+    db: Session,
+    organization_id: uuid.UUID,
+    as_of_period: str,
+) -> dict[str, Any] | None:
+    period = to_period(as_of_period)
+    row = db.scalars(
+        select(CloseContextBlob).where(
+            CloseContextBlob.organization_id == organization_id,
+            CloseContextBlob.as_of_period == period,
+        )
+    ).first()
+    if row is None or not isinstance(row.metadata_json, dict):
+        return None
+    raw = row.metadata_json.get(_REBUILD_META_KEY)
+    return raw if isinstance(raw, dict) else None
+
+
+def _write_persisted_rebuild(
+    db: Session | None,
+    organization_id: uuid.UUID,
+    as_of_period: str,
+    state: dict[str, Any] | None,
+) -> None:
+    """Best-effort durable rebuild flag for hard-refresh / other workers."""
+    if db is None:
+        return
+    try:
+        period = to_period(as_of_period)
+        row = db.scalars(
+            select(CloseContextBlob).where(
+                CloseContextBlob.organization_id == organization_id,
+                CloseContextBlob.as_of_period == period,
+            )
+        ).first()
+        if row is None:
+            return
+        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        if state is None:
+            meta.pop(_REBUILD_META_KEY, None)
+        else:
+            meta[_REBUILD_META_KEY] = {
+                "status": state.get("status") or "idle",
+                "started_at": state.get("started_at"),
+                "error": state.get("error"),
+                "stamped": bool(state.get("stamped")),
+                "message": state.get("message"),
+            }
+        row.metadata_json = meta
+        db.add(row)
+        db.commit()
+    except Exception:
+        logger.exception(
+            "Failed to persist freeze_rebuild for org=%s period=%s",
+            organization_id,
+            as_of_period,
+        )
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
+def _persist_rebuild_with_fresh_session(
+    organization_id: uuid.UUID,
+    as_of_period: str,
+    state: dict[str, Any] | None,
+) -> None:
+    from app.db.session import SessionLocal
+
+    db = SessionLocal()
+    try:
+        _write_persisted_rebuild(db, organization_id, as_of_period, state)
+    finally:
+        db.close()
 
 
 @dataclass
@@ -336,10 +481,6 @@ def build_and_store_freeze_blob(
     )
 
 
-def _org_period_key(organization_id: uuid.UUID, as_of_period: str) -> str:
-    return f"{organization_id}:{to_period(as_of_period)}"
-
-
 def should_auto_freeze_for_validation(status: str | None) -> bool:
     """Freeze after a clean pass; skip fail. Warnings still freeze (usable close pack)."""
     return status in ("pass", "warning")
@@ -369,29 +510,84 @@ def _recent_complete_exists(
     return age < within_seconds
 
 
+def _pack_supersedes_rebuild(
+    db: Session | None,
+    organization_id: uuid.UUID,
+    as_of_period: str,
+    state: dict[str, Any] | None,
+) -> bool:
+    """True when a COMPLETE+MDA pack is newer than this rebuild started_at."""
+    if db is None or not state:
+        return False
+    if state.get("status") not in ("queued", "running"):
+        return False
+    period = to_period(as_of_period)
+    row = db.scalars(
+        select(CloseContextBlob).where(
+            CloseContextBlob.organization_id == organization_id,
+            CloseContextBlob.as_of_period == period,
+            CloseContextBlob.status == "COMPLETE",
+        )
+    ).first()
+    built = getattr(row, "built_at", None) if row is not None else None
+    sections = getattr(row, "sections_json", None) if row is not None else None
+    if row is None or built is None or not isinstance(sections, dict):
+        return False
+    if not isinstance(sections.get("mda_reporting_bundle"), dict):
+        return False
+    if built.tzinfo is None:
+        built = built.replace(tzinfo=timezone.utc)
+    started_at = state.get("started_at")
+    if not started_at:
+        return True
+    try:
+        raw = str(started_at).replace("Z", "+00:00")
+        started = datetime.fromisoformat(raw)
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+    except Exception:
+        return True
+    return built.astimezone(timezone.utc) >= started.astimezone(timezone.utc)
+
+
 def get_freeze_rebuild_status(
     organization_id: uuid.UUID,
     as_of_period: str,
+    db: Session | None = None,
 ) -> dict[str, Any]:
-    """In-memory rebuild status for Close Engine polling (idle when no job)."""
+    """Rebuild status for Close Engine polling (idle when no job).
+
+    Prefers process-local state; falls back to blob metadata so a hard refresh
+    (or another worker) still shows Building while hydrate runs.
+    """
     key = _org_period_key(organization_id, as_of_period)
     with _auto_freeze_lock:
-        state = _auto_freeze_state.get(key)
-        if not state:
-            return {
-                "status": "idle",
-                "started_at": None,
-                "error": None,
-                "stamped": False,
-                "message": None,
-            }
-        return {
-            "status": state.get("status") or "idle",
-            "started_at": state.get("started_at"),
-            "error": state.get("error"),
-            "stamped": bool(state.get("stamped")),
-            "message": state.get("message"),
-        }
+        state = dict(_auto_freeze_state.get(key) or {}) or None
+    if state:
+        age = _rebuild_started_age_seconds(state.get("started_at"))
+        stale_mem = (
+            state.get("status") in ("queued", "running")
+            and age is not None
+            and age >= _REBUILD_STALE_SECONDS
+        )
+        if stale_mem or _pack_supersedes_rebuild(db, organization_id, as_of_period, state):
+            with _auto_freeze_lock:
+                _auto_freeze_state.pop(key, None)
+            if db is not None:
+                _write_persisted_rebuild(db, organization_id, as_of_period, None)
+            return _idle_rebuild_status()
+        return _public_rebuild_status(state)
+    if db is not None:
+        persisted = _read_persisted_rebuild(db, organization_id, as_of_period)
+        if _pack_supersedes_rebuild(db, organization_id, as_of_period, persisted):
+            _write_persisted_rebuild(db, organization_id, as_of_period, None)
+            return _idle_rebuild_status()
+        if _persisted_rebuild_is_live(persisted):
+            return _public_rebuild_status(persisted)
+        if persisted and persisted.get("status") in ("queued", "running"):
+            # Dead job left a sticky flag — clear it so Update dataset can restart.
+            _write_persisted_rebuild(db, organization_id, as_of_period, None)
+    return _idle_rebuild_status()
 
 
 def _complete_freeze_is_fresh(db: Session, organization_id: uuid.UUID, as_of_period: str) -> bool:
@@ -483,13 +679,17 @@ def enqueue_freeze_rebuild(
     with _auto_freeze_lock:
         existing = _auto_freeze_state.get(key)
         if existing and existing.get("status") in ("queued", "running"):
-            return {
-                "status": existing.get("status") or "running",
-                "started_at": existing.get("started_at"),
-                "error": existing.get("error"),
-                "stamped": False,
-                "message": existing.get("message") or "Hydrating close pack…",
-            }
+            return _public_rebuild_status(existing, joined=True)
+
+    # Another worker may already be hydrating — join that job instead of racing.
+    if db is not None:
+        persisted = _read_persisted_rebuild(db, organization_id, period)
+        if (
+            persisted
+            and persisted.get("status") in ("queued", "running")
+            and _persisted_rebuild_is_live(persisted)
+        ):
+            return _public_rebuild_status(persisted, joined=True)
 
     if not force and db is not None and _complete_freeze_is_fresh(db, organization_id, period):
         return {
@@ -501,24 +701,20 @@ def enqueue_freeze_rebuild(
         }
 
     started_at = _utcnow().isoformat()
+    queued = {
+        "status": "queued",
+        "started_at": started_at,
+        "error": None,
+        "stamped": False,
+        "message": "Queued close hydrate…",
+    }
     with _auto_freeze_lock:
         # Re-check under lock to avoid a double start.
         existing = _auto_freeze_state.get(key)
         if existing and existing.get("status") in ("queued", "running"):
-            return {
-                "status": existing.get("status") or "running",
-                "started_at": existing.get("started_at"),
-                "error": existing.get("error"),
-                "stamped": False,
-                "message": existing.get("message") or "Hydrating close pack…",
-            }
-        _auto_freeze_state[key] = {
-            "status": "queued",
-            "started_at": started_at,
-            "error": None,
-            "stamped": False,
-            "message": "Queued close hydrate…",
-        }
+            return _public_rebuild_status(existing, joined=True)
+        _auto_freeze_state[key] = queued
+    _write_persisted_rebuild(db, organization_id, period, queued)
     threading.Thread(
         target=_run_auto_freeze_job,
         kwargs={
@@ -530,7 +726,7 @@ def enqueue_freeze_rebuild(
         name=f"freeze-rebuild-{period}",
         daemon=True,
     ).start()
-    return get_freeze_rebuild_status(organization_id, period)
+    return get_freeze_rebuild_status(organization_id, period, db=db)
 
 
 def enqueue_close_hydrate(
@@ -575,13 +771,15 @@ def _run_auto_freeze_job(
     key = _org_period_key(organization_id, as_of_period)
     with _auto_freeze_lock:
         prior = _auto_freeze_state.get(key) or {}
-        _auto_freeze_state[key] = {
+        running = {
             "status": "running",
             "started_at": prior.get("started_at") or _utcnow().isoformat(),
             "error": None,
             "stamped": False,
             "message": "Hydrating close pack…",
         }
+        _auto_freeze_state[key] = running
+    _persist_rebuild_with_fresh_session(organization_id, as_of_period, running)
     db = SessionLocal()
     token = bind_as_of_period(as_of_period)
     try:
@@ -599,6 +797,7 @@ def _run_auto_freeze_job(
         )
         with _auto_freeze_lock:
             _auto_freeze_state.pop(key, None)
+        _persist_rebuild_with_fresh_session(organization_id, as_of_period, None)
     except Exception as exc:
         logger.exception(
             "Freeze rebuild failed for org=%s period=%s",
@@ -607,13 +806,15 @@ def _run_auto_freeze_job(
         )
         with _auto_freeze_lock:
             prior = _auto_freeze_state.get(key) or {}
-            _auto_freeze_state[key] = {
+            failed = {
                 "status": "failed",
                 "started_at": prior.get("started_at"),
                 "error": f"{type(exc).__name__}: {exc}",
                 "stamped": False,
                 "message": "Hydrate failed",
             }
+            _auto_freeze_state[key] = failed
+        _persist_rebuild_with_fresh_session(organization_id, as_of_period, failed)
     finally:
         reset_as_of_period(token)
         db.close()

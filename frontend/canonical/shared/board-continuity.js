@@ -1306,11 +1306,25 @@
 
   function calculatedDisplayStatus(st, line, month, index) {
     var build = st && st.tableBuild;
-    if (!build || build.month !== month) return calculatedStatus("Not built");
-    if (index >= (build.revealed || 0)) {
-      return build.phase === "running" ? calculatedStatus("Building", "ve-warn") : calculatedStatus("Not built");
+    // Active build: reveal rows progressively. Otherwise read live outlook so
+    // refresh keeps Built/Ties instead of resetting to Not built.
+    if (build && build.month === month && build.phase === "running") {
+      if (index >= (build.revealed || 0)) return calculatedStatus("Building", "ve-warn");
+      return calculatedLineStatus(line, month);
     }
     return calculatedLineStatus(line, month);
+  }
+
+  function ensureCalculatedOutlook(area) {
+    var st = veState(area);
+    if (st._outlookLoading) return st._outlookLoading;
+    if (calculatedActual()) return Promise.resolve(true);
+    var month = selectedPeriod(st, st.books) || closeMonth();
+    st._outlookLoading = refreshCalculatedOutlook({ compile: false, asOfPeriod: month }).then(function (data) {
+      st._outlookLoading = null;
+      return !!data;
+    });
+    return st._outlookLoading;
   }
 
   function renderCalculatedGroup(st) {
@@ -1340,8 +1354,17 @@
   function freezePackState(st) {
     var s = (st && st.status) || {};
     var rebuild = s.freeze_rebuild || {};
-    var rebuildBusy = rebuild.status === "queued" || rebuild.status === "running" || !!(st && st.freezeBusy);
+    var apiBusy = rebuild.status === "queued" || rebuild.status === "running";
     var failed = rebuild.status === "failed";
+    // freezeBusy is optimistic only until the API answers. Once status is idle /
+    // failed / COMPLETE, drop it so the poll cannot stick on Building forever.
+    if (st && st.freezeBusy && (apiBusy === false) && (rebuild.status || s.freeze_status)) {
+      if (rebuild.status === "idle" || failed || s.freeze_status === "COMPLETE") {
+        st.freezeBusy = false;
+        st.hydrateBusy = false;
+      }
+    }
+    var rebuildBusy = apiBusy || !!(st && st.freezeBusy);
     var ready = s.freeze_status === "COMPLETE" && !rebuildBusy && !failed;
     var stale = s.freeze_status === "STALE";
     var label = rebuildBusy
@@ -1353,17 +1376,27 @@
           : stale
             ? "Stale — needs update"
             : "Not built";
+    var month = monthTitle(closeMonth());
     var detail =
       (st && st.freezeNote) ||
       rebuild.message ||
       (failed && rebuild.error) ||
       (rebuildBusy
-        ? "Hydrate is running in the background. You can keep working — this step will show Ready when it finishes."
+        ? "Freeze pack is building in the background. You can keep mapping and tying out — this step shows Ready when it finishes."
         : ready
           ? "Dataset is ready for commentary and MD&A."
           : stale
             ? "Books changed after the last pack. Start hydrate from Import or Update dataset."
             : "Mark Import done or click Update dataset to build the pack.");
+    var freezeWhen = rebuildBusy
+      ? s.freeze_status === "COMPLETE" || s.freeze_status === "STALE"
+        ? "Updating freeze pack for " + month + "…"
+        : "Building freeze pack for " + month + "…"
+      : failed
+        ? "Freeze pack for " + month + " failed"
+        : ready || stale
+          ? month + " · Built " + datasetBuilt(s.freeze_built_at)
+          : "No dataset for " + month + " yet";
     return {
       rebuild: rebuild,
       rebuildBusy: rebuildBusy,
@@ -1372,9 +1405,7 @@
       stale: stale,
       label: label,
       detail: String(detail || ""),
-      freezeWhen: ready || stale
-        ? monthTitle(closeMonth()) + " · Built " + datasetBuilt(s.freeze_built_at)
-        : "No dataset for " + monthTitle(closeMonth()) + " yet",
+      freezeWhen: freezeWhen,
     };
   }
 
@@ -2095,6 +2126,16 @@
       if (hydrateBtn) {
         hydrateBtn.onclick = function () {
           if (st.hydrateBusy || st.importBusy) return;
+          var already = freezePackState(st);
+          if (already.rebuildBusy) {
+            st.hydrateNote = {
+              ok: "wait",
+              text: "Freeze pack is already building — joined that run. Step 5 shows progress.",
+            };
+            paintValidationPanel(area);
+            watchFreezeRebuild(area);
+            return;
+          }
           st.hydrateBusy = true;
           st.hydrateNote = {
             ok: "wait",
@@ -2106,12 +2147,16 @@
               st.hydrateBusy = false;
               st.status = next || st.status;
               var pack = freezePackState(st);
+              var rebuild = (next && next.freeze_rebuild) || {};
+              var joined = !!rebuild.joined;
               st.hydrateNote = {
                 ok: pack.ready ? true : "wait",
                 text: pack.ready
                   ? "Freeze pack is Ready."
-                  : pack.rebuildBusy
-                    ? "Freeze pack is building in the background. Continue the close — Step 5 shows progress."
+                  : joined || pack.rebuildBusy
+                    ? joined
+                      ? "Freeze pack was already building — joined that run. Continue the close; Step 5 shows progress."
+                      : "Freeze pack is building in the background. Continue the close — Step 5 shows progress."
                     : pack.detail || "Freeze pack kickoff finished.",
               };
               paintValidationPanel(area);
@@ -2489,6 +2534,20 @@
     }
     if (st.panel === "tables") {
       body.innerHTML = renderTablesHtml(st);
+      if (!st._tablesOutlookPainted) {
+        ensureCalculatedOutlook(area).then(function (ok) {
+          if (!ok || st.panel !== "tables") return;
+          st._tablesOutlookPainted = true;
+          if (!st.importNote && calculatedActual()) {
+            var month = selectedPeriod(st, st.books) || closeMonth();
+            st.importNote = {
+              ok: true,
+              text: "Showing last built results for " + month + ". Rebuild only if imports or maps changed.",
+            };
+          }
+          paintValidationPanel(area);
+        });
+      }
       var buildBtn = body.querySelector("#veBuildStatements");
       if (buildBtn) {
         buildBtn.onclick = function () {
@@ -2503,6 +2562,7 @@
           st.buildToken = (st.buildToken || 0) + 1;
           var token = st.buildToken;
           st.importBusy = true;
+          st._tablesOutlookPainted = true;
           st.tableBuild = { month: buildMonth, phase: "running", revealed: 0 };
           st.importNote = { ok: "wait", text: "Building the statements for " + buildMonth + "…" };
           paintValidationPanel(area);
@@ -2686,7 +2746,6 @@
             });
         };
       }
-      if (freezePackState(st).rebuildBusy) watchFreezeRebuild(area);
       var allowBtn = body.querySelector("#veAllowBtn");
       if (allowBtn) {
         allowBtn.onclick = function () {
@@ -2729,7 +2788,13 @@
             });
         };
       }
-      return;
+      // Resume below after panel wiring.
+    }
+    // Hard refresh lands on Import — still rejoin an in-flight hydrate.
+    if (freezePackState(st).rebuildBusy) {
+      st.freezeBusy = true;
+      if (!st.freezeNote) st.freezeNote = freezePackState(st).detail;
+      watchFreezeRebuild(area);
     }
   }
 
@@ -2810,6 +2875,8 @@
       paintValidationPanel(area);
     });
     loadCloseBooks(area);
+    // Soft-load statements so Table Update keeps Built/Ties after refresh.
+    ensureCalculatedOutlook(area);
   }
 
   /** Legacy Continuity tab renderer — opens full Validation Engine panels. */
@@ -3056,17 +3123,32 @@
   function watchFreezeRebuild(area) {
     var st = veState(area);
     if (st._freezeWatch) return;
+    // Completion is a new COMPLETE pack, not only freeze_rebuild=idle — sticky
+    // "running" flags were leaving Step 5 on Building until a hard refresh.
+    var beforeBuilt = st.status && st.status.freeze_built_at;
     st._freezeWatch = setInterval(function () {
       fetchValidationStatus().then(function (next) {
         if (!next || (next.as_of_period && next.as_of_period !== closeMonth())) return;
         st.status = next;
-        var pack = freezePackState(st);
-        if (!pack.rebuildBusy) {
+        var rebuild = next.freeze_rebuild || {};
+        var advanced = !!(next.freeze_built_at && next.freeze_built_at !== beforeBuilt);
+        var packLanded =
+          advanced &&
+          (next.freeze_status === "COMPLETE" || next.freeze_status === "STALE");
+        var apiBusy =
+          !packLanded &&
+          (rebuild.status === "queued" || rebuild.status === "running");
+        if (!apiBusy) {
           clearInterval(st._freezeWatch);
           st._freezeWatch = null;
           st.freezeBusy = false;
           st.hydrateBusy = false;
-          if (pack.ready) {
+        } else {
+          st.freezeBusy = true;
+        }
+        var pack = freezePackState(st);
+        if (!apiBusy) {
+          if (pack.ready || packLanded) {
             st.freezeNote = "Dataset is Ready.";
             st.hydrateNote = { ok: true, text: "Freeze pack is Ready." };
           } else if (pack.failed) {
@@ -3074,19 +3156,20 @@
             st.hydrateNote = { ok: false, text: pack.detail };
           }
         } else {
-          st.freezeBusy = true;
           st.freezeNote = pack.detail;
         }
+        // Always repaint Freeze/Import; also refresh the nav label elsewhere.
         if (st.panel === "freeze" || st.panel === "import") {
           paintValidationPanel(area);
         } else {
           var freezeNavBtn = area.querySelector('#veBoardNav button[data-panel="freeze"]');
           if (freezeNavBtn) {
-            freezeNavBtn.textContent = pack.ready
-              ? "5 · Freeze pack ✓"
-              : pack.rebuildBusy
-                ? "5 · Freeze pack…"
-                : "5 · Freeze pack";
+            freezeNavBtn.textContent =
+              pack.ready || packLanded
+                ? "5 · Freeze pack ✓"
+                : pack.rebuildBusy
+                  ? "5 · Freeze pack…"
+                  : "5 · Freeze pack";
           }
         }
       });
