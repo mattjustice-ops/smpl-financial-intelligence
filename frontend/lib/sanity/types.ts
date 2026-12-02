@@ -43,6 +43,8 @@ export type SanityGlossaryListItem = {
 };
 
 export type SanityGlossaryTerm = SanityGlossaryListItem & {
+  /** Search meta description; when set, used instead of shortDefinition in <meta name="description">. */
+  seoDescription?: string | null;
   body?: PortableTextBlock[] | null;
   relatedPosts?: Array<{
     _id: string;

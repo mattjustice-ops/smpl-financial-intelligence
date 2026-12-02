@@ -26,6 +26,15 @@ export const glossaryTerm = defineType({
       validation: (rule) => rule.required().max(320),
     }),
     defineField({
+      name: "seoDescription",
+      title: "SEO description",
+      type: "text",
+      rows: 3,
+      description:
+        "Meta description for search results. Keep ~150–160 characters. Leave empty to fall back to the short definition.",
+      validation: (rule) => rule.max(320),
+    }),
+    defineField({
       name: "cluster",
       title: "Hub cluster",
       type: "string",

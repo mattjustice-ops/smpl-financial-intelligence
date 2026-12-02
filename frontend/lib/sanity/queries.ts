@@ -53,6 +53,7 @@ export const glossaryBySlugQuery = groq`
     term,
     "slug": slug.current,
     shortDefinition,
+    seoDescription,
     body,
     "relatedPosts": relatedPosts[]->{
       _id,

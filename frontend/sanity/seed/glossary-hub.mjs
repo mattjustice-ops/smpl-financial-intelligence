@@ -143,6 +143,7 @@ function termDoc({
   term,
   slug,
   shortDefinition,
+  seoDescription,
   cluster,
   sections,
   relatedTermIds = [],
@@ -181,6 +182,7 @@ function termDoc({
     term,
     slug: { _type: "slug", current: slug },
     shortDefinition,
+    ...(seoDescription ? { seoDescription } : {}),
     cluster,
     body,
     relatedTerms: relatedTermIds.map(ref),
@@ -196,6 +198,8 @@ export const glossaryTerms = [
     cluster: "arr-recurring",
     shortDefinition:
       "Annual Recurring Revenue — normalized annual value of active subscription contracts.",
+    seoDescription:
+      "Learn what annual recurring revenue (ARR) measures, how to calculate it consistently, and why SaaS finance teams distinguish ARR from GAAP revenue and cash.",
     relatedTermIds: [
       "glossary-mrr",
       "glossary-waterfall",
@@ -463,6 +467,8 @@ export const glossaryTerms = [
     cluster: "arr-recurring",
     shortDefinition:
       "Contracted value signed in a period — often ACV or TCV depending on company definition.",
+    seoDescription:
+      "Learn what SaaS bookings measure, how ACV and TCV definitions differ, and how to connect signed contracts to ARR, pipeline, and board reporting accurately.",
     relatedTermIds: [
       "glossary-arr",
       "glossary-pipeline",
@@ -505,6 +511,8 @@ export const glossaryTerms = [
     cluster: "arr-recurring",
     shortDefinition:
       "Open opportunities weighted or unweighted toward future bookings and ARR.",
+    seoDescription:
+      "Understand SaaS sales pipeline, weighted opportunity values, and how CRM data supports bookings and ARR forecasts without changing closed-period actuals.",
     relatedTermIds: ["glossary-bookings", "glossary-crm-arr", "glossary-arr"],
     relatedPostIds: ["post-saas-board-reporting-arr-cash-pl"],
     sections: [
@@ -584,6 +592,8 @@ export const glossaryTerms = [
     cluster: "retention",
     shortDefinition:
       "Gross Revenue Retention — retention of starting ARR before expansion credit.",
+    seoDescription:
+      "Learn how to calculate gross revenue retention (GRR), separate churn and contraction from expansion, and use consistent ARR cohorts in SaaS board reporting.",
     relatedTermIds: [
       "glossary-nrr",
       "glossary-churn",
@@ -626,6 +636,8 @@ export const glossaryTerms = [
     cluster: "retention",
     shortDefinition:
       "Lost recurring revenue (logo or dollar) from customers ending or reducing contracts.",
+    seoDescription:
+      "Understand SaaS churn, distinguish lost customers from lost recurring revenue, and separate cancellations, contraction, and expansion in retention reporting.",
     relatedTermIds: [
       "glossary-logo-churn",
       "glossary-revenue-churn",
@@ -709,6 +721,8 @@ export const glossaryTerms = [
     cluster: "retention",
     shortDefinition:
       "ARR lost from cancellations (and sometimes contraction) in a period — dollar retention view.",
+    seoDescription:
+      "Learn how to calculate SaaS revenue churn, distinguish cancellations from contraction, and connect lost ARR to gross retention and consistent board reporting.",
     relatedTermIds: [
       "glossary-churn",
       "glossary-logo-churn",
@@ -835,6 +849,8 @@ export const glossaryTerms = [
     cluster: "board-close",
     shortDefinition:
       "The curated package of metrics, bridges, and narrative directors use to govern the company.",
+    seoDescription:
+      "Learn what belongs in a SaaS board pack, from ARR and retention to financial statements, cash, and outlook, with consistent numbers and supported commentary.",
     relatedTermIds: [
       "glossary-close",
       "glossary-mda",
@@ -881,6 +897,8 @@ export const glossaryTerms = [
     cluster: "board-close",
     shortDefinition:
       "The process of finalizing a reporting period’s financial and operating metrics for reporting.",
+    seoDescription:
+      "Understand the SaaS finance close: reconcile source data, validate financial and operating metrics, and freeze period results for reporting and commentary.",
     relatedTermIds: [
       "glossary-board-pack",
       "glossary-mda",
@@ -923,6 +941,8 @@ export const glossaryTerms = [
     cluster: "board-close",
     shortDefinition:
       "Management’s Discussion & Analysis — narrative explaining results, drivers, and outlook.",
+    seoDescription:
+      "Understand management discussion and analysis (MD&A) for SaaS reporting: explain results, quantify drivers, and connect risks and outlook to the forecast.",
     relatedTermIds: [
       "glossary-variance-analysis",
       "glossary-board-pack",
@@ -1012,6 +1032,8 @@ export const glossaryTerms = [
     cluster: "board-close",
     shortDefinition:
       "Structured explanation of why actuals differ from plan, prior period, or forecast.",
+    seoDescription:
+      "Learn how SaaS variance analysis explains actuals versus budget, forecast, or prior periods using specific drivers across revenue, margins, spending, and cash.",
     relatedTermIds: [
       "glossary-mda",
       "glossary-waterfall",
@@ -1054,6 +1076,8 @@ export const glossaryTerms = [
     cluster: "forecast",
     shortDefinition:
       "A continuously updated outlook that blends year-to-date actuals with forward plan assumptions.",
+    seoDescription:
+      "Learn how SaaS finance teams build rolling forecasts using closed actuals and updated assumptions for pipeline, churn, hiring, spending, and cash planning.",
     relatedTermIds: [
       "glossary-cash-forecast",
       "glossary-scenario-analysis",
@@ -1138,6 +1162,8 @@ export const glossaryTerms = [
     cluster: "forecast",
     shortDefinition:
       "Comparing alternate outlooks (base, upside, downside) on the same driver model.",
+    seoDescription:
+      "Learn how SaaS scenario analysis tests base, upside, and downside cases using consistent assumptions for revenue, churn, hiring, collections, and cash runway.",
     relatedTermIds: [
       "glossary-rolling-forecast",
       "glossary-cash-forecast",
@@ -1178,6 +1204,8 @@ export const glossaryTerms = [
     slug: "runway",
     cluster: "forecast",
     shortDefinition: "Months of cash remaining at the current net burn rate.",
+    seoDescription:
+      "Understand cash runway, how to calculate it from cash and net burn, and why SaaS finance teams test assumptions against cash forecasts and downside scenarios.",
     relatedTermIds: [
       "glossary-cash-forecast",
       "glossary-burn-multiple",
@@ -1219,6 +1247,8 @@ export const glossaryTerms = [
     cluster: "recognition",
     shortDefinition:
       "Revenue recognized under ASC 606 / company accounting policy — distinct from ARR.",
+    seoDescription:
+      "Understand how GAAP revenue differs from ARR, billings, and cash, and why SaaS finance teams need bridges between accounting results and operating metrics.",
     relatedTermIds: [
       "glossary-arr",
       "glossary-deferred-revenue",
@@ -1260,6 +1290,8 @@ export const glossaryTerms = [
     cluster: "recognition",
     shortDefinition:
       "Liability for cash collected (or billed) before revenue is recognized under GAAP.",
+    seoDescription:
+      "Understand deferred revenue in SaaS, how billing and revenue recognition change the balance, and why it differs from ARR, cash collections, and GAAP revenue.",
     relatedTermIds: [
       "glossary-gaap-revenue",
       "glossary-arr",
@@ -1339,6 +1371,8 @@ export const glossaryTerms = [
     cluster: "efficiency",
     shortDefinition:
       "Lifetime Value — expected gross profit from a customer relationship.",
+    seoDescription:
+      "Understand SaaS customer lifetime value (LTV), its calculation, and how retention, gross margin, and expansion assumptions shape customer economics and LTV:CAC.",
     relatedTermIds: ["glossary-cac", "glossary-nrr", "glossary-grr", "glossary-churn"],
     relatedPostIds: [],
     sections: [
@@ -1376,6 +1410,8 @@ export const glossaryTerms = [
     cluster: "efficiency",
     shortDefinition:
       "Net burn divided by net new ARR — efficiency of growth spend in a period.",
+    seoDescription:
+      "Learn how to calculate SaaS burn multiple using net burn and net new ARR, avoid inconsistent definitions, and assess growth efficiency alongside cash runway.",
     relatedTermIds: [
       "glossary-net-new-arr",
       "glossary-runway",

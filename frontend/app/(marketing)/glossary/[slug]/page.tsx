@@ -36,7 +36,9 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     };
   }
   const title = `${term.term} | Glossary | ${SITE_NAME}`;
-  const description = term.shortDefinition;
+  // Prefer a dedicated SEO description; keep shortDefinition for the on-page lead.
+  const description =
+    term.seoDescription?.trim() || term.shortDefinition;
   const url = sitePageUrl(`/glossary/${term.slug}`);
   const indexable = isGlossaryTermIndexable(term.body);
   return {
