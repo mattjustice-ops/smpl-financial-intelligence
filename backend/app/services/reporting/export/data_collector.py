@@ -659,6 +659,15 @@ def collect_copilot_bundle(
         end_period=end,
         marketing_channel=dashboard_filters.get("marketing_channel"),
     )
+    # Channel grain for MD&A GTM spend chart — totals-only marketing_comparison is
+    # not enough; without this the freeze pack exports an empty channel chart.
+    bundle.marketing_channel_comparison = collect_marketing_channel_comparison(
+        db,
+        organization_id,
+        start_period=start,
+        end_period=end,
+        marketing_channel=dashboard_filters.get("marketing_channel"),
+    )
 
     bundle.headcount = _load_headcount(db, organization_id, focus, focus)
     if include_gl_detail:

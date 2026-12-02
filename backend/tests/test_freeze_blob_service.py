@@ -256,7 +256,7 @@ def test_refreeze_keeps_wording_and_clears_reviews() -> None:
             },
         },
     )
-    assert "validation_allow" not in sections
+    assert sections["validation_allow"] == {"allowed": True}
     assert sections["mapping_queue_source"] == "ingest"
     assert [row["account_id"] for row in sections["mapping_queue"]] == ["4000"]
     assert sections["commentary"]["edits"]["mom|income_statement|revenue"] == "Revenue rose $20.00."
