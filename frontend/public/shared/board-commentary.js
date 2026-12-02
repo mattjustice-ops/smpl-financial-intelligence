@@ -3639,7 +3639,9 @@
     loadDiscussionEvents(win, host);
     var rows = buildIncome(item, statementOf(item, "income_statement"));
     if (!win || !rows.length) return pieces;
-    if ((win.id === "mom" || win.id === "qoq" || win.id === "ytd" || win.id === "yoy") && win.current && win.current.length) {
+    // Richer AI overview for every comparison (MoM, QoQ, YoY, YTD, Budget, Forecast).
+    // Customer/flux enrichment still only attaches for MoM/forecast single-month; others draft from statement facts.
+    if (win.id && win.current && win.current.length) {
       if (host) requestPeriodOverview(item, rows, win, host);
       var story = shipsToday(item, rows, win);
       if (story.length) return applyPeriodOverview(story);
