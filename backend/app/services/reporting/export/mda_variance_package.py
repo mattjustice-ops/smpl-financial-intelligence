@@ -464,6 +464,8 @@ def _part(label: str, cur, cmp, contribution: int, sentence: str | None = None) 
 
 
 def _drivers(cur, cmp, parts: list[dict | None]) -> list[dict]:
+    from app.services.commentary.why_rank import MEASURE_VARIANCE_DOLLARS, rank_why
+
     var = 0 if cur is None or cmp is None else cur - cmp
     effects = []
     for part in parts:
@@ -473,8 +475,34 @@ def _drivers(cur, cmp, parts: list[dict | None]) -> list[dict]:
         if exact == 0:
             continue
         effects.append({"label": part["label"], "exact": exact, "raw": int(part["raw"])})
-    effects.sort(key=lambda item: abs(item["exact"]), reverse=True)
+    ranked = rank_why(
+        float(var),
+        [
+            {
+                "label": item["label"],
+                "variance": float(item["exact"]),
+                "measure": MEASURE_VARIANCE_DOLLARS,
+                "id": item["label"],
+            }
+            for item in effects
+        ],
+        materiality=0.0,
+        coverage_floor_share=0.0,
+        same_cap=3,
+        offset_cap=0,  # MD&A cites top-3 by |amount| regardless of sign
+    )
+    # Preserve MD&A abs-top-3 when shared ranker same-dir filter would drop offsets.
+    effects.sort(key=lambda item: (-abs(item["exact"]), item["label"]))
     cited = effects[:3]
+    if ranked.named:
+        by_label = {item["label"]: item for item in effects}
+        ranked_cited = []
+        for item in ranked.named:
+            match = by_label.get(item["label"])
+            if match:
+                ranked_cited.append(match)
+        if ranked_cited:
+            cited = ranked_cited[:3]
     for item in cited:
         item["shown"] = _shown(item["exact"])
     other_exact = var - sum(item["exact"] for item in cited)
