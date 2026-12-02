@@ -1411,6 +1411,10 @@ def build_outlook_api_payload(
     from app.services.warehouse.close_insight_packs import load_insight_packs_by_period
     from app.services.warehouse.compile_customer_grain import history_status_by_period
     from app.services.warehouse.compile_flux_events import flux_status_by_period
+    from app.services.warehouse.compile_schedules import (
+        bookings_status_by_period,
+        deferred_status_by_period,
+    )
 
     actual_periods = list((ts.get("Actual") or {}).get("periods") or []) or period_range(start_period, as_of)
     close_insights = load_insight_packs_by_period(db, organization_id, actual_periods)
@@ -1418,6 +1422,13 @@ def build_outlook_api_payload(
         close_insights[as_of] = compiled["insights"]
     customer_arr_history = history_status_by_period(db, organization_id, actual_periods)
     close_flux_events = flux_status_by_period(db, organization_id, actual_periods)
+    # Soft refresh must surface last compiled schedule status (same as grain/flux).
+    bookings_by_period = bookings_status_by_period(db, organization_id, actual_periods)
+    deferred_by_period = deferred_status_by_period(db, organization_id, actual_periods)
+    if compiled.get("bookings") is not None:
+        bookings_by_period[as_of] = float(compiled["bookings"])
+    if compiled.get("deferred"):
+        deferred_by_period[as_of] = compiled["deferred"]
 
     return {
         "meta": {
@@ -1437,8 +1448,8 @@ def build_outlook_api_payload(
         **outlook,
         **board_modules,
         "COMMENTARY": commentary,
-        "BOOKINGS": {as_of: compiled.get("bookings")} if compiled.get("bookings") is not None else {},
-        "DEFERRED_REVENUE": {as_of: compiled["deferred"]} if compiled.get("deferred") else {},
+        "BOOKINGS": bookings_by_period,
+        "DEFERRED_REVENUE": deferred_by_period,
         "CLOSE_INSIGHTS": close_insights,
         "CUSTOMER_ARR_HISTORY": customer_arr_history,
         "CLOSE_FLUX_EVENTS": close_flux_events,

@@ -260,3 +260,45 @@ def test_vendor_cash_from_ap_rollforward_identity() -> None:
         Decimal("150500.00"),
     )
     assert gap == Decimal("11829.77")
+
+
+def test_bookings_status_by_period_reads_insight_meta(monkeypatch) -> None:
+    import uuid
+
+    from app.services.warehouse import compile_schedules as cs
+
+    org_id = uuid.uuid4()
+    monkeypatch.setattr(
+        "app.services.warehouse.close_insight_packs.load_insight_packs_by_period",
+        lambda *_a, **_k: {"2026-07": {"meta": {"bookings": 1851644.98}}},
+    )
+    assert cs.bookings_status_by_period(object(), org_id, ["2026-07"]) == {
+        "2026-07": 1851644.98
+    }
+
+
+def test_deferred_status_by_period_reads_waterfall(monkeypatch) -> None:
+    import uuid
+
+    from app.services.warehouse import compile_schedules as cs
+
+    org_id = uuid.uuid4()
+    monkeypatch.setattr(cs, "table_exists", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        cs,
+        "_read_deferred",
+        lambda *_a, **_k: {
+            "beginning": 1.0,
+            "billings": 2.0,
+            "recognized": 3.0,
+            "ending": 0.0,
+        },
+    )
+    assert cs.deferred_status_by_period(object(), org_id, ["2026-07"]) == {
+        "2026-07": {
+            "beginning": 1.0,
+            "billings": 2.0,
+            "recognized": 3.0,
+            "ending": 0.0,
+        }
+    }
