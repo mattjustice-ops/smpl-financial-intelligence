@@ -464,6 +464,30 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
             )
 
     events_out = _events(section, allowed, plain)
+    # Drop flux grain that dwarfs every candidate line — keeps must-name honest.
+    kept_events: list[dict[str, Any]] = []
+    for event in events_out:
+        kind = str(event.get("event_kind") or "").strip()
+        if kind not in {"payroll_batch", "vendor_spend", "credit_reversal"}:
+            kept_events.append(event)
+            continue
+        fits = False
+        for line in prepared:
+            target = str(line.get("label") or "")
+            dept = str(event.get("department") or "").strip()
+            account_label = str(event.get("account_label") or "").strip()
+            account_number = str(event.get("account_number") or "").strip()
+            on_line = bool(
+                (dept and (dept.casefold() == target.casefold() or dept.casefold() in target.casefold()))
+                or (account_number and account_number in target)
+                or (account_label and account_label.casefold() in target.casefold())
+            )
+            if on_line and _flux_event_fits_line(event, line, materiality=materiality):
+                fits = True
+                break
+        if fits:
+            kept_events.append(event)
+    events_out = kept_events
 
     if parent_variance is not None and section.parent.comparison_amount:
         base = _number(section.parent.comparison_amount)
@@ -2238,21 +2262,42 @@ def _driver_why_clause(line: dict[str, Any], *, materiality: float = MATERIALITY
     return _joined_phrases(phrases)
 
 
+def _flux_event_fits_line(event: dict[str, Any], line: dict[str, Any], *, materiality: float) -> bool:
+    """OpEx/CoR vendor/payroll grain must not dwarf the line's own variance."""
+    kind = str(event.get("event_kind") or "").strip()
+    if kind not in {"payroll_batch", "vendor_spend", "credit_reversal"}:
+        return True
+    variance = _number(line.get("variance"))
+    amount = _number(event.get("amount"))
+    if variance is None or amount is None:
+        return True
+    if abs(variance) < 1:
+        return abs(amount) < max(materiality, 1.0)
+    # Same honesty rule as flux brief: a spike far above the net line move is not Why.
+    return abs(amount) <= abs(variance) * 1.25 + max(materiality, 0.0)
+
+
 def _events_for_line(line: dict[str, Any], evidence: dict[str, Any]) -> list[dict[str, Any]]:
     """Intra-row grain that belongs on this line only (no cross-dept dump)."""
     label = str(line.get("label") or "").strip()
     if not label:
         return []
+    materiality = _number(evidence.get("materiality")) or MATERIALITY_DEFAULT
     matched: list[dict[str, Any]] = []
     for event in evidence.get("events") or []:
         target = _event_target_label(event, evidence)
         if not target:
             continue
+        on_line = False
         if target.casefold() == label.casefold() or _line_starts_with_label(label, target):
-            matched.append(event)
+            on_line = True
+        elif _is_subscription_label(label) and _is_subscription_label(target):
+            on_line = True
+        if not on_line:
             continue
-        if _is_subscription_label(label) and _is_subscription_label(target):
-            matched.append(event)
+        if not _flux_event_fits_line(event, line, materiality=materiality):
+            continue
+        matched.append(event)
     return matched
 
 
