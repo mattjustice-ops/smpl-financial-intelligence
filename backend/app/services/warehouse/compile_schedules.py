@@ -1533,6 +1533,43 @@ def _read_deferred(db: Session, org: str, period: str) -> dict[str, float] | Non
     }
 
 
+def deferred_status_by_period(
+    db: Session, organization_id: uuid.UUID, periods: list[str]
+) -> dict[str, dict[str, float]]:
+    """Read already-compiled deferred waterfall rows for outlook / Table Update."""
+    org = str(organization_id)
+    out: dict[str, dict[str, float]] = {}
+    if not periods or not table_exists(db, DR_TABLE):
+        return out
+    for period in periods:
+        row = _read_deferred(db, org, period)
+        if row is not None:
+            out[period] = row
+    return out
+
+
+def bookings_status_by_period(
+    db: Session, organization_id: uuid.UUID, periods: list[str]
+) -> dict[str, float]:
+    """Read last compiled bookings from insight-pack meta (written by Table Update)."""
+    from app.services.warehouse.close_insight_packs import load_insight_packs_by_period
+
+    out: dict[str, float] = {}
+    packs = load_insight_packs_by_period(db, organization_id, periods)
+    for period, pack in packs.items():
+        meta = pack.get("meta") if isinstance(pack, dict) else None
+        if not isinstance(meta, dict):
+            continue
+        bookings = meta.get("bookings")
+        if bookings is None or bookings == "":
+            continue
+        try:
+            out[period] = float(bookings)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def _write_summary(
     db: Session,
     table: str,
