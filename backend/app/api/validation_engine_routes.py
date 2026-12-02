@@ -105,7 +105,7 @@ def validation_status(
                     "freeze_status": None,
                     "freeze_built_at": None,
                     "freeze_rebuild": get_freeze_rebuild_status(
-                        organization_id, as_of_period
+                        organization_id, as_of_period, db=db
                     ),
                     "allowed": False,
                     "mapping_queue": [],
