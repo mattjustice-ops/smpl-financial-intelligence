@@ -104,6 +104,7 @@ class RankedWhy:
 
     chosen: list[dict[str, Any]] = field(default_factory=list)
     offset: list[dict[str, Any]] = field(default_factory=list)
+    unnamed: list[dict[str, Any]] = field(default_factory=list)
     remainder: float | None = None
     coverage_share: float = 0.0
     low_coverage: bool = False
@@ -112,6 +113,7 @@ class RankedWhy:
     named_total: float = 0.0
     omit_remainder_in_prose: bool = False
     remainder_offsets: bool = False
+    tie_gap: float | None = None
 
     @property
     def named(self) -> list[dict[str, Any]]:
@@ -190,26 +192,34 @@ def rank_why(
     chosen = same[: max(0, int(same_cap))]
     offset = opposite[: max(0, int(offset_cap))]
     named = chosen + offset
+    named_ids = {str(item["id"]) for item in named}
+    unnamed = [item for item in eligible if str(item["id"]) not in named_ids]
     named_total = sum(item["variance"] for item in named)
-    # Remainder always ties using ALL same-measure eligible parts that were
-    # candidates — but product rule is: remainder = variance - named drivers
-    # that participate. Unnamed eligible dollars roll into other_accounts.
-    # Use named only so the sentence remainder matches what was cited.
-    rest = var - named_total if named else None
+    # Standard: other_accounts is the sum of unnamed accounts' changes (a real
+    # sum), never variance − named (a plug that always ties). When nothing is
+    # named yet, leave remainder unset — the sentence is What-only.
     if not named:
         rest = None
-    elif abs(rest) < 1e-9:
-        rest = 0.0
+        tie_gap = None
+    else:
+        rest = sum(item["variance"] for item in unnamed)
+        if abs(rest) < 1e-9:
+            rest = 0.0
+        claimed = named_total + rest
+        gap = var - claimed
+        tie_gap = gap if abs(gap) >= 1e-6 else None
 
     coverage = (abs(named_total) / abs(var)) if abs(var) >= 1 else (1.0 if named else 0.0)
     low_coverage = bool(named and coverage < low_coverage_share)
-    omit_prose = rest is not None and abs(rest) < floor
-    # Overshoot: named add to more than variance → remainder offsets the move.
+    # State other accounts whenever it isn't zero — materiality changes words, not math.
+    omit_prose = rest is not None and abs(rest) < 1.0
+    # Unnamed remainder moves against the line when opposite sign.
     remainder_offsets = bool(rest is not None and named and (rest > 0) != (var > 0) and abs(rest) >= 1)
 
     return RankedWhy(
         chosen=chosen,
         offset=offset,
+        unnamed=unnamed,
         remainder=rest,
         coverage_share=coverage,
         low_coverage=low_coverage,
@@ -218,6 +228,7 @@ def rank_why(
         named_total=named_total,
         omit_remainder_in_prose=omit_prose,
         remainder_offsets=remainder_offsets,
+        tie_gap=tie_gap,
     )
 
 

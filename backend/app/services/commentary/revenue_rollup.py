@@ -373,6 +373,15 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         other_accounts = ranked.remainder
         if other_accounts is not None and abs(other_accounts) < 1:
             other_accounts = None
+        other_parts = [
+            {
+                "label": str(item.get("label") or ""),
+                "variance": item.get("variance"),
+                "id": str(item.get("id") or ""),
+            }
+            for item in (ranked.unnamed or [])
+            if str(item.get("label") or "").strip()
+        ]
         _track_label_numbers(plain, line.label)
         for alias in _aliases(line.label):
             _track_label_numbers(plain, alias)
@@ -399,10 +408,13 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
                     "coverage_share": ranked.coverage_share,
                     "low_coverage": ranked.low_coverage,
                     "named": drivers,
+                    "unnamed": other_parts,
                     "remainder_offsets": ranked.remainder_offsets,
                     "omit_remainder_in_prose": ranked.omit_remainder_in_prose,
+                    "tie_gap": ranked.tie_gap,
                 },
                 "other_accounts": other_accounts,
+                "other_accounts_parts": other_parts,
                 "materiality": materiality,
                 "reclassifications": reclasses,
             }
@@ -442,9 +454,10 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         relationships.append(item)
         ranked_meta = line.get("ranked") or {}
         # Tiny remainder still ties in evidence; must_name only when prose should cite it.
+        # Standard: state other accounts whenever it isn't zero (not only ≥ floor).
         if (
             line["other_accounts"] is not None
-            and abs(line["other_accounts"]) >= materiality
+            and abs(line["other_accounts"]) >= 1
             and not ranked_meta.get("omit_remainder_in_prose")
         ):
             relationships.append(
@@ -454,6 +467,16 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
                     "amount": line["other_accounts"],
                     "must_name": True,
                     "offsets": bool(ranked_meta.get("remainder_offsets")),
+                    "parts": line.get("other_accounts_parts") or [],
+                }
+            )
+        if ranked_meta.get("tie_gap") is not None and abs(float(ranked_meta["tie_gap"])) >= 1:
+            relationships.append(
+                {
+                    "kind": "tie_gap",
+                    "label": line["label"],
+                    "amount": ranked_meta["tie_gap"],
+                    "must_name": False,
                 }
             )
 
