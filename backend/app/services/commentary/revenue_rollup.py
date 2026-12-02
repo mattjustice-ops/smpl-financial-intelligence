@@ -21,6 +21,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.services.commentary.attribution_verify import verify_text_attribution
 from app.services.commentary.customer_events import brief_movements, pipeline_review
 from app.services.commentary.openai_client import LLMError
+from app.services.commentary.standard_package import (
+    DRIVER_SHARE_OF_LINE,
+    attach_standard_package,
+    is_placeholder_counterparty,
+)
+from app.services.commentary.standard_writer import finalize_standard_prose, others_phrase, write_standard_paragraph
 from app.services.commentary.why_rank import (
     MEASURE_LABOR_BRIDGE,
     MEASURE_VARIANCE_DOLLARS,
@@ -323,6 +329,7 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
             list(kept_drivers) + list(reclasses),
             materiality=materiality,
             materiality_months=months,
+            share_setting=DRIVER_SHARE_OF_LINE,
         )
         drivers = [
             {
@@ -464,6 +471,18 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
             )
 
     events_out = _events(section, allowed, plain)
+    # Placeholder vendor labels (e.g. "Vendor Engineering") never enter prose;
+    # keep amounts on a side list for reviewer mapping flags.
+    unmapped_placeholders: list[dict[str, Any]] = []
+    non_placeholder_events: list[dict[str, Any]] = []
+    for event in events_out:
+        customer = str(event.get("customer") or "").strip()
+        bucket = str(event.get("bucket") or "").strip()
+        if is_placeholder_counterparty(customer, bucket=bucket):
+            unmapped_placeholders.append(event)
+            continue
+        non_placeholder_events.append(event)
+    events_out = non_placeholder_events
     # Drop flux grain that dwarfs every candidate line — keeps must-name honest.
     kept_events: list[dict[str, Any]] = []
     for event in events_out:
@@ -518,6 +537,7 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
 
     package = {
         "comparison": section.comparison,
+        "period": (section.period or "").strip(),
         "materiality": materiality,
         "materiality_months": months,
         "parent": {
@@ -531,13 +551,15 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         "relationships": relationships,
         "events": events_out,
         "feed_gaps": feed_gaps,
+        "unmapped_placeholders": unmapped_placeholders,
         "coverage": coverage_metrics(prepared),
         "largely": largely,
         "allowed_numbers": sorted(allowed),
         "plain_numbers": sorted(plain),
         "section_id": (section.section_id or "revenue").strip().lower(),
+        "organization_id": (section.organization_id or "").strip(),
     }
-    return package
+    return attach_standard_package(package)
 
 
 def _events(section: RevenueSectionIn, allowed: set[float], plain: set[float]) -> list[dict[str, Any]]:
@@ -1983,23 +2005,27 @@ def _event_sentence(event: dict[str, Any]) -> str:
     amount = _number(event.get("amount"))
     if not alias or amount is None or abs(amount) < 1:
         return ""
+    bucket = str(event.get("bucket") or "").strip()
+    # Placeholder "Vendor Engineering" never enters board prose.
+    if is_placeholder_counterparty(alias, bucket=bucket):
+        return ""
     money = _money_phrase(abs(amount)).lstrip("-")
     outcome = str(event.get("outcome") or "")
     event_kind = str(event.get("event_kind") or "").strip()
     if outcome in {"came in", "did not come in"}:
-        sentence = f"{alias} {outcome} at {money}"
+        sentence = f"{alias} {outcome} adding {money}"
     elif event_kind in {"payroll_batch", "vendor_spend", "credit_reversal"}:
         # OpEx/CoR event amount is MoM change, not period stock.
         direction = "up" if amount >= 0 else "down"
-        bucket = str(event.get("bucket") or "Activity").strip() or "Activity"
-        sentence = f"{bucket} {alias} {direction} {money}"
+        bucket_label = bucket or "Activity"
+        sentence = f"{bucket_label} {alias} {direction} {money}"
     else:
-        bucket = str(event.get("bucket") or "The month").strip() or "The month"
-        sentence = f"{bucket} included {alias} at {money}"
+        bucket_label = bucket or "The month"
+        sentence = f"{bucket_label} included {alias} adding {money}"
     others = int(event.get("others") or 0)
     others_amount = _number(event.get("others_amount"))
     if others > 0 and others_amount is not None and abs(others_amount) >= 1:
-        sentence += f", and {others} others at {_money_phrase(abs(others_amount)).lstrip('-')}"
+        sentence += f", {others_phrase(others, others_amount, as_change=True)}"
     return sentence + "."
 
 
@@ -2435,13 +2461,25 @@ def _line_change_sentence(
 
 def _deterministic_rollup_paragraph(evidence: dict[str, Any]) -> str:
     """Account-line commentary from evidence only — What then Why, no invented causes."""
+    # Prefer the standard top-down writer when the five-record package is stamped.
+    if evidence.get("standard_package"):
+        standard = write_standard_paragraph(evidence)
+        if standard:
+            return _finalize_paragraph(finalize_standard_prose(standard), evidence)
+
     blocks: list[str] = []
     feed_gaps = evidence.get("feed_gaps") or []
     # Untied payroll/labor feeds: omit that grain (events from the failed feed) and
     # leave feed_gaps on the package. Same-measure GL drivers may still narrate Why.
     suppress_feed_grain = bool(feed_gaps)
     parent_line = _parent_why_sentence(evidence)
-    lines = [line for line in evidence.get("lines") or [] if _number(line.get("variance")) is not None]
+    lines = [
+        line
+        for line in evidence.get("lines") or []
+        if _number(line.get("variance")) is not None
+        and line.get("relevant", True)
+        and not line.get("blocked")
+    ]
     if parent_line and not (
         len(lines) == 1
         and str((lines[0] or {}).get("label") or "").strip().casefold()
@@ -2456,6 +2494,10 @@ def _deterministic_rollup_paragraph(evidence: dict[str, Any]) -> str:
             blocks.append(parent_line)
 
     for line in evidence.get("lines") or []:
+        if line.get("blocked"):
+            continue
+        if line.get("relevant") is False:
+            continue
         # When a feed does not tie, do not narrate flux/customer grain from it.
         scoped = [] if suppress_feed_grain else _events_for_line(line, evidence)
         has_drivers = bool((line.get("ranked") or {}).get("named") or line.get("drivers"))
@@ -2467,7 +2509,7 @@ def _deterministic_rollup_paragraph(evidence: dict[str, Any]) -> str:
     text = "\n".join(blocks).strip()
     if not text:
         return ""
-    finalized = _finalize_paragraph(text, evidence)
+    finalized = _finalize_paragraph(finalize_standard_prose(text), evidence)
     # Evidence-built salvage is the source of truth; return it even if event
     # must-name checks fail on a partial tree (scoping already applied).
     return finalized

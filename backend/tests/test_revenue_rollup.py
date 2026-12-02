@@ -664,8 +664,10 @@ def test_sub_material_drivers_roll_into_other_accounts():
         )
     )
     drivers = evidence["lines"][0]["drivers"]
-    assert [driver["label"] for driver in drivers] == ["6100 Base Salaries"]
-    assert evidence["lines"][0]["other_accounts"] == -10000.0
+    # Standard: name by share of line (Benefits is 19% ≥ 10%) even under the $10k floor.
+    assert [driver["label"] for driver in drivers] == ["6100 Base Salaries", "6120 Benefits"]
+    # Tiny retirement match remains unnamed.
+    assert evidence["lines"][0]["other_accounts"] == -480.0
 
 
 def test_empty_from_to_phrase_is_stripped():
@@ -921,5 +923,7 @@ def test_budget_comparison_keeps_driver_why_without_events():
     )
     assert evidence["lines"][0]["other_accounts"] == -10000.0
     salvage = _deterministic_rollup_paragraph(evidence)
-    assert "Vendor Engineering" in salvage
+    # Standard: placeholder "Vendor Engineering" is not board prose; amount goes to reviewer.
+    assert "Vendor Engineering" not in salvage
+    assert any(f.get("kind") == "unmapped_vendor" for f in (evidence.get("reviewer_flags") or []))
     assert "in other accounts" in salvage.lower()
