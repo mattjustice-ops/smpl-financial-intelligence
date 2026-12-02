@@ -231,6 +231,14 @@ class Deck:
 
     def chart(self, name, cats, series):
         assert name in self.reg, f'not a slot: {name}'
+        # python-pptx raises ValueError("chart data contains no categories") on [].
+        # GTM / people / other slots can legitimately have no series for a close —
+        # keep the deck export alive with a one-bar placeholder.
+        cats = list(cats or [])
+        series = list(series or [])
+        if not cats:
+            cats = ['—']
+            series = [(nm, [None]) for nm, _vals in series] or [('—', [None])]
         cd = CategoryChartData()
         cd.categories = cats
         for nm, vals in series:
@@ -1154,8 +1162,18 @@ def fill(deck, inp):
                 deck.text(f'gtm.p.{rk}.{g}_cmp', pct(r_), r_, 'pct' if r_ is not None else 'blank', tone(None if r_ is None else (r_ if higher_good else -r_)))
         chp = BYP['quarter'] if BYP.get('quarter', (None, None))[1] else BYP['month']
         deck.text('gtm.chart.label', f'SPEND BY CHANNEL · {chp[0][1].upper()} · ACTUAL AND {plan.upper()}')
-        chs = sorted(chp[1]['channels'], key=lambda c: -c['spend'])[:8]
-        deck.chart('gtm.chart', [c['name'] for c in chs], [('Spend', [c['spend'] / 1000 for c in chs]), (Plan, [c['plan'] / 1000 if c['plan_ok'] else None for c in chs])])
+        chs = sorted((chp[1] or {}).get('channels') or [], key=lambda c: -c['spend'])[:8]
+        if chs:
+            deck.chart(
+                'gtm.chart',
+                [c['name'] for c in chs],
+                [
+                    ('Spend', [c['spend'] / 1000 for c in chs]),
+                    (Plan, [c['plan'] / 1000 if c['plan_ok'] else None for c in chs]),
+                ],
+            )
+        else:
+            deck.chart('gtm.chart', ['No channel spend'], [('Spend', [None]), (Plan, [None])])
         yp_, qp_, mp_ = BYP.get('ytd', (None, None)), BYP.get('quarter', (None, None)), BYP['month']
         main_ = yp_ if yp_[1] else mp_
         if main_[1] and main_[1]['spend_p'] and main_[1]['mql_p']:
