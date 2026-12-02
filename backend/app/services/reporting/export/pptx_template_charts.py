@@ -157,11 +157,15 @@ def build_template_chart_series(
 def _replace_chart_data(chart, categories: list[str], series: dict[str, list[float]]) -> bool:
     from pptx.chart.data import CategoryChartData
 
+    cats = list(categories or [])
+    if not cats:
+        # python-pptx: ValueError("chart data contains no categories")
+        return False
     data = CategoryChartData()
-    data.categories = categories
+    data.categories = cats
     for name, values in series.items():
-        padded = list(values) + [0.0] * (len(categories) - len(values))
-        data.add_series(str(name), padded[: len(categories)])
+        padded = list(values) + [0.0] * (len(cats) - len(values))
+        data.add_series(str(name), padded[: len(cats)])
     chart.replace_data(data)
     return True
 
