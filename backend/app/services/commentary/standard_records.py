@@ -48,7 +48,9 @@ class LineChange(BaseModel):
     section_id: str = ""
     relevant: bool = True
     blocked: bool = False
+    held: bool = False
     block_reason: str = ""
+    ready: bool = True
 
 
 class Driver(BaseModel):

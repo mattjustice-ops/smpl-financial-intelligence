@@ -1,0 +1,5 @@
+Compensation rose $13.13k across 2 departments, led by Customer Success ($12.40k) and Support ($732). [Compensation: one-time last period, timing that will reverse, or a new run-rate?] Cost of revenue increased $94.19k to $1.90m, with Engineering higher ($81.25k) and Customer Success higher ($12.40k).
+Engineering increased $81.25k to $1.50m, with Cloud Hosting rising $81.25k. [For Engineering: what drove Cloud Hosting — usage growth, a price change, or a one-time charge?].
+Customer Success increased $12.40k to $182.23k (see Compensation above). [For Customer Success: what drove Compensation — usage growth, a price change, or a one-time charge?].
+Support increased $732 to $147.00k (see Compensation above). [For Support: what drove Compensation — usage growth, a price change, or a one-time charge?].
+Product decreased $195 to $71.29k, with Vendor Expense falling $195. [For Product: what drove Vendor Expense — usage growth, a price change, or a one-time charge?].

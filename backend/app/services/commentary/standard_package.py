@@ -14,6 +14,7 @@ from app.services.commentary.standard_records import (
     ReviewerFlag,
     StandardPackage,
 )
+from app.services.commentary.standard_checks import classify_account_kind, checks_for_kind
 from app.services.commentary.why_rank import (
     MEASURE_ARR,
     MEASURE_VARIANCE_DOLLARS,
@@ -321,6 +322,8 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
                     ReviewerFlag(kind="absolute_tie", line_change_id=line_id, message=msg, amount=gl_amt - pay_amt)
                 )
 
+        held = bool(blocked)
+        # Relevant for relative tests stays true so held lines remain in parent math (case 34).
         lc = LineChange(
             id=line_id,
             account=label,
@@ -334,14 +337,35 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
             comparison_amount=prior,
             owner=str(line.get("owner") or ""),
             section_id=section_id,
-            relevant=relevant and not blocked,
+            relevant=relevant,
             blocked=blocked,
+            held=held,
             block_reason=block_reason,
+            ready=not held,
         )
         line_changes.append(lc)
         line["line_change_id"] = line_id
         line["relevant"] = lc.relevant
         line["blocked"] = blocked
+        line["held"] = held
+        line["ready"] = not held
+
+        # Tie gap from ranker → review queue (cases 33/35).
+        tie_gap = (line.get("ranked") or {}).get("tie_gap")
+        if tie_gap is not None and abs(float(tie_gap)) >= 1:
+            flags.append(
+                ReviewerFlag(
+                    kind="tie_gap",
+                    line_change_id=line_id,
+                    message=(
+                        label
+                        + ": named amounts plus other accounts miss the line by "
+                        + _fmt_short(float(tie_gap))
+                        + "; check mapping."
+                    ),
+                    amount=float(tie_gap),
+                )
+            )
 
         linked_sum = 0.0
         for d_idx, raw_d in enumerate(named):
@@ -441,7 +465,7 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
             remainder = 0.0
         line["standard_remainder"] = remainder
 
-        # Owner question when relevant line has only Where (GL child) or nothing (cases 12, 14).
+        # Review-queue item when data can't explain (never appears in board prose).
         has_event = bool(line_events)
         has_volume_rate = _has_volume_rate_facts(line.get("facts") or [])
         if lc.relevant and not blocked:
@@ -452,30 +476,28 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
                     if not is_placeholder_counterparty(str(d.get("label") or ""))
                     and not _PLACEHOLDER_VENDOR.match(str(d.get("label") or ""))
                 ]
-                if named_ok:
-                    top = str(named_ok[0].get("label") or "this line")
-                    questions.append(
-                        OwnerQuestion(
-                            id=f"oq_why_{line_id}",
-                            line_change_id=line_id,
-                            owner=lc.owner or label,
-                            question=(
-                                f"For {label}: what drove {top} — usage growth, a price change, "
-                                "or a one-time charge?"
-                            ),
-                            status="open",
-                        )
+                top = str(named_ok[0].get("label") or label) if named_ok else label
+                kind = classify_account_kind(label, driver_label=top)
+                checks = ", ".join(checks_for_kind(kind))
+                questions.append(
+                    OwnerQuestion(
+                        id=f"oq_why_{line_id}",
+                        line_change_id=line_id,
+                        owner=lc.owner or label,
+                        question=(
+                            "For "
+                            + label
+                            + " ("
+                            + kind
+                            + "/"
+                            + top
+                            + "): data checks still open — "
+                            + checks
+                            + "."
+                        ),
+                        status="open",
                     )
-                else:
-                    questions.append(
-                        OwnerQuestion(
-                            id=f"oq_what_{line_id}",
-                            line_change_id=line_id,
-                            owner=lc.owner or label,
-                            question=f"What drove the change in {label}?",
-                            status="open",
-                        )
-                    )
+                )
 
     # ARR honesty on revenue sections (case 8).
     if section_id in {"", "revenue"} or "revenue" in section_id:
@@ -496,22 +518,45 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
     }
     for key, rows in shared.items():
         total = sum(a for _, a in rows)
+        del total
         for drv in drivers:
             if drv.name.casefold() == key:
                 drv.accounts = sorted({*(drv.accounts or []), *[lc.account for lc in line_changes if lc.id in {r[0] for r in rows}]})
+        # One question per shared story (not per line).
+        story_line_ids = {r[0] for r in rows}
+        per_line = [q for q in questions if q.line_change_id in story_line_ids]
+        if per_line:
+            questions = [q for q in questions if q.line_change_id not in story_line_ids]
+            display = key.title() if key.islower() else key
+            questions.append(
+                OwnerQuestion(
+                    id="oq_story_" + key.replace(" ", "_"),
+                    line_change_id=rows[0][0],
+                    owner=display,
+                    question=(
+                        "Shared "
+                        + display
+                        + " across "
+                        + str(len(rows))
+                        + " departments: check pay dates, bonus/commission accruals, and headcount."
+                    ),
+                    status="open",
+                )
+            )
 
+    deduped_q = _dedupe_questions(questions)
     package = StandardPackage(
         line_changes=line_changes,
         drivers=drivers,
         events=[e for e in events if not e.placeholder],
         links=links,
-        owner_questions=_dedupe_questions(questions),
+        owner_questions=deduped_q,
         reviewer_flags=_dedupe_flags(flags),
         settings={
             **cfg,
             "shared_drivers": {k: [{"line_change_id": lid, "amount": amt} for lid, amt in rows] for k, rows in shared.items()},
             "blocked_tie_count": float(len(blocked_by_tie)),
-            "open_question_count": float(len([q for q in questions if q.status == "open"])),
+            "open_question_count": float(len([q for q in deduped_q if q.status == "open"])),
             "story_coverage": _story_coverage(line_changes, links),
         },
     )
@@ -529,7 +574,10 @@ def attach_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any
     evidence["coverage"] = coverage
     evidence["reviewer_flags"] = [f.model_dump() for f in package.reviewer_flags]
     evidence["owner_questions"] = [q.model_dump() for q in package.owner_questions]
-    # Propagate relevant/blocked onto lines for board JS.
+    # Review queue = flags + open owner questions; never rendered in board prose.
+    evidence["review_queue"] = list(evidence["reviewer_flags"]) + [
+        {**q, "kind": "owner_question"} for q in evidence["owner_questions"] if q.get("status") == "open"
+    ]
     by_id = {lc.id: lc for lc in package.line_changes}
     for line in evidence.get("lines") or []:
         lid = str(line.get("line_change_id") or "")
@@ -537,6 +585,8 @@ def attach_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any
         if lc:
             line["relevant"] = lc.relevant
             line["blocked"] = lc.blocked
+            line["held"] = lc.held
+            line["ready"] = lc.ready
             line["block_reason"] = lc.block_reason
     return evidence
 

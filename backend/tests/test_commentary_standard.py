@@ -134,8 +134,8 @@ def test_case_06_negative_prior_blocked_from_prose():
         {
             "comparison": "Jul 2026 vs Jun 2026",
             "comparison_kind": "mom",
-            "section_id": "sm",
             "parent": {"label": "Sales and marketing", "current": 2_000_000, "comparison_amount": 1_900_000, "variance": 100_000},
+            "section_id": "sm",
             "lines": [
                 {
                     "label": "Customer Success",
@@ -148,11 +148,15 @@ def test_case_06_negative_prior_blocked_from_prose():
         }
     )
     paragraph, evidence = _paragraph(section)
-    assert "Customer Success" not in paragraph
+    # Child explanation withheld; parent may still count it as held for review (case 34).
+    assert "Compensation rising" not in paragraph
+    assert "1386" not in paragraph  # no wild % on negative prior
     flags = evidence.get("reviewer_flags") or []
     assert any(f.get("kind") == "negative_prior" for f in flags)
     lc = evidence["standard_package"]["line_changes"][0]
     assert lc["blocked"] is True
+    assert lc.get("held") is True
+    assert lc.get("ready") is False
 
 
 # --- Case 7: absolute tie blocks line ---
@@ -200,18 +204,16 @@ def test_case_07_payroll_gl_disagreement_blocks_line():
     assert eng["blocked"] is True
 
 
-# --- Case 8: ARR context + run-rate gap question ---
+# --- Case 8: ARR context + run-rate gap → review queue (not prose) ---
 def test_case_08_arr_does_not_reduce_remainder_and_asks_runrate_gap():
     paragraph, evidence = _paragraph(_load_section("july_revenue_section.json"))
     sub = next(line for line in evidence["lines"] if "Subscription" in line["label"])
-    # ARR events must not be subtracted into other_accounts as variance_dollars.
     for drv in (sub.get("ranked") or {}).get("named") or []:
         assert "arr" not in str(drv.get("label") or "").casefold() or drv.get("measure") == "arr_movement"
     questions = evidence.get("owner_questions") or []
     assert any(str(q.get("id") or "").startswith("oq_arr_") for q in questions)
-    assert "run-rate" in paragraph.casefold() or any("run-rate" in str(q.get("question") or "").casefold() for q in questions)
-    # Net new ARR ≈ 757870+1320000+128880+405100-91990 = ~2.52M → /12 ≈ 210k; vs 463k gap.
-    assert "[" in paragraph  # owner question bracketed
+    assert any("run-rate" in str(q.get("question") or "").casefold() for q in questions)
+    assert "[" not in paragraph and "?" not in paragraph
 
 
 # --- Case 9: shared driver said once ---
@@ -250,7 +252,7 @@ def test_case_10_volume_rate_sentence():
     assert abs(split["total"] - 3000) < 1
 
 
-# --- Case 11: recurrence tag or question ---
+# --- Case 11: recurrence unknown → review queue, not prose ---
 def test_case_11_recurrence_question_when_unknown():
     section = RevenueSectionIn.model_validate(
         {
@@ -278,21 +280,28 @@ def test_case_11_recurrence_question_when_unknown():
             ],
         }
     )
-    _paragraph_text, evidence = _paragraph(section)
-    questions = evidence.get("owner_questions") or []
+    paragraph, evidence = _paragraph(section)
+    queue = evidence.get("review_queue") or evidence.get("owner_questions") or []
     assert any(
-        "one-time" in str(q.get("question") or "").casefold() or "run-rate" in str(q.get("question") or "").casefold()
-        for q in questions
+        "one-time" in str(q.get("question") or q.get("message") or "").casefold()
+        or "run-rate" in str(q.get("question") or q.get("message") or "").casefold()
+        for q in queue
     )
+    assert "?" not in paragraph
 
 
-# --- Case 12: owner question when only Where ---
+# --- Case 12: data checks / queue when only Where; no brackets in prose ---
 def test_case_12_owner_question_for_where_only_line():
     paragraph, evidence = _paragraph(_load_section("july_cogs_section.json"))
     questions = evidence.get("owner_questions") or []
-    eng_qs = [q for q in questions if "Engineering" in str(q.get("question") or "") or "lc_cogs_engineering" in str(q.get("line_change_id") or "")]
+    eng_qs = [
+        q
+        for q in questions
+        if "Engineering" in str(q.get("question") or "") or "lc_cogs_engineering" in str(q.get("line_change_id") or "")
+    ]
     assert eng_qs
-    assert "[" in paragraph  # question surfaces in prose for Engineering
+    assert "[" not in paragraph and "?" not in paragraph
+    assert "Cloud Hosting" in paragraph
 
 
 # --- Case 13: top-down section prose ---
@@ -307,7 +316,7 @@ def test_case_13_section_opens_with_largest_drivers():
     assert all("product" not in ln.casefold() for ln in lines)
 
 
-# --- Case 14: no invented cause ---
+# --- Case 14: no invented cause; What only + review queue ---
 def test_case_14_what_plus_question_when_no_evidence():
     section = RevenueSectionIn.model_validate(
         {
@@ -327,12 +336,11 @@ def test_case_14_what_plus_question_when_no_evidence():
     )
     paragraph, evidence = _paragraph(section)
     assert "Recurring Services" in paragraph or "4200" in paragraph
-    # No invented vendor/customer cause.
     assert "because" not in paragraph.casefold()
     assert "driven by" not in paragraph.casefold()
     questions = evidence.get("owner_questions") or []
-    assert any("What drove" in str(q.get("question") or "") for q in questions)
-    assert "[" in paragraph
+    assert questions
+    assert "[" not in paragraph and "?" not in paragraph
 
 
 # --- Share naming (supports case 15 pattern used by ranker) ---
@@ -384,4 +392,251 @@ def test_evidence_coverage_includes_standard_metrics():
     assert "open_questions" in coverage
     assert "blocked_tie_count" in coverage
     assert evidence.get("standard_package")
+    assert evidence.get("review_queue") is not None
     assert _text
+
+
+# --- Cases 25–35 (standard v2) ---
+def test_case_25_no_questions_brackets_or_placeholders_in_prose():
+    from app.services.commentary.standard_checks import prose_has_forbidden_markers
+
+    frozen = (FIXTURES / "july_after_cogs.txt").read_text(encoding="utf-8")
+    assert prose_has_forbidden_markers(frozen)  # documents the #700 failure mode
+    paragraph, _ = _paragraph(_load_section("july_cogs_section.json"))
+    assert not prose_has_forbidden_markers(paragraph)
+    paragraph_r, _ = _paragraph(_load_section("july_revenue_section.json"))
+    assert not prose_has_forbidden_markers(paragraph_r)
+
+
+def test_case_26_checks_fit_account_kind():
+    from app.services.commentary.standard_checks import (
+        KIND_COMPENSATION,
+        KIND_HOSTING,
+        classify_account_kind,
+        hosting_options_misapplied,
+    )
+
+    assert classify_account_kind("Customer Success", driver_label="Compensation") == KIND_COMPENSATION
+    assert classify_account_kind("Engineering", driver_label="Cloud Hosting") == KIND_HOSTING
+    paragraph, evidence = _paragraph(_load_section("july_cogs_section.json"))
+    for q in evidence.get("owner_questions") or []:
+        qtext = str(q.get("question") or "")
+        if "Compensation" in qtext or "compensation" in qtext.casefold():
+            assert not hosting_options_misapplied(qtext, kind=KIND_COMPENSATION)
+    assert "usage growth" not in paragraph.casefold()
+
+
+def test_case_27_lead_with_same_direction_driver():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "sm",
+            "parent": {"label": "Sales and marketing", "current": 2_000_000, "comparison_amount": 1_800_000, "variance": 200000},
+            "lines": [
+                {
+                    "label": "Customer Success",
+                    "current": 304380,
+                    "comparison_amount": 103420,
+                    "variance": 200960,
+                    "drivers": [
+                        {"label": "Compensation", "variance": 374370},
+                        {"label": "Software", "variance": -173410},
+                    ],
+                }
+            ],
+        }
+    )
+    paragraph, _ = _paragraph(section)
+    # First driver named after "with" on the child line must be same direction as the line (up).
+    child = next(ln for ln in paragraph.splitlines() if ln.startswith("Customer Success increased"))
+    m = re.search(r", with ([^,]+)", child)
+    assert m, child
+    assert "Compensation" in m.group(1)
+    assert child.index("Compensation rising") < child.index("Software falling")
+
+
+def test_case_28_unexplained_noise_what_only_bad_debt_not_in_dept():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "ga",
+            "parent": {"label": "G&A", "current": 900_000, "comparison_amount": 925770, "variance": -25770},
+            "lines": [
+                {
+                    "label": "Finance",
+                    "current": 224720,
+                    "comparison_amount": 250490,
+                    "variance": -25770,
+                    "drivers": [
+                        {"label": "Compensation", "variance": -42260},
+                        {"label": "Bad Debt", "variance": 16110},
+                    ],
+                }
+            ],
+        }
+    )
+    paragraph, evidence = _paragraph(section)
+    assert "Bad Debt" not in paragraph
+    assert "Finance" in paragraph
+    assert evidence.get("review_queue") or evidence.get("owner_questions")
+
+
+def test_case_29_shared_led_by_same_direction_only():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "sm",
+            "parent": {"label": "Sales and marketing", "current": 2_100_000, "comparison_amount": 1_850_000, "variance": 250000},
+            "lines": [
+                {"label": "Customer Success", "current": 500000, "comparison_amount": 74300, "variance": 425720, "drivers": [{"label": "Compensation", "variance": 425720}]},
+                {"label": "Sales", "current": 800000, "comparison_amount": 937800, "variance": -137800, "drivers": [{"label": "Compensation", "variance": -137800}]},
+                {"label": "Marketing", "current": 700000, "comparison_amount": 737920, "variance": -37920, "drivers": [{"label": "Compensation", "variance": -37920}]},
+            ],
+        }
+    )
+    paragraph, _ = _paragraph(section)
+    # A rise is led only by lines that rose.
+    m = re.search(r"Compensation rose[^.]*(?:led by ([^.]+))", paragraph, flags=re.IGNORECASE)
+    if m:
+        assert "Sales" not in m.group(1) or "-" not in m.group(1)
+        assert "Customer Success" in m.group(1)
+
+
+def test_case_30_churn_not_adding_and_no_record_ids():
+    from app.services.commentary.standard_checks import strip_record_id_suffix
+
+    assert strip_record_id_suffix("Evergreen Solutions 603") == "Evergreen Solutions"
+    paragraph, _ = _paragraph(_load_section("july_revenue_section.json"))
+    assert "603" not in paragraph
+    assert "245" not in paragraph
+    assert not re.search(r"Churn included .* adding", paragraph, flags=re.IGNORECASE)
+
+
+def test_case_31_other_accounts_is_sum_of_unnamed():
+    evidence = build_revenue_evidence(
+        RevenueSectionIn.model_validate(
+            {
+                "comparison": "Jul 2026 vs Jun 2026",
+                "section_id": "sm",
+                "materiality": 10000,
+                "parent": {"label": "Sales", "variance": -119470, "current": 862980},
+                "lines": [
+                    {
+                        "label": "Sales",
+                        "variance": -119470,
+                        "current": 862980,
+                        "drivers": [
+                            {"label": "Compensation", "variance": -137800},
+                            {"label": "Software", "variance": 18300},
+                            {"label": "Travel", "variance": 15},
+                            {"label": "Supplies", "variance": 15},
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+    line = evidence["lines"][0]
+    named = {(d.get("label") or "") for d in (line.get("ranked") or {}).get("named") or line.get("drivers") or []}
+    parts = line.get("other_accounts_parts") or (line.get("ranked") or {}).get("unnamed") or []
+    for part in parts:
+        assert part["label"] not in named
+    if parts:
+        assert abs(float(line["other_accounts"]) - sum(float(p["variance"]) for p in parts)) < 1e-6
+
+
+def test_case_32_parent_uses_child_records():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "sm",
+            "parent": {"label": "Sales and marketing", "current": 2_000_000, "comparison_amount": 2_119_470, "variance": -119470},
+            "lines": [
+                {
+                    "label": "Sales",
+                    "current": 862980,
+                    "comparison_amount": 982450,
+                    "variance": -119470,
+                    "drivers": [
+                        {"label": "Compensation", "variance": -137800},
+                        {"label": "Software", "variance": 18300},
+                    ],
+                }
+            ],
+        }
+    )
+    paragraph, evidence = _paragraph(section)
+    child = evidence["lines"][0]
+    named = [d["label"] for d in (child.get("ranked") or {}).get("named") or []]
+    if "Compensation" in named and "Sales and marketing" in paragraph:
+        # Parent phrase for Sales should mention compensation when that's the child's driver.
+        assert "Compensation" in paragraph or "compensation" in paragraph.casefold()
+
+
+def test_case_33_tie_check_names_gap():
+    ranked = rank_why(
+        100000,
+        [
+            {"label": "A", "variance": 60000, "id": "a"},
+            {"label": "B", "variance": 30000, "id": "b"},
+        ],
+        materiality=10000,
+        share_setting=0.1,
+    )
+    # If eligible parts don't cover the variance, tie_gap is set.
+    # Here A+B=90k unnamed none → gap 10k if both named... both named, unnamed empty, sum=90, gap=10.
+    assert ranked.tie_gap is not None
+    assert abs(ranked.tie_gap - 10000) < 1
+
+
+def test_case_34_held_line_stays_in_math():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "sm",
+            "parent": {"label": "Sales and marketing", "current": 2_140_000, "comparison_amount": 1_832_980, "variance": 307020},
+            "lines": [
+                {
+                    "label": "Customer Success",
+                    "current": 424370,
+                    "comparison_amount": -32980,
+                    "variance": 457350,
+                    "drivers": [{"label": "Compensation", "variance": 425720}],
+                },
+                {
+                    "label": "Sales",
+                    "current": 862980,
+                    "comparison_amount": 982450,
+                    "variance": -119470,
+                    "drivers": [{"label": "Compensation", "variance": -137800}],
+                },
+            ],
+        }
+    )
+    paragraph, evidence = _paragraph(section)
+    cs = next(lc for lc in evidence["standard_package"]["line_changes"] if lc["account"] == "Customer Success")
+    assert cs["held"] is True
+    assert cs["ready"] is False
+    assert "held for review" in paragraph.casefold()
+    assert "1386" not in paragraph
+
+
+def test_case_35_other_accounts_detects_mapping_error():
+    """Deliberate incomplete child set: named + unnamed sum ≠ line → tie_gap."""
+    ranked = rank_why(
+        50000,
+        [
+            {"label": "Mapped Twice", "variance": 40000, "id": "x1"},
+            # Missing sibling that should exist in the department — only one eligible part.
+        ],
+        materiality=10000,
+        share_setting=0.1,
+    )
+    assert ranked.named
+    assert ranked.tie_gap is not None
+    assert abs(abs(ranked.tie_gap) - 10000) < 1
