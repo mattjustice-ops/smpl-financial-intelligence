@@ -24,9 +24,12 @@ def _compile_loaded_month(db: Session, organization_id: uuid.UUID, period: str |
     """Rebuild the close schedules after a file for that month lands."""
     if not period:
         return
+    from app.services.close_context.freeze_blob_service import enqueue_close_hydrate
     from app.services.warehouse.compile_schedules import compile_close_month
 
     compile_close_month(db, organization_id, period)
+    # Background freeze + MD&A snapshot while the operator continues close steps.
+    enqueue_close_hydrate(db, organization_id, as_of_period=period)
 
 
 def _finalize_batch(

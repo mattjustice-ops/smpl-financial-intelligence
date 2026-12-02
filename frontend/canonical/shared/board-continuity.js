@@ -1337,32 +1337,72 @@
       renderCalculatedGroup(st);
   }
 
-  function renderFreezeHtml(st) {
+  function freezePackState(st) {
     var s = (st && st.status) || {};
     var rebuild = s.freeze_rebuild || {};
-    var rebuildBusy = rebuild.status === "queued" || rebuild.status === "running";
-    var allowOk = !!(s.validation_allow && s.validation_allow.allowed);
-    var freezeOk = s.freeze_status === "COMPLETE" || s.freeze_status === "STALE";
-    var month = monthTitle(closeMonth());
-    var freezeWhen = freezeOk ? month + " · Built " + datasetBuilt(s.freeze_built_at) : "No dataset for " + month + " yet";
-    var pack = getEvidencePack() || {};
-    var busy = !!(st && st.freezeBusy) || rebuildBusy;
-    var note =
+    var rebuildBusy = rebuild.status === "queued" || rebuild.status === "running" || !!(st && st.freezeBusy);
+    var failed = rebuild.status === "failed";
+    var ready = s.freeze_status === "COMPLETE" && !rebuildBusy && !failed;
+    var stale = s.freeze_status === "STALE";
+    var label = rebuildBusy
+      ? "Building"
+      : failed
+        ? "Failed"
+        : ready
+          ? "Ready"
+          : stale
+            ? "Stale — needs update"
+            : "Not built";
+    var detail =
       (st && st.freezeNote) ||
-      (rebuild.status === "failed" && rebuild.error
-        ? String(rebuild.error)
-        : rebuildBusy
-          ? "Building the dataset from the current books. This can take several minutes."
-          : "");
+      rebuild.message ||
+      (failed && rebuild.error) ||
+      (rebuildBusy
+        ? "Hydrate is running in the background. You can keep working — this step will show Ready when it finishes."
+        : ready
+          ? "Dataset is ready for commentary and MD&A."
+          : stale
+            ? "Books changed after the last pack. Start hydrate from Import or Update dataset."
+            : "Mark Import done or click Update dataset to build the pack.");
+    return {
+      rebuild: rebuild,
+      rebuildBusy: rebuildBusy,
+      failed: failed,
+      ready: ready,
+      stale: stale,
+      label: label,
+      detail: String(detail || ""),
+      freezeWhen: ready || stale
+        ? monthTitle(closeMonth()) + " · Built " + datasetBuilt(s.freeze_built_at)
+        : "No dataset for " + monthTitle(closeMonth()) + " yet",
+    };
+  }
+
+  function renderFreezeHtml(st) {
+    var s = (st && st.status) || {};
+    var packState = freezePackState(st);
+    var allowOk = !!(s.validation_allow && s.validation_allow.allowed);
+    var pack = getEvidencePack() || {};
+    var busy = packState.rebuildBusy;
+    var statusClass = packState.ready
+      ? "ve-ok"
+      : packState.failed || packState.stale
+        ? "ve-bad"
+        : busy
+          ? "ve-warn"
+          : "ve-warn";
+    var month = monthTitle(closeMonth());
     return '<div class="card-title" style="margin-bottom:12px">Freeze pack</div>' +
-      '<div class="slide-sub" style="margin-top:0">This is the dataset the commentary and the deck read. Build it after tie-out. A later load does not change this pack until you build it again.</div>' +
-      '<div class="card"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><strong>' + esc(freezeWhen) + '</strong>' +
+      '<div class="slide-sub" style="margin-top:0">This is the dataset the commentary and the deck read. Prefer starting hydrate from Import when loads are finished; Update dataset stamps a ready pack or joins a build already in progress.</div>' +
+      '<div class="card"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
+      '<strong class="' + statusClass + '">' + esc(packState.label) + "</strong>" +
+      "<strong>" + esc(packState.freezeWhen) + "</strong>" +
       '<button type="button" class="ai-global-btn ve-allow-btn" id="veRefreezeBtn"' +
       (busy || allowOk ? " disabled" : "") + ">" +
-      (busy ? "Updating the dataset…" : "Update dataset") +
+      (busy ? "Building dataset…" : packState.ready ? "Update dataset" : "Build dataset") +
       "</button></div>" +
       (allowOk ? '<p class="ve-foot" style="margin-top:8px">This month is finalized. Unclose it on Approval before updating the dataset.</p>' : "") +
-      (note ? '<p class="ve-foot" style="margin-top:8px">' + esc(note) + "</p>" : "") +
+      (packState.detail ? '<p class="ve-foot" style="margin-top:8px">' + esc(packState.detail) + "</p>" : "") +
       "</div>" +
       '<div class="card" style="margin-top:14px"><div class="card-title">AI fidelity (Evidence Pack)</div>' +
       '<div class="smpl-cont-grid">' +
@@ -1545,6 +1585,20 @@
       '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px">' +
       '<input type="file" id="veDeckFile" accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" />' +
       '<button type="button" class="ai-global-btn" id="veDeckBtn"' + (st && st.deckBusy ? " disabled" : "") + ">Store this deck</button></div></div>" +
+      '<div class="card" style="margin-top:12px"><div class="card-title">Done loading</div>' +
+      '<div class="ve-check-meta">When every source for this close is in, start the freeze pack in the background. You can keep mapping and tying out while it builds. Step 5 shows Ready when it finishes.</div>' +
+      (st && st.hydrateNote
+        ? '<div class="ve-check-meta" style="margin-top:8px"><strong class="' +
+          (st.hydrateNote.ok === true ? "ve-ok" : st.hydrateNote.ok === false ? "ve-bad" : "ve-warn") +
+          '">' +
+          esc(st.hydrateNote.text) +
+          "</strong></div>"
+        : "") +
+      '<div style="margin-top:10px"><button type="button" class="ai-global-btn" id="veHydrateBtn"' +
+      (st && (st.importBusy || st.hydrateBusy) ? " disabled" : "") +
+      ">" +
+      (st && st.hydrateBusy ? "Starting freeze pack…" : "Done loading — start freeze pack") +
+      "</button></div></div>" +
       '<div class="card" style="margin-top:12px"><div class="card-title">This period</div>' +
       (ledger
         ? (sourceRows
@@ -2026,8 +2080,50 @@
       var mapped = mappingAccountsMapped(st.status);
       mappingBtn.textContent = mapped && mapped.ok ? "2 · Mapping ✓" : "2 · Mapping";
     }
+    var freezeNav = area.querySelector('#veBoardNav button[data-panel="freeze"]');
+    if (freezeNav) {
+      var packNav = freezePackState(st);
+      freezeNav.textContent = packNav.ready
+        ? "5 · Freeze pack ✓"
+        : packNav.rebuildBusy
+          ? "5 · Freeze pack…"
+          : "5 · Freeze pack";
+    }
     if (st.panel === "import") {
       body.innerHTML = renderImportHtml(st.books, st);
+      var hydrateBtn = body.querySelector("#veHydrateBtn");
+      if (hydrateBtn) {
+        hydrateBtn.onclick = function () {
+          if (st.hydrateBusy || st.importBusy) return;
+          st.hydrateBusy = true;
+          st.hydrateNote = {
+            ok: "wait",
+            text: "Starting freeze pack hydrate. Step 5 will show Building, then Ready.",
+          };
+          paintValidationPanel(area);
+          postRefreeze({ force: true, wait: false })
+            .then(function (next) {
+              st.hydrateBusy = false;
+              st.status = next || st.status;
+              var pack = freezePackState(st);
+              st.hydrateNote = {
+                ok: pack.ready ? true : "wait",
+                text: pack.ready
+                  ? "Freeze pack is Ready."
+                  : pack.rebuildBusy
+                    ? "Freeze pack is building in the background. Continue the close — Step 5 shows progress."
+                    : pack.detail || "Freeze pack kickoff finished.",
+              };
+              paintValidationPanel(area);
+              if (pack.rebuildBusy) watchFreezeRebuild(area);
+            })
+            .catch(function (err) {
+              st.hydrateBusy = false;
+              st.hydrateNote = { ok: false, text: String((err && err.message) || err) };
+              paintValidationPanel(area);
+            });
+        };
+      }
       var importBtn = body.querySelector("#veImportBtn");
       if (importBtn) {
         importBtn.onclick = function () {
@@ -2546,16 +2642,33 @@
         refreezeBtn.onclick = function () {
           if (st.freezeBusy) return;
           var rebuild = st.status && st.status.freeze_rebuild;
-          if (rebuild && (rebuild.status === "queued" || rebuild.status === "running")) return;
+          if (rebuild && (rebuild.status === "queued" || rebuild.status === "running")) {
+            st.freezeNote = "Build already running — joined the in-progress hydrate.";
+            paintValidationPanel(area);
+            watchFreezeRebuild(area);
+            return;
+          }
           st.freezeBusy = true;
-          st.freezeNote = "Building the dataset from the current books. This can take several minutes.";
+          st.freezeNote = "Starting dataset update…";
           paintValidationPanel(area);
           var beforeBuilt = st.status && st.status.freeze_built_at;
           postRefreeze()
             .then(function (next) {
-              st.freezeBusy = false;
               st.status = next;
-              st.freezeNote = "Dataset updated from the current books. Line reviews were cleared because the amounts changed. The wording stays.";
+              var pack = freezePackState(st);
+              if (pack.rebuildBusy) {
+                st.freezeBusy = true;
+                st.freezeNote = pack.detail;
+                paintValidationPanel(area);
+                watchFreezeRebuild(area);
+                return;
+              }
+              st.freezeBusy = false;
+              st.freezeNote = pack.ready
+                ? "Dataset ready. " + (next && next.freeze_rebuild && next.freeze_rebuild.stamped
+                    ? "Stamped the current pack — no rebuild needed."
+                    : "Line reviews were cleared because the amounts changed. The wording stays.")
+                : pack.detail;
               paintValidationPanel(area);
             })
             .catch(function (err) {
@@ -2573,6 +2686,7 @@
             });
         };
       }
+      if (freezePackState(st).rebuildBusy) watchFreezeRebuild(area);
       var allowBtn = body.querySelector("#veAllowBtn");
       if (allowBtn) {
         allowBtn.onclick = function () {
@@ -2939,7 +3053,48 @@
     return once();
   }
 
-  function postRefreeze() {
+  function watchFreezeRebuild(area) {
+    var st = veState(area);
+    if (st._freezeWatch) return;
+    st._freezeWatch = setInterval(function () {
+      fetchValidationStatus().then(function (next) {
+        if (!next || (next.as_of_period && next.as_of_period !== closeMonth())) return;
+        st.status = next;
+        var pack = freezePackState(st);
+        if (!pack.rebuildBusy) {
+          clearInterval(st._freezeWatch);
+          st._freezeWatch = null;
+          st.freezeBusy = false;
+          st.hydrateBusy = false;
+          if (pack.ready) {
+            st.freezeNote = "Dataset is Ready.";
+            st.hydrateNote = { ok: true, text: "Freeze pack is Ready." };
+          } else if (pack.failed) {
+            st.freezeNote = pack.detail;
+            st.hydrateNote = { ok: false, text: pack.detail };
+          }
+        } else {
+          st.freezeBusy = true;
+          st.freezeNote = pack.detail;
+        }
+        if (st.panel === "freeze" || st.panel === "import") {
+          paintValidationPanel(area);
+        } else {
+          var freezeNavBtn = area.querySelector('#veBoardNav button[data-panel="freeze"]');
+          if (freezeNavBtn) {
+            freezeNavBtn.textContent = pack.ready
+              ? "5 · Freeze pack ✓"
+              : pack.rebuildBusy
+                ? "5 · Freeze pack…"
+                : "5 · Freeze pack";
+          }
+        }
+      });
+    }, FREEZE_POLL_MS);
+  }
+
+  function postRefreeze(opts) {
+    opts = opts || {};
     var oid = orgId();
     if (!oid) return Promise.reject(new Error("No organization is loaded."));
     var current = closeStatus(global.SMPL_VALIDATION_STATUS);
@@ -2952,7 +3107,8 @@
       "/validation-engine/freeze?organization_id=" +
       encodeURIComponent(oid) +
       "&as_of_period=" +
-      encodeURIComponent(closeMonth());
+      encodeURIComponent(closeMonth()) +
+      (opts.force ? "&force=true" : "");
     return fetch(url, { method: "POST", credentials: "include", cache: "no-store" }).then(function (response) {
       return response.text().then(function (raw) {
         var body = {};
@@ -2969,11 +3125,29 @@
         }
         global.SMPL_VALIDATION_STATUS = body;
         var rebuild = body.freeze_rebuild || {};
+        // Fresh COMPLETE pack was stamped — no wait.
+        if (
+          response.status === 200 ||
+          rebuild.stamped ||
+          (rebuild.status === "idle" &&
+            body.freeze_status === "COMPLETE" &&
+            body.freeze_built_at &&
+            body.freeze_built_at === beforeBuilt)
+        ) {
+          refreshValidatedStamp();
+          notePublication();
+          return body;
+        }
         if (
           response.status === 202 ||
           rebuild.status === "queued" ||
           rebuild.status === "running"
         ) {
+          // Import "done loading" kicks off hydrate without blocking the panel.
+          if (opts.wait === false) {
+            refreshValidatedStamp();
+            return body;
+          }
           return pollFreezeRebuild(beforeBuilt);
         }
         refreshValidatedStamp();

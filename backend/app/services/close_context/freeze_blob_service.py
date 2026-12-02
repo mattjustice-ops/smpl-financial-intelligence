@@ -146,8 +146,9 @@ def build_and_store_freeze_blob(
 
     period = to_period(as_of_period)
 
-    # Prefer interactive-speed collect for freeze packs so MD&A/Copilot aren't
-    # blocked for minutes on GL/drilldown. Ops can re-prewarm for richer packs.
+    # Close-time hydrate: full board/marketing/HC/drilldown for MD&A, but skip
+    # org-wide gl_actuals SELECT * (transfer/hydration bottleneck). MD&A clicks
+    # reuse the stored snapshot instead of live-collecting.
     bundle = collect_copilot_bundle(
         db,
         organization_id,
@@ -157,7 +158,14 @@ def build_and_store_freeze_blob(
         as_of_period=period,
         focus_period=period,
         lightweight=False,
+        include_gl_detail=False,
     )
+    try:
+        from app.services.reporting.export.board_review.from_bundle import attach_prior_year
+
+        attach_prior_year(db, organization_id, bundle)
+    except Exception:
+        logger.debug("Freeze attach_prior_year skipped", exc_info=True)
     cash_bridge_table = build_cash_bridge_data(
         db,
         organization_id,
@@ -250,6 +258,13 @@ def build_and_store_freeze_blob(
         sections["evidence_package"] = evidence_package
     if attribution_package is not None:
         sections["attribution_package"] = attribution_package
+    # Prebuilt MD&A artifacts — export-time stamp, not live warehouse collect.
+    try:
+        sections["mda_reporting_bundle"] = bundle.model_dump(mode="json")
+        sections["mda_ts_data"] = ts_data
+        sections["mda_cash_bridge"] = cash_bridge_table
+    except Exception:
+        logger.debug("Freeze MD&A artifact snapshot skipped", exc_info=True)
 
     # Keep mapping and commentary wording. The old approval and line reviews
     # belonged to the previous numbers, so a rebuild clears them.
@@ -363,12 +378,89 @@ def get_freeze_rebuild_status(
     with _auto_freeze_lock:
         state = _auto_freeze_state.get(key)
         if not state:
-            return {"status": "idle", "started_at": None, "error": None}
+            return {
+                "status": "idle",
+                "started_at": None,
+                "error": None,
+                "stamped": False,
+                "message": None,
+            }
         return {
             "status": state.get("status") or "idle",
             "started_at": state.get("started_at"),
             "error": state.get("error"),
+            "stamped": bool(state.get("stamped")),
+            "message": state.get("message"),
         }
+
+
+def _complete_freeze_is_fresh(db: Session, organization_id: uuid.UUID, as_of_period: str) -> bool:
+    """COMPLETE pack with MD&A snapshot — ready to stamp without rebuild."""
+    period = to_period(as_of_period)
+    row = db.scalars(
+        select(CloseContextBlob).where(
+            CloseContextBlob.organization_id == organization_id,
+            CloseContextBlob.as_of_period == period,
+            CloseContextBlob.status == "COMPLETE",
+        )
+    ).first()
+    if row is None or not row.context_text:
+        return False
+    sections = row.sections_json if isinstance(row.sections_json, dict) else {}
+    return isinstance(sections.get("mda_reporting_bundle"), dict)
+
+
+def load_mda_export_artifacts(
+    db: Session,
+    organization_id: uuid.UUID,
+    as_of_period: str,
+) -> tuple[Any, Any, Any, FreezeContext]:
+    """Load prebuilt MD&A bundle + TS/cash from a COMPLETE freeze pack.
+
+    Raises ValueError with a stable code when the pack is missing/stale/incomplete.
+    """
+    from app.services.reporting.export.schemas import ReportingBundle
+
+    period = to_period(as_of_period)
+    freeze = get_servable_freeze(db, organization_id, period)
+    if freeze is None:
+        raise ValueError("freeze_pack_required")
+    if freeze.status != "COMPLETE" or freeze.stale:
+        raise ValueError("freeze_pack_stale")
+    sections = freeze.sections if isinstance(freeze.sections, dict) else {}
+    raw_bundle = sections.get("mda_reporting_bundle")
+    if not isinstance(raw_bundle, dict):
+        raise ValueError("freeze_pack_missing_mda_snapshot")
+    bundle = ReportingBundle.model_validate(raw_bundle)
+    ts_data = sections.get("mda_ts_data")
+    cash_bridge = sections.get("mda_cash_bridge")
+    if not isinstance(ts_data, dict) or cash_bridge is None:
+        # Older packs: rebuild enrichment only (no gl_actuals SELECT *).
+        from app.services.reporting.three_statement_payload import (
+            build_cash_bridge_data,
+            build_ts_data,
+        )
+
+        meta = {}
+        row = db.scalars(
+            select(CloseContextBlob).where(
+                CloseContextBlob.organization_id == organization_id,
+                CloseContextBlob.as_of_period == period,
+            )
+        ).first()
+        if row is not None and isinstance(row.metadata_json, dict):
+            meta = row.metadata_json
+        start = str(meta.get("start_period") or period)
+        end = str(meta.get("end_period") or period)
+        if not isinstance(ts_data, dict):
+            ts_data = build_ts_data(
+                db, organization_id, as_of=period, start_period=start, end_period=end
+            )
+        if cash_bridge is None:
+            cash_bridge = build_cash_bridge_data(
+                db, organization_id, start_period=start, end_period=end
+            )
+    return bundle, ts_data, cash_bridge, freeze
 
 
 def enqueue_freeze_rebuild(
@@ -377,11 +469,14 @@ def enqueue_freeze_rebuild(
     as_of_period: str,
     start_period: str,
     end_period: str,
+    force: bool = False,
+    db: Session | None = None,
 ) -> dict[str, Any]:
-    """Enqueue a background freeze rebuild for Close Engine Update dataset.
+    """Enqueue a background freeze rebuild (or stamp a fresh COMPLETE pack).
 
     Idempotent for the same (org, period): if already queued/running, returns
-    the existing status without starting a second thread. No validation debounce.
+    the existing status. When force=False and a COMPLETE pack with MD&A
+    snapshot exists, returns stamped idle without starting a thread.
     """
     period = to_period(as_of_period)
     key = _org_period_key(organization_id, period)
@@ -392,12 +487,37 @@ def enqueue_freeze_rebuild(
                 "status": existing.get("status") or "running",
                 "started_at": existing.get("started_at"),
                 "error": existing.get("error"),
+                "stamped": False,
+                "message": existing.get("message") or "Hydrating close pack…",
             }
-        started_at = _utcnow().isoformat()
+
+    if not force and db is not None and _complete_freeze_is_fresh(db, organization_id, period):
+        return {
+            "status": "idle",
+            "started_at": None,
+            "error": None,
+            "stamped": True,
+            "message": "Dataset already current — stamped.",
+        }
+
+    started_at = _utcnow().isoformat()
+    with _auto_freeze_lock:
+        # Re-check under lock to avoid a double start.
+        existing = _auto_freeze_state.get(key)
+        if existing and existing.get("status") in ("queued", "running"):
+            return {
+                "status": existing.get("status") or "running",
+                "started_at": existing.get("started_at"),
+                "error": existing.get("error"),
+                "stamped": False,
+                "message": existing.get("message") or "Hydrating close pack…",
+            }
         _auto_freeze_state[key] = {
             "status": "queued",
             "started_at": started_at,
             "error": None,
+            "stamped": False,
+            "message": "Queued close hydrate…",
         }
     threading.Thread(
         target=_run_auto_freeze_job,
@@ -411,6 +531,35 @@ def enqueue_freeze_rebuild(
         daemon=True,
     ).start()
     return get_freeze_rebuild_status(organization_id, period)
+
+
+def enqueue_close_hydrate(
+    db: Session,
+    organization_id: uuid.UUID,
+    *,
+    as_of_period: str | None = None,
+) -> dict[str, Any] | None:
+    """After load/compile: start background freeze+MD&A hydrate (best effort)."""
+    try:
+        from app.services.organizations import get_organization_or_404
+        from app.services.reporting.org_reporting_settings import review_reporting_window
+
+        org = get_organization_or_404(db, organization_id)
+        chosen, start_period, end_period, _, _ = review_reporting_window(
+            db, org, as_of_period=as_of_period
+        )
+        # Load invalidated the pack (STALE) — force a real rebuild, don't stamp.
+        return enqueue_freeze_rebuild(
+            organization_id,
+            as_of_period=chosen,
+            start_period=start_period,
+            end_period=end_period,
+            force=True,
+            db=db,
+        )
+    except Exception:
+        logger.exception("Close hydrate enqueue failed for org=%s", organization_id)
+        return None
 
 
 def _run_auto_freeze_job(
@@ -430,6 +579,8 @@ def _run_auto_freeze_job(
             "status": "running",
             "started_at": prior.get("started_at") or _utcnow().isoformat(),
             "error": None,
+            "stamped": False,
+            "message": "Hydrating close pack…",
         }
     db = SessionLocal()
     token = bind_as_of_period(as_of_period)
@@ -460,6 +611,8 @@ def _run_auto_freeze_job(
                 "status": "failed",
                 "started_at": prior.get("started_at"),
                 "error": f"{type(exc).__name__}: {exc}",
+                "stamped": False,
+                "message": "Hydrate failed",
             }
     finally:
         reset_as_of_period(token)
@@ -497,8 +650,10 @@ def schedule_auto_freeze_after_validation(
             as_of_period=period,
             start_period=start_period,
             end_period=end_period,
+            force=False,
+            db=db,
         )
-        return status.get("status") in ("queued", "running")
+        return status.get("status") in ("queued", "running") or bool(status.get("stamped"))
     except Exception:
         logger.exception("Failed to schedule auto-freeze for org=%s", organization_id)
         return False
