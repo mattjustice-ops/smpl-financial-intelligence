@@ -483,6 +483,95 @@ def test_attach_flux_events_for_sm(monkeypatch):
     assert attached.events[0].amount == 30000.0
 
 
+def test_brief_skips_offsetting_vendors_that_dwarf_account_net():
+    """Cloud Hosting net +$81k must not narrate a lone +$711k vendor spike."""
+    events = brief_flux_for_rollup(
+        [
+            {
+                "account_number": "5000",
+                "account_name": "Cloud Hosting COGS",
+                "event_kind": "vendor_spend",
+                "counterparty": "",  # blank — would have fallen back to department before
+                "department": "Engineering",
+                "amount": "787034.54",
+                "prior_amount": "75811.83",
+                "tx_count": "3",
+                "prior_tx_count": "3",
+            },
+            {
+                "account_number": "5000",
+                "account_name": "Cloud Hosting COGS",
+                "event_kind": "vendor_spend",
+                "counterparty": "AWS",
+                "department": "Engineering",
+                "amount": "604130.92",
+                "prior_amount": "1134599.02",
+                "tx_count": "10",
+                "prior_tx_count": "10",
+            },
+            {
+                "account_number": "5000",
+                "account_name": "Cloud Hosting COGS",
+                "event_kind": "vendor_spend",
+                "counterparty": "GCP",
+                "department": "Engineering",
+                "amount": "73655.83",
+                "prior_amount": "138330.67",
+                "tx_count": "2",
+                "prior_tx_count": "2",
+            },
+            {
+                "account_number": "5000",
+                "account_name": "Cloud Hosting COGS",
+                "event_kind": "vendor_spend",
+                "counterparty": "Azure",
+                "department": "Engineering",
+                "amount": "39660.84",
+                "prior_amount": "74485.75",
+                "tx_count": "2",
+                "prior_tx_count": "2",
+            },
+        ],
+        materiality=10000,
+    )
+    # Net ≈ +$81k; largest |delta| is the blank/"Engineering" spike or AWS drop — neither
+    # is an honest single-vendor Why for the account. Prefer silence over a misleading spike.
+    assert events == []
+
+
+def test_brief_does_not_name_department_as_vendor():
+    events = brief_flux_for_rollup(
+        [
+            {
+                "account_number": "5000",
+                "account_name": "Cloud Hosting",
+                "event_kind": "vendor_spend",
+                "counterparty": "Engineering",
+                "department": "Engineering",
+                "amount": "90000",
+                "prior_amount": "10000",
+                "tx_count": "1",
+                "prior_tx_count": "1",
+            },
+            {
+                "account_number": "5000",
+                "account_name": "Cloud Hosting",
+                "event_kind": "vendor_spend",
+                "counterparty": "AWS",
+                "department": "Engineering",
+                "amount": "20000",
+                "prior_amount": "15000",
+                "tx_count": "1",
+                "prior_tx_count": "1",
+            },
+        ],
+        materiality=1000,
+    )
+    assert len(events) == 1
+    assert events[0]["customer"] == "AWS"
+    assert events[0]["customer"] != "Engineering"
+
+
 def test_brief_keeps_material_mom_drops_including_zero_current():
     from app.services.commentary.revenue_rollup import _event_sentence
 

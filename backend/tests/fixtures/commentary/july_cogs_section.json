@@ -1,0 +1,59 @@
+{
+  "comparison": "Jul 2026 vs Jun 2026",
+  "comparison_kind": "mom",
+  "section_id": "cogs",
+  "period": "2026-07",
+  "materiality": 10000,
+  "parent": {
+    "label": "Cost of revenue",
+    "current": 1900000,
+    "comparison_amount": 1805810,
+    "variance": 94190
+  },
+  "lines": [
+    {
+      "label": "Customer Success",
+      "current": 182230,
+      "comparison_amount": 169830,
+      "variance": 12400,
+      "drivers": [{"label": "Compensation", "variance": 12400}]
+    },
+    {
+      "label": "Engineering",
+      "current": 1500000,
+      "comparison_amount": 1418750,
+      "variance": 81250,
+      "drivers": [{"label": "Cloud Hosting", "variance": 81250}]
+    },
+    {
+      "label": "Product",
+      "current": 71290,
+      "comparison_amount": 71484.77,
+      "variance": -194.77,
+      "drivers": []
+    },
+    {
+      "label": "Support",
+      "current": 147000,
+      "comparison_amount": 146268.44,
+      "variance": 731.56,
+      "drivers": []
+    }
+  ],
+  "events": [
+    {
+      "bucket": "Vendor",
+      "customer": "Engineering",
+      "amount": 711220,
+      "department": "Engineering",
+      "event_kind": "vendor_spend"
+    },
+    {
+      "bucket": "Vendor",
+      "customer": "Product",
+      "amount": -46740,
+      "department": "Product",
+      "event_kind": "vendor_spend"
+    }
+  ]
+}

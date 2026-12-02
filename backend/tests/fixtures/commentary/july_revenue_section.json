@@ -1,0 +1,68 @@
+{
+  "comparison": "Jul 2026 vs Jun 2026",
+  "comparison_kind": "mom",
+  "section_id": "revenue",
+  "period": "2026-07",
+  "materiality": 10000,
+  "parent": {
+    "label": "Revenue",
+    "current": 7860000,
+    "comparison_amount": 7348100,
+    "variance": 511900
+  },
+  "lines": [
+    {
+      "label": "4000 Subscription Revenue",
+      "current": 7110000,
+      "comparison_amount": 6647360,
+      "variance": 462640,
+      "facts": [
+        {"label": "contraction ARR", "current": 236121, "base": 574071},
+        {"label": "reactivation ARR", "current": 186030, "base": 70170}
+      ],
+      "drivers": []
+    },
+    {
+      "label": "4200 Recurring Services",
+      "current": 710900,
+      "comparison_amount": 664640,
+      "variance": 46260,
+      "drivers": []
+    },
+    {
+      "label": "4100 Implementation & Onboarding",
+      "current": 42000,
+      "comparison_amount": 39000,
+      "variance": 3000,
+      "facts": [
+        {"label": "implementations", "current": 12, "base": 12},
+        {"label": "average implementation fee", "current": 3500, "base": 3250}
+      ],
+      "drivers": []
+    }
+  ],
+  "events": [
+    {
+      "bucket": "New Business",
+      "customer": "Clearwater Software",
+      "amount": 757870,
+      "others": 16,
+      "others_amount": 1320000,
+      "measure": "arr_movement"
+    },
+    {
+      "bucket": "Expansion",
+      "customer": "Evergreen Solutions",
+      "amount": 128880,
+      "others": 5,
+      "others_amount": 405100,
+      "measure": "arr_movement"
+    },
+    {
+      "bucket": "Churn",
+      "customer": "Summit Analytics",
+      "amount": 91990,
+      "measure": "arr_movement"
+    }
+  ]
+}

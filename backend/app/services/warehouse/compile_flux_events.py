@@ -266,12 +266,14 @@ def _brief_event(
         _cur, _pri, delta = _spend_levels(item)
         if abs(delta) >= Decimal("0.01"):
             material_rest.append((item, delta))
-    others_amount = sum(abs(delta) for _item, delta in material_rest)
-    others = len(material_rest) if others_amount >= Decimal("0.01") else 0
-    counterparty = (
-        str(named.get("counterparty") or "").strip()
-        or str(named.get("department") or "Activity")
-    )
+    # Signed remainder so named + others ties to the account net (not sum of abs).
+    others_amount = sum(delta for _item, delta in material_rest)
+    others = len(material_rest) if abs(others_amount) >= Decimal("0.01") else 0
+    counterparty = str(named.get("counterparty") or "").strip()
+    if not counterparty and kind == "payroll_batch":
+        counterparty = str(named.get("department") or "Activity").strip() or "Activity"
+    if not counterparty:
+        counterparty = "Unnamed vendor"
     return {
         "bucket": _flux_bucket(kind),
         "customer": counterparty,
@@ -320,13 +322,41 @@ def brief_flux_for_rollup(
 
     events: list[dict[str, Any]] = []
     for _account, items in vendor_by_account.items():
+        scored = [
+            (item, _spend_levels(item)[2])
+            for item in items
+        ]
+        net = sum(delta for _item, delta in scored)
+        # No material net account move — nothing honest to name at vendor grain.
+        if abs(net) < floor:
+            continue
         ordered = sorted(
-            items,
-            key=lambda item: (-abs(_spend_levels(item)[2]), str(item.get("counterparty") or "")),
+            scored,
+            key=lambda pair: (
+                -abs(pair[1]),
+                str(pair[0].get("counterparty") or ""),
+            ),
         )
-        named = ordered[0]
+        # Prefer a real vendor name; never fall back to the department label.
+        named_pair = None
+        for item, delta in ordered:
+            party = str(item.get("counterparty") or "").strip()
+            dept = str(item.get("department") or "").strip()
+            if not party:
+                continue
+            if dept and party.casefold() == dept.casefold():
+                continue
+            named_pair = (item, delta)
+            break
+        if named_pair is None:
+            continue
+        named, named_delta = named_pair
+        # Offsetting vendors: a +$711k spike on an +$81k net account is not a Why.
+        if abs(named_delta) > abs(net) * Decimal("1.25") + floor:
+            continue
         kind = str(named.get("event_kind") or "vendor_spend")
-        events.append(_brief_event(named=named, rest=ordered[1:], kind=kind))
+        rest = [item for item, _delta in ordered if item is not named]
+        events.append(_brief_event(named=named, rest=rest, kind=kind, amount=named_delta))
 
     for _dept, items in payroll_by_dept.items():
         # One payroll event per department (accounts rolled together); name largest MoM move.

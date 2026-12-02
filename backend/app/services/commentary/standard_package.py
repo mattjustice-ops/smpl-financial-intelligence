@@ -1,0 +1,705 @@
+"""Build the five-record StandardPackage from a rollup evidence stamp."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from app.services.commentary.standard_records import (
+    Driver,
+    Event,
+    LineChange,
+    Link,
+    OwnerQuestion,
+    ReviewerFlag,
+    StandardPackage,
+)
+from app.services.commentary.why_rank import (
+    MEASURE_ARR,
+    MEASURE_VARIANCE_DOLLARS,
+    BASE_FLOOR,
+)
+
+# Company relative defaults (standard settings).
+LINE_SHARE_OF_PARENT = 0.01  # 1% of parent change
+DRIVER_SHARE_OF_LINE = 0.10  # name when ≥10% of line (or share setting)
+ARR_RUNRATE_GAP_SHARE = 0.10
+
+
+_PLACEHOLDER_VENDOR = re.compile(
+    r"^vendor\s+(engineering|product|sales|marketing|support|finance|customer\s+success|r&d|g&a|legal)\s*$",
+    re.IGNORECASE,
+)
+
+
+_DEPT_ONLY = re.compile(
+    r"^(engineering|product|sales|marketing|support|finance|customer\s+success|r&d|g&a|legal)$",
+    re.IGNORECASE,
+)
+
+
+def is_placeholder_counterparty(name: str, *, bucket: str = "") -> bool:
+    """True for fallback labels like 'Vendor Engineering' or dept-as-vendor."""
+    text = (name or "").strip()
+    if not text:
+        return False
+    if _PLACEHOLDER_VENDOR.match(text):
+        return True
+    # Bucket "Vendor" + counterparty that is only a department name.
+    if bucket and bucket.strip().casefold() == "vendor" and _DEPT_ONLY.match(text):
+        return True
+    # Combined form already in the customer field.
+    if _PLACEHOLDER_VENDOR.match(f"Vendor {text}"):
+        return True
+    return False
+
+
+def line_is_relevant(
+    variance: float | None,
+    *,
+    parent_variance: float | None,
+    has_story_link: bool = False,
+    line_share: float = LINE_SHARE_OF_PARENT,
+    materiality: float = BASE_FLOOR,
+) -> bool:
+    if variance is None:
+        return False
+    if has_story_link:
+        return True
+    if parent_variance is not None and abs(parent_variance) >= 1:
+        if abs(variance) >= abs(parent_variance) * max(0.0, float(line_share)):
+            return True
+        # Tiny absolute noise relative to parent still cut even above $1.
+        if abs(variance) < materiality and abs(variance) < abs(parent_variance) * 0.05:
+            return False
+        return abs(variance) >= abs(parent_variance) * max(0.0, float(line_share))
+    return abs(variance) >= materiality
+
+
+def anomaly_flags_for_line(
+    *,
+    line_id: str,
+    label: str,
+    variance: float | None,
+    current: float | None,
+    comparison_amount: float | None,
+) -> list[ReviewerFlag]:
+    flags: list[ReviewerFlag] = []
+    if comparison_amount is not None and comparison_amount < 0:
+        flags.append(
+            ReviewerFlag(
+                kind="negative_prior",
+                line_change_id=line_id,
+                message=(
+                    f"{label} was {_fmt_short(comparison_amount)} last period; "
+                    "confirm the entry before comparing."
+                ),
+                amount=comparison_amount,
+            )
+        )
+    # Only when prior is known and negative (or near-zero) so the change cannot be a normal MoM.
+    if (
+        variance is not None
+        and current is not None
+        and comparison_amount is not None
+        and comparison_amount < 0
+        and abs(current) >= 1
+        and abs(variance) > abs(current) + 1
+    ):
+        flags.append(
+            ReviewerFlag(
+                kind="change_exceeds_ending",
+                line_change_id=line_id,
+                message=f"{label} change {_fmt_short(variance)} exceeds ending {_fmt_short(current)}.",
+                amount=variance,
+            )
+        )
+    return flags
+
+
+def _fmt_short(amount: float) -> str:
+    abs_amt = abs(amount)
+    sign = "-" if amount < 0 else ""
+    if abs_amt >= 1_000_000:
+        return f"{sign}${abs_amt / 1_000_000:.2f}M"
+    if abs_amt >= 1_000:
+        return f"{sign}${abs_amt / 1_000:.0f}K"
+    return f"{sign}${abs_amt:.0f}"
+
+
+def _slug(*parts: str) -> str:
+    raw = "|".join(p.strip() for p in parts if p and str(p).strip())
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", "_", raw).strip("_").lower()
+    return cleaned or "row"
+
+
+def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any] | None = None) -> StandardPackage:
+    """Map rollup evidence into LineChange / Driver / Event / Link / OwnerQuestion."""
+    cfg = {
+        "line_share_of_parent": LINE_SHARE_OF_PARENT,
+        "driver_share_of_line": DRIVER_SHARE_OF_LINE,
+        "arr_runrate_gap_share": ARR_RUNRATE_GAP_SHARE,
+        **(settings or {}),
+        **(evidence.get("standard_settings") or {}),
+    }
+    parent = evidence.get("parent") or {}
+    parent_variance = _num(parent.get("variance"))
+    materiality = _num(evidence.get("materiality")) or BASE_FLOOR
+    period = str(evidence.get("period") or "")
+    comparison = str(evidence.get("comparison") or "")
+    comparison_kind = str(evidence.get("comparison_kind") or "")
+    section_id = str(evidence.get("section_id") or "")
+
+    line_changes: list[LineChange] = []
+    drivers: list[Driver] = []
+    events: list[Event] = []
+    links: list[Link] = []
+    questions: list[OwnerQuestion] = []
+    flags: list[ReviewerFlag] = []
+
+    feed_gaps = list(evidence.get("feed_gaps") or [])
+    blocked_by_tie: set[str] = set()
+    for gap in feed_gaps:
+        source = str(gap.get("source") or "feed")
+        amount = _num(gap.get("amount"))
+        reason = str(gap.get("reason") or "sources disagree")
+        flag = ReviewerFlag(
+            kind="absolute_tie",
+            line_change_id="",
+            message=f"{source}: {reason}" + (f" ({_fmt_short(amount)})" if amount is not None else ""),
+            amount=amount,
+        )
+        flags.append(flag)
+
+    # Placeholders stripped before prose events still need reviewer flags.
+    for raw in list(evidence.get("unmapped_placeholders") or []):
+        customer = str(raw.get("customer") or "").strip()
+        amount = _num(raw.get("amount"))
+        bucket = str(raw.get("bucket") or "").strip()
+        label = f"{bucket} {customer}".strip() if bucket else customer
+        flags.append(
+            ReviewerFlag(
+                kind="unmapped_vendor",
+                line_change_id="",
+                message=f"Unmapped placeholder '{label}' ({_fmt_short(amount) if amount is not None else 'n/a'}); map before naming.",
+                amount=amount,
+            )
+        )
+
+    # Pre-index events for story links / placeholders.
+    raw_events = list(evidence.get("events") or [])
+    for idx, raw in enumerate(raw_events):
+        customer = str(raw.get("customer") or "").strip()
+        amount = _num(raw.get("amount"))
+        bucket = str(raw.get("bucket") or "").strip()
+        placeholder = is_placeholder_counterparty(customer, bucket=bucket) or bool(raw.get("placeholder"))
+        event_id = f"evt_{_slug(customer or str(idx), bucket, str(amount or 0))}"
+        measure = str(raw.get("measure") or "")
+        discovery = "customer_arr" if measure == MEASURE_ARR or not raw.get("event_kind") else str(raw.get("event_kind") or "flux_vendor")
+        if raw.get("event_kind") == "payroll_batch":
+            discovery = "flux_payroll"
+        elif raw.get("event_kind") == "vendor_spend":
+            discovery = "flux_vendor"
+        evt = Event(
+            id=event_id,
+            description=customer,
+            discovery=discovery,
+            periods=[period] if period else [],
+            recurrence=str(raw.get("recurrence") or "unknown"),
+            evidence=[str(raw.get("account_number") or ""), str(raw.get("tag") or "")],
+            status="waiting" if placeholder else "confirmed",
+            amount=amount,
+            bucket=bucket,
+            counterparty=customer,
+            department=str(raw.get("department") or ""),
+            account_number=str(raw.get("account_number") or ""),
+            account_label=str(raw.get("account_label") or ""),
+            placeholder=placeholder,
+        )
+        events.append(evt)
+        if placeholder and amount is not None:
+            flags.append(
+                ReviewerFlag(
+                    kind="unmapped_vendor",
+                    line_change_id="",
+                    message=f"Unmapped placeholder '{customer}' ({_fmt_short(amount)}); map before naming.",
+                    amount=amount,
+                )
+            )
+
+    # Compensation / shared-driver detection across lines.
+    driver_label_lines: dict[str, list[tuple[str, float]]] = {}
+
+    for line in evidence.get("lines") or []:
+        label = str(line.get("label") or "").strip()
+        if not label:
+            continue
+        variance = _num(line.get("variance"))
+        current = _num(line.get("current"))
+        prior = _num(line.get("comparison_amount"))
+        line_id = f"lc_{_slug(section_id, label)}"
+        named = list((line.get("ranked") or {}).get("named") or line.get("drivers") or [])
+        has_link = bool(named) or bool(line.get("facts"))
+        # Match scoped events onto this line for story relevance.
+        line_events = [
+            evt
+            for evt in events
+            if not evt.placeholder
+            and (
+                (evt.department and evt.department.casefold() in label.casefold())
+                or (evt.account_label and evt.account_label.casefold() in label.casefold())
+                or (evt.account_number and evt.account_number in label)
+            )
+        ]
+        relevant = line_is_relevant(
+            variance,
+            parent_variance=parent_variance,
+            has_story_link=has_link or bool(line_events),
+            line_share=float(cfg["line_share_of_parent"]),
+            materiality=materiality,
+        )
+        anomaly = anomaly_flags_for_line(
+            line_id=line_id,
+            label=label,
+            variance=variance,
+            current=current,
+            comparison_amount=prior,
+        )
+        blocked = bool(anomaly)
+        block_reason = anomaly[0].message if anomaly else ""
+        flags.extend(anomaly)
+
+        # Absolute tie: only block a line when the gap names this department/account,
+        # or when inline payroll vs GL compensation disagrees (below). Soft feed_gaps
+        # alone no longer silence every line in the section.
+        for gap in feed_gaps:
+            gap_src = str(gap.get("source") or "").casefold()
+            gap_reason = str(gap.get("reason") or "").casefold()
+            targets_line = label.casefold() in gap_src or label.casefold() in gap_reason
+            if not targets_line:
+                continue
+            if "payroll" in gap_src or "labor" in gap_src or "compensation" in gap_src or "tie" in gap_src:
+                blocked = True
+                blocked_by_tie.add(line_id)
+                if not block_reason:
+                    block_reason = str(gap.get("reason") or "sources disagree")
+                flags.append(
+                    ReviewerFlag(
+                        kind="absolute_tie",
+                        line_change_id=line_id,
+                        message=f"{label}: {block_reason}",
+                        amount=_num(gap.get("amount")),
+                    )
+                )
+
+        # Detect inline payroll vs GL compensation disagreement from drivers+events.
+        comp_driver = next(
+            (
+                d
+                for d in named
+                if "compensat" in str(d.get("label") or "").casefold()
+                or str(d.get("label") or "").casefold() in {"payroll", "salaries", "wages"}
+            ),
+            None,
+        )
+        payroll_evt = next(
+            (e for e in line_events if e.discovery == "flux_payroll" or "payroll" in e.counterparty.casefold()),
+            None,
+        )
+        if comp_driver and payroll_evt:
+            gl_amt = _num(comp_driver.get("variance"))
+            pay_amt = payroll_evt.amount
+            if gl_amt is not None and pay_amt is not None and abs(gl_amt - pay_amt) >= 1:
+                blocked = True
+                blocked_by_tie.add(line_id)
+                msg = (
+                    f"{label} GL compensation {_fmt_short(gl_amt)} against payroll "
+                    f"{_fmt_short(pay_amt)}: {_fmt_short(gl_amt - pay_amt)} unresolved."
+                )
+                block_reason = msg
+                flags.append(
+                    ReviewerFlag(kind="absolute_tie", line_change_id=line_id, message=msg, amount=gl_amt - pay_amt)
+                )
+
+        lc = LineChange(
+            id=line_id,
+            account=label,
+            account_number=str(line.get("account_number") or ""),
+            department=label,
+            period=period,
+            comparison=comparison,
+            comparison_kind=comparison_kind,
+            amount=variance,
+            current=current,
+            comparison_amount=prior,
+            owner=str(line.get("owner") or ""),
+            section_id=section_id,
+            relevant=relevant and not blocked,
+            blocked=blocked,
+            block_reason=block_reason,
+        )
+        line_changes.append(lc)
+        line["line_change_id"] = line_id
+        line["relevant"] = lc.relevant
+        line["blocked"] = blocked
+
+        linked_sum = 0.0
+        for d_idx, raw_d in enumerate(named):
+            d_label = str(raw_d.get("label") or "").strip()
+            d_amt = _num(raw_d.get("variance"))
+            if not d_label or d_amt is None:
+                continue
+            # Placeholder drivers never become named Drivers for prose.
+            if is_placeholder_counterparty(d_label) or d_label.casefold().startswith("vendor ") and is_placeholder_counterparty(
+                d_label
+            ):
+                flags.append(
+                    ReviewerFlag(
+                        kind="unmapped_vendor",
+                        line_change_id=line_id,
+                        message=f"Unmapped placeholder driver '{d_label}' ({_fmt_short(d_amt)}).",
+                        amount=d_amt,
+                    )
+                )
+                continue
+            if _PLACEHOLDER_VENDOR.match(d_label):
+                flags.append(
+                    ReviewerFlag(
+                        kind="unmapped_vendor",
+                        line_change_id=line_id,
+                        message=f"Unmapped placeholder driver '{d_label}' ({_fmt_short(d_amt)}).",
+                        amount=d_amt,
+                    )
+                )
+                continue
+            share = (abs(d_amt) / abs(variance)) if variance and abs(variance) >= 1 else None
+            # Share setting: keep if ≥ share of line even under dollar floor.
+            measure = str(raw_d.get("measure") or MEASURE_VARIANCE_DOLLARS)
+            driver_id = f"drv_{_slug(line_id, d_label, str(d_idx))}"
+            recurrence = str(raw_d.get("recurrence") or "unknown")
+            if not recurrence or recurrence == "unknown":
+                entry = str(raw_d.get("entry_type") or "").casefold()
+                if "revers" in entry or "one" in entry:
+                    recurrence = "one-time"
+                elif "accrual" in entry or "timing" in entry:
+                    recurrence = "timing"
+            drv = Driver(
+                id=driver_id,
+                name=d_label,
+                unit="usd",
+                measure=measure,
+                amount=d_amt,
+                accounts=[label],
+                source="gl_child",
+                recurrence=recurrence,
+            )
+            drivers.append(drv)
+            link = Link(
+                id=f"lnk_{driver_id}",
+                line_change_id=line_id,
+                driver_id=driver_id,
+                amount=d_amt,
+                how_found="gl_child",
+                share=share,
+            )
+            links.append(link)
+            if measure == MEASURE_VARIANCE_DOLLARS:
+                linked_sum += d_amt
+            key = d_label.casefold()
+            driver_label_lines.setdefault(key, []).append((line_id, d_amt))
+
+            # Recurrence unknown → owner question (case 11).
+            if recurrence == "unknown" and lc.relevant and not blocked:
+                questions.append(
+                    OwnerQuestion(
+                        id=f"oq_rec_{driver_id}",
+                        line_change_id=line_id,
+                        owner=lc.owner or label,
+                        question=f"{d_label}: one-time last period, timing that will reverse, or a new run-rate?",
+                        status="open",
+                    )
+                )
+
+        for evt in line_events:
+            if evt.placeholder:
+                continue
+            amt = evt.amount
+            share = (abs(amt) / abs(variance)) if amt is not None and variance and abs(variance) >= 1 else None
+            links.append(
+                Link(
+                    id=f"lnk_{evt.id}_{line_id}",
+                    line_change_id=line_id,
+                    event_id=evt.id,
+                    amount=amt,
+                    how_found=evt.discovery,
+                    share=share,
+                )
+            )
+
+        remainder = None if variance is None else variance - linked_sum
+        if remainder is not None and abs(remainder) < 1:
+            remainder = 0.0
+        line["standard_remainder"] = remainder
+
+        # Owner question when relevant line has only Where (GL child) or nothing (cases 12, 14).
+        has_event = bool(line_events)
+        has_volume_rate = _has_volume_rate_facts(line.get("facts") or [])
+        if lc.relevant and not blocked:
+            if not has_event and not has_volume_rate:
+                named_ok = [
+                    d
+                    for d in named
+                    if not is_placeholder_counterparty(str(d.get("label") or ""))
+                    and not _PLACEHOLDER_VENDOR.match(str(d.get("label") or ""))
+                ]
+                if named_ok:
+                    top = str(named_ok[0].get("label") or "this line")
+                    questions.append(
+                        OwnerQuestion(
+                            id=f"oq_why_{line_id}",
+                            line_change_id=line_id,
+                            owner=lc.owner or label,
+                            question=(
+                                f"For {label}: what drove {top} — usage growth, a price change, "
+                                "or a one-time charge?"
+                            ),
+                            status="open",
+                        )
+                    )
+                else:
+                    questions.append(
+                        OwnerQuestion(
+                            id=f"oq_what_{line_id}",
+                            line_change_id=line_id,
+                            owner=lc.owner or label,
+                            question=f"What drove the change in {label}?",
+                            status="open",
+                        )
+                    )
+
+    # ARR honesty on revenue sections (case 8).
+    if section_id in {"", "revenue"} or "revenue" in section_id:
+        _attach_arr_runrate_question(
+            evidence,
+            line_changes=line_changes,
+            events=events,
+            links=links,
+            questions=questions,
+            drivers=drivers,
+            cfg=cfg,
+            materiality=materiality,
+        )
+
+    # Shared driver story ids (case 9): mark multi-line drivers.
+    shared: dict[str, list[tuple[str, float]]] = {
+        k: v for k, v in driver_label_lines.items() if len(v) >= 2 and abs(sum(a for _, a in v)) >= materiality
+    }
+    for key, rows in shared.items():
+        total = sum(a for _, a in rows)
+        for drv in drivers:
+            if drv.name.casefold() == key:
+                drv.accounts = sorted({*(drv.accounts or []), *[lc.account for lc in line_changes if lc.id in {r[0] for r in rows}]})
+
+    package = StandardPackage(
+        line_changes=line_changes,
+        drivers=drivers,
+        events=[e for e in events if not e.placeholder],
+        links=links,
+        owner_questions=_dedupe_questions(questions),
+        reviewer_flags=_dedupe_flags(flags),
+        settings={
+            **cfg,
+            "shared_drivers": {k: [{"line_change_id": lid, "amount": amt} for lid, amt in rows] for k, rows in shared.items()},
+            "blocked_tie_count": float(len(blocked_by_tie)),
+            "open_question_count": float(len([q for q in questions if q.status == "open"])),
+            "story_coverage": _story_coverage(line_changes, links),
+        },
+    )
+    return package
+
+
+def attach_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Stamp evidence with standard_package + coverage extensions; mutate and return evidence."""
+    package = build_standard_package(evidence, settings=settings)
+    evidence["standard_package"] = package.model_dump_jsonable()
+    coverage = dict(evidence.get("coverage") or {})
+    coverage["story_coverage"] = float(package.settings.get("story_coverage") or 0.0)
+    coverage["open_questions"] = float(package.settings.get("open_question_count") or 0.0)
+    coverage["blocked_tie_count"] = float(package.settings.get("blocked_tie_count") or 0.0)
+    evidence["coverage"] = coverage
+    evidence["reviewer_flags"] = [f.model_dump() for f in package.reviewer_flags]
+    evidence["owner_questions"] = [q.model_dump() for q in package.owner_questions]
+    # Propagate relevant/blocked onto lines for board JS.
+    by_id = {lc.id: lc for lc in package.line_changes}
+    for line in evidence.get("lines") or []:
+        lid = str(line.get("line_change_id") or "")
+        lc = by_id.get(lid)
+        if lc:
+            line["relevant"] = lc.relevant
+            line["blocked"] = lc.blocked
+            line["block_reason"] = lc.block_reason
+    return evidence
+
+
+def _attach_arr_runrate_question(
+    evidence: dict[str, Any],
+    *,
+    line_changes: list[LineChange],
+    events: list[Event],
+    links: list[Link],
+    questions: list[OwnerQuestion],
+    drivers: list[Driver],
+    cfg: dict[str, Any],
+    materiality: float,
+) -> None:
+    """ARR is context only; emit run-rate gap owner question when material."""
+    # Net ARR from events (new/expansion positive; churn/contraction negative magnitudes in buckets).
+    net_arr = 0.0
+    saw = False
+    for evt in evidence.get("events") or []:
+        bucket = str(evt.get("bucket") or "").casefold()
+        amount = _num(evt.get("amount"))
+        if amount is None:
+            continue
+        if bucket in {"new business", "expansion", "reactivation"}:
+            net_arr += abs(amount)
+            saw = True
+        elif bucket in {"churn", "contraction"}:
+            net_arr -= abs(amount)
+            saw = True
+        elif str(evt.get("measure") or "") == MEASURE_ARR:
+            net_arr += amount
+            saw = True
+    # Also scan ARR facts on subscription line.
+    sub = next(
+        (
+            line
+            for line in evidence.get("lines") or []
+            if "subscription" in str(line.get("label") or "").casefold()
+        ),
+        None,
+    )
+    if not saw:
+        for fact in (sub or {}).get("facts") or []:
+            label = str(fact.get("label") or "").casefold()
+            if "arr" not in label:
+                continue
+            current = _num(fact.get("current"))
+            base = _num(fact.get("base"))
+            if current is None or base is None:
+                continue
+            delta = current - base
+            if "churn" in label or "contraction" in label:
+                net_arr -= abs(delta)
+            else:
+                net_arr += abs(delta) if delta >= 0 else delta
+            saw = True
+    if not saw or sub is None:
+        return
+    rev_var = _num(sub.get("variance"))
+    if rev_var is None:
+        return
+    run_rate = net_arr / 12.0
+    gap = rev_var - run_rate
+    # Mark ARR drivers as context measure — never remainder.
+    for drv in drivers:
+        if "arr" in drv.name.casefold():
+            drv.measure = MEASURE_ARR
+    for evt in events:
+        if evt.bucket.casefold() in {
+            "new business",
+            "expansion",
+            "churn",
+            "contraction",
+            "reactivation",
+        }:
+            # keep as event; links already non-remainder via measure on drivers
+            pass
+    gap_share = float(cfg.get("arr_runrate_gap_share") or ARR_RUNRATE_GAP_SHARE)
+    if abs(gap) < max(materiality, abs(rev_var) * gap_share):
+        return
+    line_id = str(sub.get("line_change_id") or "")
+    if not line_id:
+        label = str(sub.get("label") or "Subscription")
+        lc = next((x for x in line_changes if x.account == label), None)
+        line_id = lc.id if lc else f"lc_{_slug('revenue', label)}"
+    questions.append(
+        OwnerQuestion(
+            id=f"oq_arr_{line_id}",
+            line_change_id=line_id,
+            owner="Revenue",
+            question=(
+                f"ARR run-rate is about {_fmt_short(run_rate)}/month vs subscription change "
+                f"{_fmt_short(rev_var)}; what made up the {_fmt_short(gap)} gap "
+                "(prior-month ramps, catch-up, or usage)?"
+            ),
+            status="open",
+        )
+    )
+    # Context driver for the run-rate itself.
+    drivers.append(
+        Driver(
+            id=f"drv_arr_runrate_{line_id}",
+            name="ARR run-rate (net new ÷ 12)",
+            unit="usd_per_month",
+            measure=MEASURE_ARR,
+            amount=run_rate,
+            accounts=[str(sub.get("label") or "Subscription")],
+            source="arr_waterfall",
+            recurrence="run-rate",
+        )
+    )
+
+
+def _has_volume_rate_facts(facts: list[dict[str, Any]]) -> bool:
+    labels = [str(f.get("label") or "").casefold() for f in facts]
+    has_count = any("implementation" in lab and "fee" not in lab for lab in labels) or any(
+        lab in {"implementations", "customers", "users", "heads"} or lab.endswith(" count") for lab in labels
+    )
+    has_rate = any("average" in lab or "fee" in lab or "rate" in lab or "price" in lab for lab in labels)
+    return has_count and has_rate
+
+
+def _story_coverage(line_changes: list[LineChange], links: list[Link]) -> float:
+    relevant = [lc for lc in line_changes if lc.relevant and not lc.blocked]
+    if not relevant:
+        return 0.0
+    linked_ids = {lnk.line_change_id for lnk in links if lnk.driver_id or lnk.event_id}
+    covered = sum(1 for lc in relevant if lc.id in linked_ids)
+    return covered / len(relevant)
+
+
+def _dedupe_questions(items: list[OwnerQuestion]) -> list[OwnerQuestion]:
+    seen: set[str] = set()
+    out: list[OwnerQuestion] = []
+    for item in items:
+        key = item.id or f"{item.line_change_id}|{item.question}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def _dedupe_flags(items: list[ReviewerFlag]) -> list[ReviewerFlag]:
+    seen: set[str] = set()
+    out: list[ReviewerFlag] = []
+    for item in items:
+        key = f"{item.kind}|{item.line_change_id}|{item.message}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def _num(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:
+        return None
+    return number

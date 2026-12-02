@@ -129,11 +129,15 @@ def rank_why(
     offset_cap: int = OFFSET_CAP,
     coverage_floor_share: float = COVERAGE_FLOOR_SHARE,
     low_coverage_share: float = LOW_COVERAGE_SHARE,
+    share_setting: float | None = None,
 ) -> RankedWhy:
     """Rank same-measure drivers; compute remainder that ties to the variance.
 
     Context-measure parts are excluded from remainder math. They may still be
     returned separately by callers that want grain naming.
+
+    When share_setting is set (standard), a driver that covers at least that
+    share of the line is named even if it is under the dollar floor.
     """
     months = max(1, int(materiality_months or 1))
     floor = float(materiality) if materiality is not None else scaled_materiality(base_floor, materiality_months=months)
@@ -169,6 +173,9 @@ def rank_why(
     eligible.sort(key=lambda item: (-abs(item["variance"]), str(item["id"])))
 
     def passes_name_floor(amount: float) -> bool:
+        # Opt-in standard: name by share of line with no dollar floor.
+        if share_setting is not None and abs(var) >= 1 and abs(amount) >= abs(var) * max(0.0, float(share_setting)):
+            return True
         if abs(amount) < floor:
             return False
         if abs(var) >= 1 and abs(amount) < abs(var) * coverage_floor_share:

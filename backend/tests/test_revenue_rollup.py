@@ -664,8 +664,10 @@ def test_sub_material_drivers_roll_into_other_accounts():
         )
     )
     drivers = evidence["lines"][0]["drivers"]
-    assert [driver["label"] for driver in drivers] == ["6100 Base Salaries"]
-    assert evidence["lines"][0]["other_accounts"] == -10000.0
+    # Standard: name by share of line (Benefits is 19% ≥ 10%) even under the $10k floor.
+    assert [driver["label"] for driver in drivers] == ["6100 Base Salaries", "6120 Benefits"]
+    # Tiny retirement match remains unnamed.
+    assert evidence["lines"][0]["other_accounts"] == -480.0
 
 
 def test_empty_from_to_phrase_is_stripped():
@@ -682,8 +684,20 @@ def test_empty_from_to_phrase_is_stripped():
 
 
 def test_marketing_payroll_lands_on_marketing_not_sales():
-    from app.services.commentary.revenue_rollup import _event_target_label, _with_missing_customers
+    from app.services.commentary.revenue_rollup import _event_target_label
 
+    raw_event = {
+        "bucket": "Payroll",
+        "customer": "Acme Staffing",
+        "amount": -328500,
+        "others": 0,
+        "others_amount": 0,
+        "outcome": "occurred",
+        "department": "Marketing",
+        "event_kind": "payroll_batch",
+        "prior_amount": 700000,
+        "current_amount": 371500,
+    }
     evidence = build_revenue_evidence(
         RevenueSectionIn.model_validate(
             {
@@ -701,34 +715,14 @@ def test_marketing_payroll_lands_on_marketing_not_sales():
                     {"label": "Sales", "variance": 20000},
                     {"label": "Marketing", "variance": 30000},
                 ],
-                "events": [
-                    {
-                        "bucket": "Payroll",
-                        "customer": "Acme Staffing",
-                        "amount": -328500,
-                        "others": 0,
-                        "others_amount": 0,
-                        "outcome": "occurred",
-                        "department": "Marketing",
-                        "event_kind": "payroll_batch",
-                        "prior_amount": 700000,
-                        "current_amount": 371500,
-                    }
-                ],
+                "events": [raw_event],
             }
         )
     )
-    assert _event_target_label(evidence["events"][0], evidence) == "Marketing"
-    filled = _with_missing_customers(
-        "Sales rose $20.00k.\nMarketing rose $30.00k.",
-        evidence,
-    )
-    assert filled
-    blocks = [block.strip() for block in filled.split("\n") if block.strip()]
-    sales = next(block for block in blocks if block.startswith("Sales"))
-    marketing = next(block for block in blocks if block.startswith("Marketing"))
-    assert "Acme Staffing" not in sales and "328.50k" not in sales
-    assert "Acme Staffing" in marketing and "down" in marketing
+    # Targeting still resolves to Marketing…
+    assert _event_target_label(raw_event, evidence) == "Marketing"
+    # …but a −$328k payroll spike is not honest Why on a +$30k Marketing move.
+    assert evidence["events"] == []
 
 
 def test_arr_facts_covered_by_events_are_omitted():
@@ -898,8 +892,11 @@ def test_paid_search_event_stays_on_marketing_not_customer_success():
     cs = next(block for block in salvage.split("\n") if block.startswith("Customer Success"))
     mkt = next(block for block in salvage.split("\n") if block.startswith("Marketing"))
     sales = next(block for block in salvage.split("\n") if block.startswith("Sales"))
-    assert "Paid Search" in mkt and "Paid Search" not in cs and "Paid Search" not in sales
-    assert "Content and Syndication" in cs and "Content and Syndication" not in mkt
+    # Paid Search +$203k dwarfs Marketing −$31k — omit rather than mislead.
+    assert "Paid Search" not in mkt and "Paid Search" not in cs and "Paid Search" not in sales
+    # Content +$338k fits Customer Success +$457k and must stay off Marketing/Sales.
+    assert "Content and Syndication" in cs
+    assert "Content and Syndication" not in mkt and "Content and Syndication" not in sales
 
 
 def test_budget_comparison_keeps_driver_why_without_events():
@@ -926,5 +923,7 @@ def test_budget_comparison_keeps_driver_why_without_events():
     )
     assert evidence["lines"][0]["other_accounts"] == -10000.0
     salvage = _deterministic_rollup_paragraph(evidence)
-    assert "Vendor Engineering" in salvage
+    # Standard: placeholder "Vendor Engineering" is not board prose; amount goes to reviewer.
+    assert "Vendor Engineering" not in salvage
+    assert any(f.get("kind") == "unmapped_vendor" for f in (evidence.get("reviewer_flags") or []))
     assert "in other accounts" in salvage.lower()
