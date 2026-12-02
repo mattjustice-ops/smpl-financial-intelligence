@@ -161,18 +161,32 @@ def _and(parts: list[str]) -> str:
 
 
 def _explain(label: str, variance: float | None, parts: list[tuple[str, float]]) -> tuple[str, list[float]]:
-    """Say what moved, then the drivers that add up to that move."""
+    """Say what moved, then the drivers that add up to that move (shared why_rank)."""
+    from app.services.commentary.why_rank import MEASURE_VARIANCE_DOLLARS, rank_why
+
     lead = _moved(label, variance)
     useful = [(name, effect) for name, effect in parts if abs(effect) >= 0.5]
     if variance is None or abs(variance) < 0.005 or not useful:
         return lead, []
     if abs(round(sum(effect for _, effect in useful), 2) - variance) > 1:
         return lead, []
-    same = sorted((item for item in useful if (item[1] > 0) == (variance > 0)), key=lambda item: abs(item[1]), reverse=True)
-    opposite = sorted((item for item in useful if (item[1] > 0) != (variance > 0)), key=lambda item: abs(item[1]), reverse=True)
-    chosen = same[:3]
-    if opposite:
-        chosen.append(opposite[0])
+    ranked = rank_why(
+        variance,
+        [
+            {"label": name, "variance": effect, "measure": MEASURE_VARIANCE_DOLLARS, "id": name}
+            for name, effect in useful
+        ],
+        materiality=REVIEW_CUTOFF,
+        coverage_floor_share=0.0,  # workbook already gated the foot; keep top-3+1 shape
+    )
+    chosen = [(item["label"], float(item["variance"])) for item in ranked.named]
+    if not chosen:
+        # Fall back to legacy top-3 when nothing clears the $10k name floor.
+        same = sorted((item for item in useful if (item[1] > 0) == (variance > 0)), key=lambda item: abs(item[1]), reverse=True)
+        opposite = sorted((item for item in useful if (item[1] > 0) != (variance > 0)), key=lambda item: abs(item[1]), reverse=True)
+        chosen = same[:3]
+        if opposite:
+            chosen.append(opposite[0])
     cited = [effect for _, effect in chosen]
     rest = round(variance - sum(cited), 2)
 

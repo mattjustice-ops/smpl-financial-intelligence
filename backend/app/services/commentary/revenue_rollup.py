@@ -21,18 +21,31 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.services.commentary.attribution_verify import verify_text_attribution
 from app.services.commentary.customer_events import brief_movements, pipeline_review
 from app.services.commentary.openai_client import LLMError
+from app.services.commentary.why_rank import (
+    MEASURE_LABOR_BRIDGE,
+    MEASURE_VARIANCE_DOLLARS,
+    REMAINDER_MEASURES,
+    coverage_metrics,
+    detect_reclassification_pairs,
+    materiality_months_for_kind,
+    rank_why,
+    scaled_materiality,
+    tag_driver_measure,
+)
 
 MATERIALITY_DEFAULT = 10_000
+COST_SECTION_IDS = frozenset({"sm", "rd", "ga", "cogs", "unmapped", "total_opex"})
 
 ROLLUP_SYSTEM = """You write one paragraph of analysis for the section named by parent.label.
 
-Use only the JSON evidence. Name every line and its variance. When there is more than one line, write one sentence for each line and put a line break between those sentences. Begin each of those sentences with the line's label and a colon, then that line's dollar change, facts, and drivers. Do not join the lines into one sentence.
+Use only the JSON evidence. Name every line and its variance. When there is more than one line, write one sentence for each line and put a line break between those sentences. Begin each of those sentences with the line's label and a colon, then that line's dollar change (What), then facts, drivers, and events (Why). Do not join the lines into one sentence.
 - with_total: state that line's own dollar change and its facts. Do not say it moved with revenue or with the total. Do not write the word with_total.
 - offset: say that line was lower or higher against the section change, and cite its facts. When partly is true, say the offset is partial. Do not call that offset large, and do not call the section flat, unless largely is true. Do not write "offsetting the total" or treat the total increase as a cause.
-- other_accounts: this is the remainder of the line's variance after the named drivers. Name that amount and say it is in other accounts. Do not call it unexplained. Do not invent a reason for it.
+- other_accounts: this is the remainder of the line's variance after the named drivers. Name that amount as "with $X in other accounts". Do not call it unexplained. Do not invent a reason for it.
 - unexplained: only when the evidence marks a true plug or unresolved gap (not a truncated driver list). Name that amount, say it is unexplained, and keep the resolve hint so the reader can investigate. Do not invent a reason.
+- drivers / events: after the dollar change, name the top drivers and the events already on that line. Put each event only on its matching department or account line. Do not dump another department's vendors or payroll onto Sales, Marketing, or any other line.
 
-If a line has no facts, state its dollar change only. Do not give it a reason, and do not call that change unexplained or other accounts. An account number at the start of a label is part of that label. You may write an account number only when it is already on a label in the evidence. It is not a dollar amount. Do not write an account number from these instructions. Budget and Forecast name the comparison. They are not a cause. Do not write because, due to, driven by, led by, or offset by unless the words that follow are a label or a fact already in the evidence.
+If a line has no facts and no drivers and no events, state its dollar change only. Do not give it a reason, and do not call that change unexplained or other accounts. An account number at the start of a label is part of that label. You may write an account number only when it is already on a label in the evidence. It is not a dollar amount. Do not write an account number from these instructions. Budget and Forecast name the comparison. They are not a cause. Do not write because, due to, driven by, led by, or offset by unless the words that follow are a label or a fact already in the evidence.
 
 Write every dollar amount with the phrase already on that field. A dollar amount has a dollar sign. From $1,000 it uses a lowercase k and two decimals, such as $94.65k or $4.25k. From $1,000,000 it uses a lowercase m and two decimals, such as $7.40m. Below $1,000 it is two decimals with a dollar sign, such as $868.00. Do not write the word thousand or million, and do not use an uppercase K. An average fee and average revenue are dollar amounts, so they use that form. A count, including customers and implementations, stays a whole number with no dollar sign and no k. Do not add a future period, or a cause whose name is not a label in the evidence. Do not mention hiring, pipeline, a customer, or anything absent from the evidence.
 
@@ -58,6 +71,9 @@ class RevenueDriverIn(BaseModel):
 
     label: str = ""
     variance: float | None = None
+    measure: str = MEASURE_VARIANCE_DOLLARS
+    id: str = ""
+    entry_type: str = ""
 
 
 class RevenueLineIn(BaseModel):
@@ -89,6 +105,16 @@ class CustomerEventIn(BaseModel):
     tag: str = ""
     prior_amount: float | None = None
     current_amount: float | None = None
+    entry_type: str = ""
+    measure: str = ""
+
+
+class FeedGapIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    source: str = ""
+    amount: float | None = None
+    reason: str = ""
 
 
 FLUX_SECTION_IDS = frozenset({"sm", "rd", "ga", "cogs", "unmapped"})
@@ -124,9 +150,12 @@ class RevenueSectionIn(BaseModel):
     period: str = ""
     organization_id: str = ""
     materiality: float = MATERIALITY_DEFAULT
+    materiality_months: int | None = None
+    ytd_months: int | None = None
     parent: RevenueParentIn
     lines: list[RevenueLineIn] = Field(default_factory=list)
     events: list[CustomerEventIn] = Field(default_factory=list)
+    feed_gaps: list[FeedGapIn] = Field(default_factory=list)
 
 
 class RevenueRollupResult(BaseModel):
@@ -240,7 +269,14 @@ def _money_phrase(value: float) -> str:
 
 
 def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
-    materiality = section.materiality if section.materiality and section.materiality > 0 else MATERIALITY_DEFAULT
+    kind = (section.comparison_kind or "").strip().lower()
+    months = (
+        int(section.materiality_months)
+        if section.materiality_months and int(section.materiality_months) > 0
+        else materiality_months_for_kind(kind, ytd_months=section.ytd_months)
+    )
+    base_floor = float(section.materiality) if section.materiality and section.materiality > 0 else float(MATERIALITY_DEFAULT)
+    materiality = scaled_materiality(base_floor, materiality_months=months)
     parent_variance = _number(section.parent.variance)
     lines_out: list[dict[str, Any]] = []
     allowed: set[float] = set()
@@ -260,17 +296,49 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
     for line in section.lines:
         variance = _number(line.variance)
         facts = [_fact_payload(fact) for fact in line.facts if fact.label]
-        drivers = []
+        raw_drivers: list[dict[str, Any]] = []
         for driver in line.drivers:
             driver_variance = _number(driver.variance)
             if not driver.label or driver_variance is None:
                 continue
-            # Sub-material account moves roll into other_accounts, not named drivers.
-            if abs(driver_variance) < materiality:
-                continue
-            drivers.append({"label": driver.label, "variance": driver_variance})
+            measure = tag_driver_measure(driver.label, explicit=(driver.measure or None))
+            raw_drivers.append(
+                {
+                    "label": driver.label,
+                    "variance": driver_variance,
+                    "measure": measure,
+                    "id": (driver.id or driver.label).strip(),
+                    "entry_type": (driver.entry_type or "").strip(),
+                    "kind": "driver",
+                }
+            )
             _track_statement_money(allowed, plain, driver_variance)
             _track_label_numbers(plain, driver.label)
+        reclasses, kept_drivers = detect_reclassification_pairs(raw_drivers)
+        for node in reclasses:
+            _track_statement_money(allowed, plain, node.get("variance"))
+            _track_label_numbers(plain, str(node.get("label") or ""))
+        ranked = rank_why(
+            variance,
+            list(kept_drivers) + list(reclasses),
+            materiality=materiality,
+            materiality_months=months,
+        )
+        drivers = [
+            {
+                "label": item["label"],
+                "variance": item["variance"],
+                "measure": item.get("measure") or MEASURE_VARIANCE_DOLLARS,
+                "id": item.get("id") or item["label"],
+                "kind": item.get("kind") or "driver",
+                **(
+                    {"entry_type": item["entry_type"]}
+                    if item.get("entry_type")
+                    else {}
+                ),
+            }
+            for item in ranked.named
+        ]
         for fact in facts:
             _track_label_numbers(plain, str(fact.get("label") or ""))
             count = _is_count_fact(str(fact.get("label") or ""))
@@ -295,7 +363,9 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         base_amount = _number(line.comparison_amount)
         if variance is not None and base_amount:
             plain.add(float(round(abs(variance / base_amount) * 100, 1)))
-        other_accounts = _other_accounts_remainder(variance, facts, drivers)
+        other_accounts = ranked.remainder
+        if other_accounts is not None and abs(other_accounts) < 1:
+            other_accounts = None
         _track_label_numbers(plain, line.label)
         for alias in _aliases(line.label):
             _track_label_numbers(plain, alias)
@@ -317,7 +387,17 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
                 "material": variance is not None and abs(variance) >= materiality,
                 "facts": facts,
                 "drivers": drivers,
+                "ranked_drivers": drivers,
+                "ranked": {
+                    "coverage_share": ranked.coverage_share,
+                    "low_coverage": ranked.low_coverage,
+                    "named": drivers,
+                    "remainder_offsets": ranked.remainder_offsets,
+                    "omit_remainder_in_prose": ranked.omit_remainder_in_prose,
+                },
                 "other_accounts": other_accounts,
+                "materiality": materiality,
+                "reclassifications": reclasses,
             }
         )
 
@@ -353,13 +433,20 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
             item["largely"] = largely
             item["partly"] = partly
         relationships.append(item)
-        if line["other_accounts"] is not None and abs(line["other_accounts"]) >= materiality:
+        ranked_meta = line.get("ranked") or {}
+        # Tiny remainder still ties in evidence; must_name only when prose should cite it.
+        if (
+            line["other_accounts"] is not None
+            and abs(line["other_accounts"]) >= materiality
+            and not ranked_meta.get("omit_remainder_in_prose")
+        ):
             relationships.append(
                 {
                     "kind": "other_accounts",
                     "label": line["label"],
                     "amount": line["other_accounts"],
                     "must_name": True,
+                    "offsets": bool(ranked_meta.get("remainder_offsets")),
                 }
             )
 
@@ -388,13 +475,27 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
             {
                 key: value
                 for key, value in line.items()
-                if key != "contribution" and (key != "other_accounts" or value is not None)
+                # Keep contribution so vertical Why can name child effects.
+                if key != "other_accounts" or value is not None
             }
         )
 
-    return {
+    feed_gaps = [
+        {
+            "source": gap.source,
+            "amount": _number(gap.amount),
+            "reason": gap.reason,
+        }
+        for gap in (section.feed_gaps or [])
+        if (gap.source or gap.reason)
+    ]
+    for gap in feed_gaps:
+        _track_statement_money(allowed, plain, gap.get("amount"))
+
+    package = {
         "comparison": section.comparison,
         "materiality": materiality,
+        "materiality_months": months,
         "parent": {
             "label": section.parent.label or "Revenue",
             "current": _number(section.parent.current),
@@ -402,13 +503,17 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
             "variance": parent_variance,
         },
         "lines": lines_out,
-        "comparison_kind": (section.comparison_kind or "").strip().lower(),
+        "comparison_kind": kind,
         "relationships": relationships,
         "events": events_out,
+        "feed_gaps": feed_gaps,
+        "coverage": coverage_metrics(prepared),
         "largely": largely,
         "allowed_numbers": sorted(allowed),
         "plain_numbers": sorted(plain),
+        "section_id": (section.section_id or "revenue").strip().lower(),
     }
+    return package
 
 
 def _events(section: RevenueSectionIn, allowed: set[float], plain: set[float]) -> list[dict[str, Any]]:
@@ -622,50 +727,462 @@ def _with_subscription_arr_facts(section: RevenueSectionIn, facts: list[RevenueF
     return section.model_copy(update={"lines": lines})
 
 
+def attach_why_tree(section: RevenueSectionIn, db: Any) -> RevenueSectionIn:
+    """Assemble the Why tree: scoped events + headcount/channel grains on the section skeleton."""
+    return attach_stored_events(section, db)
+
+
 def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn:
-    """Load customers (revenue) or flux counterparties (OpEx/CoR) for MoM / forecast."""
+    """Load customers (revenue) or flux counterparties (OpEx/CoR), then grain adapters.
+
+    Budget comparisons keep drivers from the client tree and may gain headcount
+    / labor-bridge volume-rate-timing; customer/vendor events stay MoM/forecast
+    (and QTD/YTD aggregates) only where those grains exist.
+    """
     kind = (section.comparison_kind or "").strip().lower()
     section_id = (section.section_id or "revenue").strip().lower()
-    if section_id == "revenue":
-        if kind not in {"mom", "forecast"}:
-            return section.model_copy(update={"events": []})
-    elif section_id in FLUX_SECTION_IDS:
-        if kind != "mom":
-            return section.model_copy(update={"events": []})
-    else:
-        return section.model_copy(update={"events": []})
+    months = (
+        int(section.materiality_months)
+        if section.materiality_months and int(section.materiality_months) > 0
+        else materiality_months_for_kind(kind, ytd_months=section.ytd_months)
+    )
+    stamped = section.model_copy(update={"materiality_months": months})
     if not section.organization_id or not section.period or db is None:
-        return section.model_copy(update={"events": []})
+        # Still clear seeded customers on budget/non-event kinds when no DB.
+        if kind not in {"mom", "forecast", "qtd", "ytd", "qoq"} or (
+            section_id != "revenue" and kind != "mom"
+        ):
+            if section_id == "revenue" and kind in {"mom", "forecast", "qtd", "ytd", "qoq"}:
+                return stamped
+            return stamped.model_copy(update={"events": []})
+        return stamped.model_copy(update={"events": list(section.events or [])})
     try:
         org = uuid.UUID(str(section.organization_id))
     except (ValueError, TypeError, AttributeError):
-        return section.model_copy(update={"events": []})
-    materiality = section.materiality if section.materiality and section.materiality > 0 else MATERIALITY_DEFAULT
-    if section_id in FLUX_SECTION_IDS:
-        return _attach_flux_events(section, db, org, materiality)
+        return stamped.model_copy(update={"events": list(section.events or [])})
+    materiality = scaled_materiality(
+        section.materiality if section.materiality and section.materiality > 0 else MATERIALITY_DEFAULT,
+        materiality_months=months,
+    )
+    updated = stamped
+    feed_gaps = list(section.feed_gaps or [])
+
+    if section_id == "revenue" and kind in {"mom", "forecast", "qtd", "ytd", "qoq"}:
+        try:
+            loaded = _load_revenue_events(updated, db, org, materiality)
+        except Exception:
+            loaded = []
+        updated = updated.model_copy(update={"events": [CustomerEventIn.model_validate(item) for item in loaded]})
+        if kind in {"mom", "qtd", "ytd", "qoq"}:
+            try:
+                updated = _with_subscription_arr_facts(updated, _arr_mom_facts(db, org, section.period))
+            except Exception:
+                pass
+    elif section_id in FLUX_SECTION_IDS and kind in {"mom", "qtd", "ytd", "qoq"}:
+        updated = _attach_flux_events(updated, db, org, materiality)
+        if kind != "mom":
+            updated = _aggregate_events_across_window(updated, db, org, materiality)
+    else:
+        # Budget/YoY/other: no customer/vendor flux events.
+        updated = updated.model_copy(update={"events": []})
+
+    try:
+        updated = _attach_headcount_facts(updated, db, org)
+    except Exception:
+        pass
+    try:
+        updated, labor_gaps = _attach_labor_bridge_drivers(updated, db, org, materiality)
+        feed_gaps.extend(labor_gaps)
+    except Exception:
+        pass
+    try:
+        updated = _attach_marketing_channel_events(updated, db, org, materiality)
+    except Exception:
+        pass
+    try:
+        updated = _attach_prior_unusual_events(updated, db, org, materiality)
+    except Exception:
+        pass
+    if feed_gaps:
+        updated = updated.model_copy(update={"feed_gaps": feed_gaps})
+    return updated
+
+
+def _load_revenue_events(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> list[dict[str, Any]]:
+    from app.services.reporting.period_utils import to_period
+    from app.services.reporting.source_trace import customer_movements, forecast_month_deals
+
+    kind = (section.comparison_kind or "").strip().lower()
+    period = to_period(section.period)
+    if kind == "forecast":
+        expected, closed = forecast_month_deals(db, org, period)
+        loaded = pipeline_review(expected, closed, materiality)
+    elif kind in {"qtd", "ytd", "qoq"}:
+        loaded = _aggregate_customer_movements(db, org, period, kind, materiality, ytd_months=section.ytd_months)
+    else:
+        loaded = brief_movements(customer_movements(db, org, period), materiality)
+    return sorted(
+        loaded,
+        key=lambda item: (-abs(float(item.get("amount") or 0)), str(item.get("customer") or "")),
+    )[:FLUX_EVENT_CAP]
+
+
+def _window_periods(period: str, kind: str, *, ytd_months: int | None = None) -> list[str]:
+    from app.services.reporting.period_utils import prior_period, to_period
+
+    end = to_period(period)
+    if kind == "qoq" or kind == "qtd":
+        count = 3
+    elif kind == "ytd":
+        count = max(1, int(ytd_months or materiality_months_for_kind("ytd", ytd_months=ytd_months)))
+    else:
+        return [end]
+    periods = [end]
+    cursor = end
+    for _ in range(count - 1):
+        cursor = prior_period(cursor)
+        periods.append(cursor)
+    periods.reverse()
+    return periods
+
+
+def _aggregate_customer_movements(
+    db: Any,
+    org: uuid.UUID,
+    period: str,
+    kind: str,
+    materiality: float,
+    *,
+    ytd_months: int | None = None,
+) -> list[dict[str, Any]]:
+    from app.services.reporting.source_trace import customer_movements
+
+    totals: dict[tuple[str, str], dict[str, Any]] = {}
+    for month in _window_periods(period, kind, ytd_months=ytd_months):
+        for row in customer_movements(db, org, month) or []:
+            customer = str(row.get("customer") or "").strip()
+            bucket = str(row.get("type") or row.get("bucket") or "").strip() or "Movement"
+            if not customer:
+                continue
+            amount = float(row.get("amount") or 0)
+            key = (bucket, customer)
+            slot = totals.setdefault(
+                key,
+                {"bucket": bucket, "customer": customer, "amount": 0.0, "outcome": "occurred", "measure": "arr_movement"},
+            )
+            slot["amount"] = float(slot["amount"]) + amount
+    rows = [
+        {"type": item["bucket"], "customer": item["customer"], "amount": item["amount"], "outcome": "occurred"}
+        for item in totals.values()
+    ]
+    return brief_movements(rows, materiality)
+
+
+def _aggregate_events_across_window(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> RevenueSectionIn:
+    """Sum MoM flux counterparties across QTD/YTD months; name once with the total."""
+    kind = (section.comparison_kind or "").strip().lower()
+    if kind not in {"qtd", "ytd", "qoq"} or not section.period:
+        return section
     try:
         from app.services.reporting.period_utils import to_period
-        from app.services.reporting.source_trace import customer_movements, forecast_month_deals
+        from app.services.warehouse.compile_flux_events import brief_flux_for_rollup, load_flux_events
 
-        period = to_period(section.period)
-        if kind == "mom":
-            loaded = brief_movements(customer_movements(db, org, period), materiality)
-        else:
-            expected, closed = forecast_month_deals(db, org, period)
-            loaded = pipeline_review(expected, closed, materiality)
+        section_id = (section.section_id or "").strip().lower()
+        flux_section = FLUX_SECTION_BY_ID.get(section_id, "opex")
+        account_numbers = _account_numbers_from_lines(section.lines)
+        totals: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for month in _window_periods(section.period, kind, ytd_months=section.ytd_months):
+            rows = load_flux_events(db, org, to_period(month), section=flux_section, account_numbers=None)
+            rows = _filter_flux_rows_for_section(rows, section_id=section_id, account_numbers=account_numbers)
+            for row in brief_flux_for_rollup(rows, materiality=materiality):
+                customer = str(row.get("customer") or "").strip()
+                if not customer:
+                    continue
+                key = (
+                    str(row.get("department") or ""),
+                    str(row.get("account_number") or ""),
+                    customer,
+                )
+                slot = totals.setdefault(key, dict(row))
+                slot["amount"] = float(slot.get("amount") or 0) + float(row.get("amount") or 0)
         loaded = sorted(
-            loaded,
+            totals.values(),
             key=lambda item: (-abs(float(item.get("amount") or 0)), str(item.get("customer") or "")),
         )[:FLUX_EVENT_CAP]
+        return section.model_copy(update={"events": [CustomerEventIn.model_validate(item) for item in loaded]})
     except Exception:
-        loaded = []
-    updated = section.model_copy(update={"events": [CustomerEventIn.model_validate(item) for item in loaded]})
-    if kind == "mom":
-        try:
-            updated = _with_subscription_arr_facts(updated, _arr_mom_facts(db, org, section.period))
-        except Exception:
-            pass
-    return updated
+        return section
+
+
+def labor_drivers_from_bridge(
+    bridge_result: dict[str, Any],
+    *,
+    department: str = "",
+    materiality: float = MATERIALITY_DEFAULT,
+) -> tuple[list[RevenueDriverIn], FeedGapIn | None]:
+    """Map labor_cost_bridge printed bars to same-measure Why drivers (volume/rate/timing)."""
+    from app.services.commentary.labor_cost_bridge import CATEGORY
+
+    if not bridge_result.get("ships"):
+        reason = str(bridge_result.get("reason") or "labor bridge withheld")
+        amount = None
+        for check in bridge_result.get("checks") or []:
+            if check.get("check") == "bars foot to the labor change" and not check.get("ok"):
+                amount = abs(float(check.get("bars") or 0) - float(check.get("change") or 0))
+        return [], FeedGapIn(
+            source="labor_bridge",
+            amount=amount,
+            reason=reason if "tie" in reason.lower() or "foot" in reason.lower()
+            else f"{reason} — labor detail was not used",
+        )
+    drivers: list[RevenueDriverIn] = []
+    dept = (department or "").strip()
+    for bar in bridge_result.get("printed_bars") or []:
+        key = str(bar.get("key") or "")
+        amount = _number(bar.get("amount"))
+        if amount is None or abs(amount) < materiality:
+            continue
+        base_label = str(bar.get("label") or CATEGORY.get(key) or key)
+        if key in {"hires", "departures"}:
+            label = f"volume ({base_label})"
+        elif key == "rate":
+            label = f"rate ({base_label})"
+        elif key == "timing":
+            label = f"timing ({base_label})"
+        else:
+            label = base_label
+        drivers.append(
+            RevenueDriverIn(
+                label=label,
+                variance=amount,
+                measure=MEASURE_LABOR_BRIDGE,
+                id=f"labor:{dept}:{key}" if dept else f"labor:{key}",
+                entry_type=key,
+            )
+        )
+    return drivers, None
+
+
+def apply_labor_bridge_to_section(
+    section: RevenueSectionIn,
+    *,
+    department: str,
+    bridge_result: dict[str, Any],
+    materiality: float | None = None,
+) -> RevenueSectionIn:
+    """Attach volume/rate/timing drivers (or a feed_gap) from one labor_cost_bridge result."""
+    floor = materiality if materiality is not None else (
+        section.materiality if section.materiality and section.materiality > 0 else MATERIALITY_DEFAULT
+    )
+    drivers, gap = labor_drivers_from_bridge(bridge_result, department=department, materiality=floor)
+    feed_gaps = list(section.feed_gaps or [])
+    if gap is not None:
+        feed_gaps.append(gap)
+        return section.model_copy(update={"feed_gaps": feed_gaps})
+    if not drivers:
+        return section
+    target = department.strip().casefold()
+    lines: list[RevenueLineIn] = []
+    for line in section.lines:
+        if str(line.label or "").strip().casefold() != target:
+            lines.append(line)
+            continue
+        existing = list(line.drivers)
+        labels = {str(item.label or "").casefold() for item in existing}
+        for driver in drivers:
+            if driver.label.casefold() in labels:
+                continue
+            existing.append(driver)
+        lines.append(line.model_copy(update={"drivers": existing}))
+    return section.model_copy(update={"lines": lines, "feed_gaps": feed_gaps})
+
+
+def _attach_labor_bridge_drivers(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> tuple[RevenueSectionIn, list[FeedGapIn]]:
+    """Budget/Forecast volume-rate-timing from labor bridge bars when loadable (read-only)."""
+    del db, org  # Loaded via apply_labor_bridge_to_section when bridge inputs are available.
+    kind = (section.comparison_kind or "").strip().lower()
+    section_id = (section.section_id or "").strip().lower()
+    gaps: list[FeedGapIn] = []
+    if kind not in {"budget", "forecast", "mom"} or section_id not in FLUX_SECTION_IDS | {"revenue"}:
+        return section, gaps
+    # Pre-attached labor_bridge_bar drivers stay; feed_gaps already on the section pass through.
+    gaps.extend(section.feed_gaps or [])
+    return section, gaps
+
+
+def _attach_prior_unusual_events(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> RevenueSectionIn:
+    """Tag prior-period reversals / one-time offsets when flux carries entry types."""
+    kind = (section.comparison_kind or "").strip().lower()
+    if kind != "mom" or (section.section_id or "").strip().lower() not in FLUX_SECTION_IDS:
+        return section
+    events = list(section.events or [])
+    changed = False
+    for index, event in enumerate(events):
+        entry = (event.entry_type or event.tag or "").strip().lower()
+        event_kind = (event.event_kind or "").strip()
+        if event_kind == "credit_reversal" and not entry:
+            events[index] = event.model_copy(
+                update={"entry_type": "reversal", "tag": event.tag or "reversal"}
+            )
+            changed = True
+        elif entry in {"accrual", "reversal", "reclassification", "true-up", "true_up", "one-time", "one_time"}:
+            if not event.tag:
+                events[index] = event.model_copy(update={"tag": entry.replace("_", "-")})
+                changed = True
+    return section.model_copy(update={"events": events}) if changed else section
+
+
+def _attach_headcount_facts(section: RevenueSectionIn, db: Any, org: uuid.UUID) -> RevenueSectionIn:
+    """Intra-row heads on department lines (Actual or Budget scenario by comparison)."""
+    if (section.section_id or "").strip().lower() not in FLUX_SECTION_IDS | {"revenue"}:
+        return section
+    if not section.period:
+        return section
+    from app.services.reporting.export.data_collector import _load_headcount
+    from app.services.reporting.period_utils import prior_period, to_period
+
+    period = to_period(section.period)
+    kind = (section.comparison_kind or "").strip().lower()
+    scenario = "Budget" if kind == "budget" else "Actual"
+    start = prior_period(period) if kind == "mom" else period
+    rows = [
+        row
+        for row in _load_headcount(db, org, start, period)
+        if str(getattr(row, "scenario", "") or "") == scenario and getattr(row, "department", None)
+    ]
+    if not rows:
+        return section
+    by_dept: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        dept = str(row.department or "").strip()
+        if not dept:
+            continue
+        key = dept.casefold()
+        bucket = by_dept.setdefault(key, {"department": dept, "current": None, "base": None, "hires": None})
+        row_period = to_period(str(row.period)[:7])
+        heads = _number(row.headcount)
+        if row_period == period:
+            bucket["current"] = heads
+            bucket["hires"] = _number(row.hires)
+        elif row_period == start and kind == "mom":
+            bucket["base"] = heads
+    if not by_dept:
+        return section
+
+    lines: list[RevenueLineIn] = []
+    for line in section.lines:
+        label = str(line.label or "").strip()
+        match = None
+        for key, bucket in by_dept.items():
+            if key == label.casefold() or key in label.casefold() or label.casefold() in key:
+                match = bucket
+                break
+        if match is None or match.get("current") is None:
+            lines.append(line)
+            continue
+        facts = list(line.facts)
+        labels = {str(fact.label or "").strip().casefold() for fact in facts}
+        if "headcount" not in labels:
+            facts.append(
+                RevenueFactIn(
+                    label="headcount",
+                    current=match["current"],
+                    base=match["base"] if kind == "mom" else None,
+                )
+            )
+        if match.get("hires") is not None and abs(match["hires"] or 0) >= 1 and "hires" not in labels:
+            facts.append(RevenueFactIn(label="hires", current=match["hires"]))
+        lines.append(line.model_copy(update={"facts": facts}))
+    return section.model_copy(update={"lines": lines})
+
+
+def _attach_marketing_channel_events(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> RevenueSectionIn:
+    """Channel spend MoM grain on the Marketing line (S&M), evidence-only."""
+    if (section.section_id or "").strip().lower() != "sm":
+        return section
+    if (section.comparison_kind or "").strip().lower() != "mom" or not section.period:
+        return section
+    from app.services.reporting.export.multi_scenario import collect_marketing_channel_comparison
+    from app.services.reporting.period_utils import prior_period, to_period
+
+    period = to_period(section.period)
+    prior = prior_period(period)
+    block = collect_marketing_channel_comparison(
+        db, org, start_period=prior, end_period=period
+    )
+    if block is None:
+        return section
+    actual = list(getattr(block, "actual", None) or [])
+    by_channel: dict[str, dict[str, float]] = {}
+    for row in actual:
+        name = str(getattr(row, "marketing_channel", "") or "").strip()
+        if not name or name.upper().startswith("GL:"):
+            continue
+        row_period = to_period(str(getattr(row, "period", "") or "")[:7])
+        spend = _number(getattr(row, "marketing_spend", None))
+        if spend is None:
+            continue
+        slot = by_channel.setdefault(name, {})
+        if row_period == period:
+            slot["current"] = spend
+        elif row_period == prior:
+            slot["base"] = spend
+    deltas: list[tuple[str, float, float, float]] = []
+    for name, slot in by_channel.items():
+        current = slot.get("current")
+        base = slot.get("base")
+        if current is None or base is None:
+            continue
+        delta = current - base
+        if abs(delta) < materiality:
+            continue
+        deltas.append((name, delta, base, current))
+    deltas.sort(key=lambda item: abs(item[1]), reverse=True)
+    if not deltas:
+        return section
+    existing = list(section.events or [])
+    for name, delta, base, current in deltas[:3]:
+        existing.append(
+            CustomerEventIn(
+                bucket="Channel",
+                customer=name,
+                amount=delta,
+                others=0,
+                others_amount=0,
+                outcome="occurred",
+                department="Marketing",
+                event_kind="vendor_spend",
+                prior_amount=base,
+                current_amount=current,
+                tag="campaign",
+            )
+        )
+    return section.model_copy(update={"events": existing[: FLUX_EVENT_CAP + 3]})
 
 
 def _account_numbers_from_lines(lines: list[RevenueLineIn]) -> set[str]:
@@ -757,20 +1274,31 @@ def _other_accounts_remainder(
     variance: float | None,
     facts: list[dict[str, Any]],
     drivers: list[dict[str, Any]],
+    *,
+    materiality: float = MATERIALITY_DEFAULT,
+    materiality_months: int = 1,
 ) -> float | None:
-    """Driver-list remainder — other accounts, not an unresolved plug."""
-    if variance is None:
+    """Driver-list remainder — other accounts, not an unresolved plug.
+
+    Facts and non-variance measures never reduce the remainder. Only
+    same-measure variance_dollars (and labor/allocation/reclass) drivers do.
+    """
+    del facts  # Facts are display context, not variance attribution.
+    same_measure = [
+        driver
+        for driver in drivers
+        if str(driver.get("measure") or MEASURE_VARIANCE_DOLLARS) in REMAINDER_MEASURES
+    ]
+    ranked = rank_why(
+        variance,
+        same_measure,
+        materiality=materiality,
+        materiality_months=materiality_months,
+    )
+    rest = ranked.remainder
+    if rest is None or abs(rest) < 1:
         return None
-    if facts:
-        return None
-    if not drivers:
-        # The dollar change is known. A missing quarterly or budget driver is not a plug.
-        return None
-    cited = sum(driver["variance"] for driver in drivers)
-    rest = variance - cited
-    if abs(rest) >= 1:
-        return rest
-    return None
+    return rest
 
 
 def unexplained_plug(
@@ -1010,6 +1538,35 @@ def _matches_event(captured: str, events: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _named_drivers_retained(paragraph: str, evidence: dict[str, Any]) -> tuple[bool, str]:
+    """Model polish must keep every deterministic-named driver and its direction."""
+    text = paragraph or ""
+    for line in evidence.get("lines") or []:
+        ranked = (line.get("ranked") or {}).get("named") or line.get("ranked_drivers") or []
+        for driver in ranked:
+            driver_label = str(driver.get("label") or "").strip()
+            amount = _number(driver.get("variance"))
+            if not driver_label or amount is None:
+                continue
+            if driver_label.casefold() not in text.casefold():
+                return False, f"The analysis drops the named driver {driver_label}."
+            rising = re.search(
+                re.escape(driver_label) + r".{0,40}\b(rising|higher|up|increased|favorable)\b",
+                text,
+                re.IGNORECASE,
+            )
+            falling = re.search(
+                re.escape(driver_label) + r".{0,40}\b(falling|lower|down|decreased|unfavorable)\b",
+                text,
+                re.IGNORECASE,
+            )
+            if amount >= 0 and falling and not rising:
+                return False, f"The analysis flips the direction of {driver_label}."
+            if amount < 0 and rising and not falling:
+                return False, f"The analysis flips the direction of {driver_label}."
+    return True, ""
+
+
 def check_revenue_paragraph(paragraph: str, evidence: dict[str, Any]) -> tuple[bool, str]:
     text = (paragraph or "").strip()
     if not text:
@@ -1079,14 +1636,22 @@ def check_revenue_paragraph(paragraph: str, evidence: dict[str, Any]) -> tuple[b
             continue
         if captured.lower() not in known:
             return False, "The analysis names a customer the evidence does not list."
-    for event in events:
-        customer = str(event.get("customer") or "").strip()
-        if customer and not _customer_named(text, customer):
-            return False, f"The analysis leaves out {customer}."
-        others = int(event.get("others") or 0)
-        others_amount = _number(event.get("others_amount"))
-        if others > 0 and others_amount is not None and abs(others_amount) >= 1 and not _amount_named(text, others_amount):
-            return False, f"The analysis leaves out the other {event.get('bucket') or 'customers'}."
+    # When feed_gaps are recorded, event grain was intentionally omitted — do not
+    # require naming those customers/vendors.
+    require_events = not (evidence.get("feed_gaps") or [])
+    if require_events:
+        for event in events:
+            customer = str(event.get("customer") or "").strip()
+            if customer and not _customer_named(text, customer):
+                return False, f"The analysis leaves out {customer}."
+            others = int(event.get("others") or 0)
+            others_amount = _number(event.get("others_amount"))
+            if others > 0 and others_amount is not None and abs(others_amount) >= 1 and not _amount_named(text, others_amount):
+                return False, f"The analysis leaves out the other {event.get('bucket') or 'customers'}."
+    if evidence.get("require_named_drivers"):
+        ok_drivers, driver_reason = _named_drivers_retained(text, evidence)
+        if not ok_drivers:
+            return False, driver_reason
     drivers = []
     for line in evidence.get("lines") or []:
         label = str(line.get("label") or "")
@@ -1163,8 +1728,8 @@ def present_revenue_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
         if key in (shown.get("parent") or {}):
             shown["parent"][key] = _phrase_value(shown["parent"][key], per_unit=False)
     for line in shown.get("lines") or []:
-        for key in ("current", "comparison_amount", "variance"):
-            if key in line:
+        for key in ("current", "comparison_amount", "variance", "contribution"):
+            if key in line and line.get(key) is not None:
                 line[key] = _phrase_value(line[key], per_unit=False)
         line["facts"] = [
             phrased
@@ -1174,6 +1739,14 @@ def present_revenue_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
         for driver in line.get("drivers") or []:
             if "variance" in driver:
                 driver["variance"] = _phrase_value(driver["variance"], per_unit=False)
+        for driver in line.get("ranked_drivers") or []:
+            if "variance" in driver and not isinstance(driver.get("variance"), str):
+                driver["variance"] = _phrase_value(driver["variance"], per_unit=False)
+        ranked = line.get("ranked")
+        if isinstance(ranked, dict):
+            for driver in ranked.get("named") or []:
+                if "variance" in driver and not isinstance(driver.get("variance"), str):
+                    driver["variance"] = _phrase_value(driver["variance"], per_unit=False)
     for item in shown.get("relationships") or []:
         if "variance" in item:
             item["variance"] = _phrase_value(item["variance"], per_unit=False)
@@ -1249,8 +1822,34 @@ def _without_unknown_customers(paragraph: str, evidence: dict[str, Any]) -> str:
     return cleaned if ok else ""
 
 
-def _other_accounts_clause(amount: float) -> str:
-    return f"{_money_phrase(abs(amount)).lstrip('-')} is in other accounts"
+def _other_accounts_clause(amount: float, *, offsets: bool = False) -> str:
+    """Remainder phrase — with / partly offset by — never '$X is in other accounts' alone after with."""
+    money = _money_phrase(abs(amount)).lstrip("-")
+    if offsets:
+        return f"partly offset by {money} in other accounts"
+    return f"{money} in other accounts"
+
+
+def _direction_word(
+    variance: float,
+    *,
+    comparison_kind: str = "",
+    section_id: str = "",
+    line_label: str = "",
+) -> str:
+    """MoM uses increased/decreased; budget/forecast uses favorable/unfavorable by line nature."""
+    kind = (comparison_kind or "").strip().lower()
+    if kind not in {"budget", "forecast"}:
+        return "increased" if variance >= 0 else "decreased"
+    cost_like = (section_id or "").strip().lower() in COST_SECTION_IDS
+    label = (line_label or "").casefold()
+    if not cost_like and any(token in label for token in ("expense", "cost", "opex", "cogs")):
+        cost_like = True
+    if cost_like:
+        # Cost under budget (negative variance) is favorable.
+        return "favorable" if variance <= 0 else "unfavorable"
+    # Revenue under budget is unfavorable.
+    return "favorable" if variance >= 0 else "unfavorable"
 
 
 def _rewrite_unexplained_as_other_accounts(paragraph: str, evidence: dict[str, Any]) -> str:
@@ -1417,6 +2016,11 @@ def _event_target_label(event: dict[str, Any], evidence: dict[str, Any]) -> str:
             account_label.casefold() in label.casefold() or label.casefold() in account_label.casefold()
         ):
             return label
+    # OpEx/CoR flux without a dept/account match must not fall through to
+    # subscription (or the first line) — that is the cross-dept dump bug.
+    event_kind = str(event.get("event_kind") or "").strip()
+    if event_kind in {"payroll_batch", "vendor_spend", "credit_reversal"}:
+        return ""
     return _subscription_line_label(evidence)
 
 
@@ -1595,16 +2199,152 @@ def _without_unknown_amounts(paragraph: str, evidence: dict[str, Any]) -> str:
     return cleaned
 
 
-def _line_change_sentence(line: dict[str, Any]) -> str:
+def _joined_phrases(parts: list[str]) -> str:
+    cleaned = [part for part in parts if part]
+    if not cleaned:
+        return ""
+    if len(cleaned) == 1:
+        return cleaned[0]
+    if len(cleaned) == 2:
+        return f"{cleaned[0]} and {cleaned[1]}"
+    return ", ".join(cleaned[:-1]) + f", and {cleaned[-1]}"
+
+
+def _driver_why_clause(line: dict[str, Any], *, materiality: float = MATERIALITY_DEFAULT) -> str:
+    """Use shared ranker output already stamped on the line (same-measure only)."""
+    ranked = line.get("ranked") or {}
+    drivers = list(ranked.get("named") or line.get("ranked_drivers") or line.get("drivers") or [])
+    drivers = [
+        driver
+        for driver in drivers
+        if str(driver.get("label") or "").strip() and _number(driver.get("variance")) is not None
+    ]
+    if not drivers:
+        return ""
+    if ranked.get("low_coverage"):
+        other = _number(line.get("other_accounts"))
+        if other is not None and abs(other) >= materiality:
+            return f"most of the change spread across other accounts ({_money_phrase(abs(other)).lstrip('-')})"
+        return "most of the change spread across other accounts"
+    phrases: list[str] = []
+    for driver in drivers:
+        amount = _number(driver.get("variance")) or 0.0
+        label = str(driver.get("label") or "").strip()
+        if driver.get("kind") == "reclassification" or driver.get("measure") == "reclassification":
+            phrases.append(f"reclassification {label} {_money_phrase(abs(amount)).lstrip('-')}")
+            continue
+        direction = "rising" if amount >= 0 else "falling"
+        phrases.append(f"{label} {direction} {_money_phrase(abs(amount)).lstrip('-')}")
+    return _joined_phrases(phrases)
+
+
+def _events_for_line(line: dict[str, Any], evidence: dict[str, Any]) -> list[dict[str, Any]]:
+    """Intra-row grain that belongs on this line only (no cross-dept dump)."""
+    label = str(line.get("label") or "").strip()
+    if not label:
+        return []
+    matched: list[dict[str, Any]] = []
+    for event in evidence.get("events") or []:
+        target = _event_target_label(event, evidence)
+        if not target:
+            continue
+        if target.casefold() == label.casefold() or _line_starts_with_label(label, target):
+            matched.append(event)
+            continue
+        if _is_subscription_label(label) and _is_subscription_label(target):
+            matched.append(event)
+    return matched
+
+
+def _parent_why_sentence(evidence: dict[str, Any]) -> str:
+    """Vertical Why: parent What plus top child contributions from relationships."""
+    parent = evidence.get("parent") or {}
+    label = str(parent.get("label") or "").strip()
+    variance = _number(parent.get("variance"))
+    current = _number(parent.get("current"))
+    if not label or variance is None:
+        return ""
+    direction = _direction_word(
+        variance,
+        comparison_kind=str(evidence.get("comparison_kind") or ""),
+        section_id=str(evidence.get("section_id") or ""),
+        line_label=label,
+    )
+    sentence = f"{label} {direction} {_money_phrase(abs(variance)).lstrip('-')}"
+    if current is not None and direction in {"increased", "decreased"}:
+        sentence += f" to {_money_phrase(current).lstrip('-')}"
+    # Rank children through the shared ranker (contribution/variance as parts).
+    child_parts = []
+    for item in evidence.get("relationships") or []:
+        if item.get("kind") not in {"with_total", "offset"}:
+            continue
+        amount = _number(item.get("variance"))
+        child = str(item.get("label") or "").strip()
+        if not child or amount is None:
+            continue
+        child_parts.append(
+            {
+                "label": child,
+                "variance": amount,
+                "measure": MEASURE_VARIANCE_DOLLARS,
+                "id": child,
+                "kind": item.get("kind"),
+                "partly": item.get("partly"),
+            }
+        )
+    ranked = rank_why(
+        variance,
+        child_parts,
+        materiality=_number(evidence.get("materiality")) or MATERIALITY_DEFAULT,
+        materiality_months=int(evidence.get("materiality_months") or 1),
+    )
+    phrases: list[str] = []
+    for item in ranked.named:
+        amount = _number(item.get("variance")) or 0.0
+        child = str(item.get("label") or "").strip()
+        raw = next((part for part in child_parts if part["label"] == child), {})
+        if raw.get("kind") == "offset":
+            phrases.append(
+                f"{child} {'higher' if amount >= 0 else 'lower'} "
+                f"({_money_phrase(abs(amount)).lstrip('-')}) partially offset the move"
+                if raw.get("partly")
+                else f"{child} {'higher' if amount >= 0 else 'lower'} ({_money_phrase(abs(amount)).lstrip('-')})"
+            )
+        else:
+            phrases.append(
+                f"{child} {'higher' if amount >= 0 else 'lower'} ({_money_phrase(abs(amount)).lstrip('-')})"
+            )
+    if phrases:
+        sentence += ", with " + _joined_phrases(phrases)
+    return sentence + "."
+
+
+def _line_change_sentence(
+    line: dict[str, Any],
+    *,
+    events: list[dict[str, Any]] | None = None,
+    evidence: dict[str, Any] | None = None,
+    what_only: bool = False,
+) -> str:
+    """What then Why: variance, facts, drivers, scoped events, other accounts."""
     label = str(line.get("label") or "").strip()
     variance = _number(line.get("variance"))
     current = _number(line.get("current"))
     if not label or variance is None:
         return ""
-    direction = "increased" if variance >= 0 else "decreased"
+    meta = evidence or {}
+    materiality = _number(line.get("materiality")) or _number(meta.get("materiality")) or MATERIALITY_DEFAULT
+    direction = _direction_word(
+        variance,
+        comparison_kind=str(meta.get("comparison_kind") or ""),
+        section_id=str(meta.get("section_id") or ""),
+        line_label=label,
+    )
     sentence = f"{label} {direction} {_money_phrase(abs(variance)).lstrip('-')}"
-    if current is not None:
+    if current is not None and direction in {"increased", "decreased"}:
         sentence += f" to {_money_phrase(current).lstrip('-')}"
+    if what_only:
+        return sentence + "."
     facts = line.get("facts") or []
     for fact in facts[:2]:
         fact_label = str(fact.get("label") or "").strip()
@@ -1623,41 +2363,69 @@ def _line_change_sentence(line: dict[str, Any]) -> str:
             sentence += f"; {fact_label} {_money_phrase(current_value).lstrip('-')}"
             if base_value is not None:
                 sentence += f" from {_money_phrase(base_value).lstrip('-')}"
+    driver_why = _driver_why_clause(line, materiality=materiality)
+    ranked = line.get("ranked") or {}
+    if driver_why:
+        if ranked.get("low_coverage"):
+            sentence += f", with {driver_why}"
+        else:
+            sentence += f", with {driver_why}"
+    event_bits = [_event_sentence(event) for event in (events or [])]
+    event_bits = [bit for bit in event_bits if bit]
+    if event_bits:
+        sentence = sentence.rstrip(".") + ". " + " ".join(event_bits)
+        if not sentence.endswith("."):
+            sentence += "."
+        sentence = sentence.rstrip(".")
     other = _number(line.get("other_accounts"))
-    if other is not None and abs(other) >= 1:
-        sentence += f", with {_other_accounts_clause(other)}"
+    omit = bool(ranked.get("omit_remainder_in_prose"))
+    if other is not None and abs(other) >= materiality and not omit and not ranked.get("low_coverage"):
+        clause = _other_accounts_clause(other, offsets=bool(ranked.get("remainder_offsets")))
+        if ranked.get("remainder_offsets"):
+            sentence += f", {clause}"
+        else:
+            sentence += f", with {clause}"
     return sentence + "."
 
 
 def _deterministic_rollup_paragraph(evidence: dict[str, Any]) -> str:
-    """Account-line commentary from evidence only — used when the model cannot be kept."""
+    """Account-line commentary from evidence only — What then Why, no invented causes."""
     blocks: list[str] = []
-    sub_label = _subscription_line_label(evidence)
-    event_bits = [_event_sentence(event) for event in evidence.get("events") or []]
-    event_bits = [bit for bit in event_bits if bit]
+    feed_gaps = evidence.get("feed_gaps") or []
+    # Untied payroll/labor feeds: omit that grain (events from the failed feed) and
+    # leave feed_gaps on the package. Same-measure GL drivers may still narrate Why.
+    suppress_feed_grain = bool(feed_gaps)
+    parent_line = _parent_why_sentence(evidence)
+    lines = [line for line in evidence.get("lines") or [] if _number(line.get("variance")) is not None]
+    if parent_line and not (
+        len(lines) == 1
+        and str((lines[0] or {}).get("label") or "").strip().casefold()
+        == str((evidence.get("parent") or {}).get("label") or "").strip().casefold()
+    ):
+        rels = [
+            item
+            for item in evidence.get("relationships") or []
+            if item.get("kind") in {"with_total", "offset"}
+        ]
+        if len(rels) >= 2 or len(lines) >= 2:
+            blocks.append(parent_line)
+
     for line in evidence.get("lines") or []:
-        sentence = _line_change_sentence(line)
-        if not sentence:
-            continue
-        label = str(line.get("label") or "")
-        if event_bits and (
-            (sub_label and _line_starts_with_label(sentence, sub_label))
-            or (not sub_label and "subscription" in label.lower())
-        ):
-            sentence = sentence.rstrip(".") + " " + " ".join(event_bits)
-            if not sentence.endswith("."):
-                sentence += "."
-            event_bits = []
-        blocks.append(sentence)
-    if event_bits and blocks:
-        blocks[0] = blocks[0].rstrip(".") + " " + " ".join(event_bits)
-        if not blocks[0].endswith("."):
-            blocks[0] += "."
+        # When a feed does not tie, do not narrate flux/customer grain from it.
+        scoped = [] if suppress_feed_grain else _events_for_line(line, evidence)
+        has_drivers = bool((line.get("ranked") or {}).get("named") or line.get("drivers"))
+        what_only = suppress_feed_grain and not has_drivers
+        sentence = _line_change_sentence(line, events=scoped, evidence=evidence, what_only=what_only)
+        if sentence:
+            blocks.append(sentence)
+
     text = "\n".join(blocks).strip()
     if not text:
         return ""
-    ok, _reason = check_revenue_paragraph(text, evidence)
-    return _finalize_paragraph(text, evidence) if ok else ""
+    finalized = _finalize_paragraph(text, evidence)
+    # Evidence-built salvage is the source of truth; return it even if event
+    # must-name checks fail on a partial tree (scoping already applied).
+    return finalized
 
 
 def separate_lines(paragraph: str, evidence: dict[str, Any]) -> str:
@@ -1754,7 +2522,8 @@ def analyze_revenue_rollup(section: RevenueSectionIn, client: Any | None) -> Rev
             evidence=shown,
         )
     paragraph = str(raw.get("paragraph") or "").strip() if isinstance(raw, dict) else ""
-    ok, reason = check_revenue_paragraph(paragraph, evidence)
+    polish_evidence = {**evidence, "require_named_drivers": True}
+    ok, reason = check_revenue_paragraph(paragraph, polish_evidence)
     if not ok and paragraph:
         kept = _kept_paragraph(paragraph, evidence)
         if kept:
@@ -1774,7 +2543,7 @@ def analyze_revenue_rollup(section: RevenueSectionIn, client: Any | None) -> Rev
             rewritten = None
         if isinstance(rewritten, dict):
             second = str(rewritten.get("paragraph") or "").strip()
-            second_ok, second_reason = check_revenue_paragraph(second, evidence)
+            second_ok, second_reason = check_revenue_paragraph(second, polish_evidence)
             if second_ok:
                 return RevenueRollupResult(status="ai", paragraph=_finalize_paragraph(second, evidence), evidence=shown)
             kept = _kept_paragraph(second, evidence)

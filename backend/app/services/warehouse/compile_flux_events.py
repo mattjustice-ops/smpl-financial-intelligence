@@ -646,6 +646,22 @@ def _event_kind(account_name: str, amount: Decimal) -> str:
     return "vendor_spend"
 
 
+def _entry_type(account_name: str, amount: Decimal, notes: str = "") -> str:
+    """Normalize unusual entry tags for the Why tree (accrual/reversal/reclass/true-up/one-time)."""
+    text = f"{account_name or ''} {notes or ''}".casefold()
+    if "reclass" in text:
+        return "reclassification"
+    if "true-up" in text or "true up" in text or "trueup" in text:
+        return "true-up"
+    if "accrual" in text or "accrue" in text:
+        return "accrual"
+    if "one-time" in text or "onetime" in text or "one time" in text:
+        return "one-time"
+    if amount < 0 or "reversal" in text or "reverse" in text:
+        return "reversal"
+    return ""
+
+
 def _gl_activity(
     db: Session,
     org: str,

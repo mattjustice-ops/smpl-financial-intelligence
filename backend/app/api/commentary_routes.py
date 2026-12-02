@@ -26,6 +26,7 @@ from app.services.commentary.revenue_rollup import (
     RevenueSectionIn,
     analyze_revenue_rollup,
     attach_stored_events,
+    attach_why_tree,
 )
 from app.services.commentary.schemas import CommentaryInputs, CommentaryOutput
 from app.services.commentary.service import generate_commentary
@@ -111,7 +112,7 @@ def _customers_for_member(section: RevenueSectionIn, db: Session) -> RevenueSect
         get_organization_or_404(db, org)
     except Exception:
         return section.model_copy(update={"events": []})
-    return attach_stored_events(section, db)
+    return attach_why_tree(section, db)
 
 
 @commentary_router.get("/customer-events")
