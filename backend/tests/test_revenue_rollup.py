@@ -755,3 +755,176 @@ def test_arr_facts_covered_by_events_are_omitted():
     ]
     kept = _omit_arr_facts_covered_by_events(facts, events)
     assert [fact.label for fact in kept] == ["expansion ARR", "churn ARR"]
+
+
+def test_deterministic_what_then_why_names_drivers_and_other_accounts():
+    from app.services.commentary.revenue_rollup import _deterministic_rollup_paragraph
+
+    evidence = build_revenue_evidence(
+        RevenueSectionIn.model_validate(
+            {
+                "comparison": "Jul 2026 vs Jun 2026",
+                "comparison_kind": "mom",
+                "section_id": "cogs",
+                "materiality": 10000,
+                "parent": {
+                    "label": "Cost of revenue",
+                    "current": 1900000,
+                    "comparison_amount": 1805805,
+                    "variance": 94195,
+                },
+                "lines": [
+                    {
+                        "label": "Engineering",
+                        "current": 800000,
+                        "variance": 81250,
+                        "drivers": [{"label": "Cloud Hosting", "variance": 81250}],
+                    },
+                    {"label": "Support", "current": 90000, "variance": 5000},
+                ],
+            }
+        )
+    )
+    assert evidence["lines"][0].get("contribution") is None or "contribution" in evidence["lines"][0]
+    salvage = _deterministic_rollup_paragraph(evidence)
+    assert salvage
+    assert "Cloud Hosting" in salvage and "rising" in salvage
+    assert "Support increased" in salvage or "Support decreased" in salvage
+    # Support has no drivers/events — What only, no invented Why.
+    support = next(block for block in salvage.split("\n") if block.startswith("Support"))
+    assert "with" not in support or "other accounts" in support
+
+
+def test_facts_do_not_suppress_driver_other_accounts_remainder():
+    evidence = build_revenue_evidence(
+        RevenueSectionIn.model_validate(
+            {
+                "comparison": "Jul 2026 vs Jun 2026",
+                "section_id": "revenue",
+                "materiality": 10000,
+                "parent": {"label": "Revenue", "variance": 300000, "current": 7100000},
+                "lines": [
+                    {
+                        "label": "4000 Subscription Revenue",
+                        "variance": 300000,
+                        "current": 7100000,
+                        "facts": [{"label": "customers", "current": 760, "base": 750}],
+                        "drivers": [
+                            {"label": "New logo ARR", "variance": 200000},
+                            {"label": "Expansion ARR", "variance": 50000},
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+    assert evidence["lines"][0]["other_accounts"] == 50000.0
+    from app.services.commentary.revenue_rollup import _deterministic_rollup_paragraph
+
+    salvage = _deterministic_rollup_paragraph(evidence)
+    assert "other accounts" in salvage.lower()
+    assert "is in other accounts" not in salvage.lower() or ", with" in salvage
+    assert "with $" in salvage and "in other accounts" in salvage
+
+
+def test_contribution_stays_on_evidence_lines_for_vertical_why():
+    evidence = build_revenue_evidence(
+        RevenueSectionIn.model_validate(
+            {
+                "comparison": "Jul 2026 vs Jun 2026",
+                "section_id": "ebitda",
+                "materiality": 10000,
+                "parent": {"label": "EBITDA", "variance": 100000, "current": 1500000},
+                "lines": [
+                    {"label": "Gross profit", "variance": 200000, "contribution": 200000},
+                    {"label": "Operating expenses", "variance": 100000, "contribution": -100000},
+                ],
+            }
+        )
+    )
+    by_label = {line["label"]: line for line in evidence["lines"]}
+    assert by_label["Gross profit"]["contribution"] == 200000
+    assert by_label["Operating expenses"]["contribution"] == -100000
+    from app.services.commentary.revenue_rollup import _deterministic_rollup_paragraph
+
+    salvage = _deterministic_rollup_paragraph(evidence)
+    assert "EBITDA" in salvage
+    assert "Gross profit" in salvage
+    assert "Operating expenses" in salvage
+
+
+def test_paid_search_event_stays_on_marketing_not_customer_success():
+    from app.services.commentary.revenue_rollup import _deterministic_rollup_paragraph
+
+    evidence = build_revenue_evidence(
+        RevenueSectionIn.model_validate(
+            {
+                "comparison": "Jul 2026 vs Jun 2026",
+                "comparison_kind": "mom",
+                "section_id": "sm",
+                "materiality": 10000,
+                "parent": {
+                    "label": "Sales & Marketing",
+                    "variance": 457350,
+                    "current": 2000000,
+                },
+                "lines": [
+                    {"label": "Customer Success", "variance": 457350, "current": 424370},
+                    {"label": "Marketing", "variance": -30860, "current": 850830},
+                    {"label": "Sales", "variance": -119470, "current": 862980},
+                ],
+                "events": [
+                    {
+                        "bucket": "Vendor",
+                        "customer": "Paid Search",
+                        "amount": 203100,
+                        "department": "Marketing",
+                        "event_kind": "vendor_spend",
+                        "outcome": "occurred",
+                    },
+                    {
+                        "bucket": "Vendor",
+                        "customer": "Content and Syndication",
+                        "amount": 338050,
+                        "department": "Customer Success",
+                        "event_kind": "vendor_spend",
+                        "outcome": "occurred",
+                    },
+                ],
+            }
+        )
+    )
+    salvage = _deterministic_rollup_paragraph(evidence)
+    cs = next(block for block in salvage.split("\n") if block.startswith("Customer Success"))
+    mkt = next(block for block in salvage.split("\n") if block.startswith("Marketing"))
+    sales = next(block for block in salvage.split("\n") if block.startswith("Sales"))
+    assert "Paid Search" in mkt and "Paid Search" not in cs and "Paid Search" not in sales
+    assert "Content and Syndication" in cs and "Content and Syndication" not in mkt
+
+
+def test_budget_comparison_keeps_driver_why_without_events():
+    from app.services.commentary.revenue_rollup import _deterministic_rollup_paragraph
+
+    evidence = build_revenue_evidence(
+        RevenueSectionIn.model_validate(
+            {
+                "comparison": "Jul 2026 vs Budget",
+                "comparison_kind": "budget",
+                "section_id": "rd",
+                "materiality": 10000,
+                "parent": {"label": "R&D", "variance": -50000, "current": 1180000},
+                "lines": [
+                    {
+                        "label": "Engineering",
+                        "variance": -50000,
+                        "drivers": [{"label": "Vendor Engineering", "variance": -40000}],
+                    }
+                ],
+                "events": [],
+            }
+        )
+    )
+    assert evidence["lines"][0]["other_accounts"] == -10000.0
+    salvage = _deterministic_rollup_paragraph(evidence)
+    assert "Vendor Engineering" in salvage
+    assert "in other accounts" in salvage.lower()

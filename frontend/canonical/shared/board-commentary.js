@@ -1645,32 +1645,51 @@
     var verb = shown > 0 ? "rose" : "fell";
     var pct = percentAbs(row);
     var lead = label + " " + verb + " " + Math.abs(shown).toLocaleString("en-US") + (pct ? " (" + pct + ")" : "") + (period ? " vs " + period : "");
-    var drivers = (row.drivers || []).filter(function (driver) {
+    // Prefer server-ranked Why drivers when the evidence package stamped them.
+    var ranked = (row.ranked && row.ranked.named) || row.ranked_drivers || null;
+    var drivers = (ranked || row.drivers || []).filter(function (driver) {
       if (!driver || driver.variance == null || Math.round(Number(driver.variance)) === 0) return false;
       if (driver.role === "opportunity" && !driver.linked) return false;
       return true;
     });
-    if (!drivers.length) return lead + (row.vendor ? ", on " + row.vendor : "") + "." + factSuffix(row);
-    function along(driver) {
-      if (driver.contribution != null) return (Number(driver.contribution) > 0) === (shown > 0);
-      return (Number(driver.variance) > 0) === (shown > 0);
+    if (!ranked) {
+      function along(driver) {
+        if (driver.contribution != null) return (Number(driver.contribution) > 0) === (shown > 0);
+        return (Number(driver.variance) > 0) === (shown > 0);
+      }
+      var same = drivers.filter(along).sort(function (a, b) {
+        var diff = Math.abs(Number(b.variance)) - Math.abs(Number(a.variance));
+        if (diff) return diff;
+        return String(a.label || "").localeCompare(String(b.label || ""));
+      });
+      var opposite = drivers.filter(function (driver) { return !along(driver); }).sort(function (a, b) {
+        var diff = Math.abs(Number(b.variance)) - Math.abs(Number(a.variance));
+        if (diff) return diff;
+        return String(a.label || "").localeCompare(String(b.label || ""));
+      });
+      drivers = same.slice(0, 3).concat(opposite.slice(0, 1));
     }
-    var same = drivers.filter(along);
-    var opposite = drivers.filter(function (driver) { return !along(driver); });
-    function bySize(a, b) { return Math.abs(Number(b.variance)) - Math.abs(Number(a.variance)); }
-    same.sort(bySize);
-    opposite.sort(bySize);
+    if (!drivers.length) return lead + (row.vendor ? ", on " + row.vendor : "") + "." + factSuffix(row);
     function bit(driver) {
       var amount = Math.round(Number(driver.variance));
       var word = amount > 0 ? "higher" : "lower";
       return word + " " + sentenceLabel(driver.label, false) + " (" + signedWhole(amount) + ")";
     }
     var text = lead;
-    if (same.length) text += ": " + joinAnd(same.map(bit));
-    if (opposite.length) text += (same.length ? ", partly offset by " : ": ") + joinAnd(opposite.map(bit));
+    var sameBits = drivers.filter(function (driver) {
+      return (Number(driver.variance) > 0) === (shown > 0);
+    });
+    var oppositeBits = drivers.filter(function (driver) {
+      return (Number(driver.variance) > 0) !== (shown > 0);
+    });
+    if (sameBits.length) text += ": " + joinAnd(sameBits.map(bit));
+    if (oppositeBits.length) text += (sameBits.length ? ", partly offset by " : ": ") + joinAnd(oppositeBits.map(bit));
     var cited = drivers.reduce(function (total, driver) { return total + Number(driver.variance); }, 0);
     var rest = Math.round(Number(row.variance) - cited);
-    if (Math.round(rest) !== 0) text += "; " + Math.abs(rest).toLocaleString("en-US") + " is in other accounts";
+    if (Math.round(rest) !== 0) {
+      if ((rest > 0) !== (shown > 0)) text += "; partly offset by " + Math.abs(rest).toLocaleString("en-US") + " in other accounts";
+      else text += "; with " + Math.abs(rest).toLocaleString("en-US") + " in other accounts";
+    }
     text += "." + factSuffix(row);
     return text;
   }
@@ -1772,17 +1791,41 @@
     return favorable ? "▲ Fav" : "▼ Unfav";
   }
 
-  function driverParts(rows) {
-    var floor = 10000;
+  function driverParts(rows, materialityMonths) {
+    var months = Math.max(1, Number(materialityMonths) || 1);
+    var floor = 10000 * months;
     return (rows || []).filter(function (row) {
       return row.variance != null && Math.abs(Number(row.variance)) >= floor;
     }).map(function (row) {
-      return { label: row.label, variance: row.variance, role: row.role || "", linked: !!row.linked };
+      return {
+        label: row.label,
+        variance: row.variance,
+        role: row.role || "",
+        linked: !!row.linked,
+        measure: row.measure || "variance_dollars",
+        id: row.id || row.label || "",
+      };
+    }).sort(function (a, b) {
+      var diff = Math.abs(Number(b.variance)) - Math.abs(Number(a.variance));
+      if (diff) return diff;
+      return String(a.id || a.label || "").localeCompare(String(b.id || b.label || ""));
     });
   }
 
+  function materialityMonthsForWindow(win) {
+    if (!win) return 1;
+    var id = String(win.id || "").toLowerCase();
+    if (id === "qoq" || id === "qtd") return 3;
+    if (id === "ytd") {
+      var close = String((win.src && win.src.close) || global.CLOSE_MONTH || "");
+      var month = Number(String(close).slice(5, 7));
+      return month >= 1 && month <= 12 ? month : 1;
+    }
+    return 1;
+  }
+
   function writeTreeCommentary(row, children, win) {
-    row.drivers = driverParts(children);
+    row.drivers = driverParts(children, materialityMonthsForWindow(win));
     row.commentary = reportParagraph(row, comparisonName(win));
   }
 
@@ -4351,7 +4394,12 @@
             };
           }),
           drivers: (child.drivers || []).map(function (driver) {
-            return { label: driver.label || "", variance: driver.variance };
+            return {
+              label: driver.label || "",
+              variance: driver.variance,
+              measure: driver.measure || "variance_dollars",
+              id: driver.id || driver.label || "",
+            };
           }),
         });
       }
@@ -4377,6 +4425,7 @@
       });
     }
     if (!parent || !lines.length) return null;
+    var months = materialityMonthsForWindow(win);
     return {
       comparison: periodHeading(win),
       comparison_kind: win.id,
@@ -4384,6 +4433,8 @@
       period: (win.src && win.src.close) || "",
       organization_id: String(global.SMPL_ORG_ID || ""),
       materiality: 10000,
+      materiality_months: months,
+      ytd_months: months,
       parent: {
         label: parent.label,
         current: parent.current,
