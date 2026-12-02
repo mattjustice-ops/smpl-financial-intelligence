@@ -39,6 +39,44 @@ def others_phrase(count: int, amount: float, *, as_change: bool = True) -> str:
     return "and " + str(count) + " " + noun + " totaling " + money(abs(amount))
 
 
+def other_accounts_prose(
+    amount: float,
+    parts: list[dict[str, Any]] | None = None,
+    *,
+    offsets: bool = False,
+) -> str | None:
+    """Named remainder as a real sum, listing the accounts inside it.
+
+    Returns None when the sum is zero (to the dollar). Never computes
+    amount as variance − named — callers must pass the sum of unnamed parts.
+    """
+    if abs(amount) < 1:
+        return None
+    labels: list[str] = []
+    seen: set[str] = set()
+    ordered = sorted(
+        list(parts or []),
+        key=lambda p: (-abs(_num(p.get("variance")) or 0.0), str(p.get("label") or "")),
+    )
+    for part in ordered:
+        label = str(part.get("label") or "").strip()
+        if not label:
+            continue
+        key = label.casefold()
+        if key in seen:
+            continue
+        part_amt = _num(part.get("variance"))
+        if part_amt is not None and abs(part_amt) < 1e-9:
+            continue
+        seen.add(key)
+        labels.append(label)
+    from_bit = (" from " + _join(labels)) if labels else ""
+    money_amt = money(abs(amount))
+    if offsets:
+        return "partly offset by " + money_amt + " in other accounts" + from_bit
+    return money_amt + " in other accounts" + from_bit
+
+
 _PLACEHOLDER = re.compile(
     r"^Vendor\s+(Engineering|Product|Sales|Marketing|Support|Finance|Customer\s+Success|R&D|G&A)\s*$",
     re.IGNORECASE,
@@ -68,14 +106,44 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
 
     evidence_lines = {str(l.get("label") or ""): l for l in evidence.get("lines") or []}
 
-    # All lines that participate in parent math (including held).
-    math_lines = [
+    parent_label = str(parent.get("label") or "").strip()
+    parent_var = _num(parent.get("variance"))
+    parent_cur = _num(parent.get("current"))
+
+    # Every child with an amount stays in parent foot math (incl. immaterial / held).
+    all_amount_lines = [
         lc
         for lc in line_changes
         if _num(lc.get("amount")) is not None
-        and (lc.get("relevant") or lc.get("blocked") or lc.get("held"))
+        and abs(_num(lc.get("amount")) or 0) >= 1e-9
+        and str(lc.get("account") or "").casefold() != parent_label.casefold()
     ]
-    math_lines.sort(key=lambda lc: abs(_num(lc.get("amount")) or 0), reverse=True)
+    all_amount_lines.sort(key=lambda lc: abs(_num(lc.get("amount")) or 0), reverse=True)
+
+    # Naming selection: materiality/share decides which children are named in the
+    # parent sentence. Held/blocked always stay. Tiny relevant-for-detail lines
+    # (story link only) move into other accounts — math still includes them.
+    materiality = _num(evidence.get("materiality")) or 10000.0
+    settings = (package.get("settings") or {}) if isinstance(package, dict) else {}
+    line_share = float(settings.get("line_share_of_parent") or 0.10)
+
+    def _abs_amount(lc: dict[str, Any]) -> float:
+        ev = evidence_lines.get(str(lc.get("account") or "")) or {}
+        contrib = _num(ev.get("contribution"))
+        if contrib is not None:
+            return abs(contrib)
+        return abs(_num(lc.get("amount")) or 0.0)
+
+    def _worthy_of_parent_name(lc: dict[str, Any]) -> bool:
+        if lc.get("blocked") or lc.get("held"):
+            return True
+        amt = _abs_amount(lc)
+        if parent_var is not None and abs(parent_var) >= 1:
+            return amt >= abs(parent_var) * line_share or amt >= materiality
+        return amt >= materiality
+
+    math_lines = [lc for lc in all_amount_lines if _worthy_of_parent_name(lc)]
+    math_lines.sort(key=lambda lc: _abs_amount(lc), reverse=True)
 
     # Board detail: relevant and not held/blocked.
     detail_lines = [
@@ -87,24 +155,85 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
 
     blocks: list[str] = []
     shared_said: set[str] = set()
+    review_queue = list(package.get("review_queue") or [])
 
     # Parent lede first (top-down), built from child records.
-    parent_label = str(parent.get("label") or "").strip()
-    parent_var = _num(parent.get("variance"))
-    parent_cur = _num(parent.get("current"))
-    if parent_label and parent_var is not None and len(math_lines) >= 1:
+    if parent_label and parent_var is not None and len(all_amount_lines) >= 1:
         if not (
             len(math_lines) == 1
             and str(math_lines[0].get("account") or "").casefold() == parent_label.casefold()
+            and len(all_amount_lines) == 1
         ):
-            direction = _dir(parent_var)
-            lede = parent_label + " " + direction + " " + money(abs(parent_var))
-            if parent_cur is not None and direction in {"increased", "decreased"}:
-                lede += " to " + money(parent_cur)
-            phrases = _parent_child_phrases(math_lines, parent_var=parent_var, evidence_lines=evidence_lines)
-            if phrases:
-                lede += ", with " + _join(phrases)
-            blocks.append(lede + ".")
+            def _effect(lc: dict[str, Any]) -> float:
+                """Child effect on parent: contribution when present, else variance."""
+                ev = evidence_lines.get(str(lc.get("account") or "")) or {}
+                contrib = _num(ev.get("contribution"))
+                if contrib is not None:
+                    return contrib
+                return _num(lc.get("amount")) or 0.0
+
+            named_lcs = _parent_named_lines(math_lines, parent_var=parent_var, effect_of=_effect)
+            named_ids = {str(lc.get("id") or "") for lc in named_lcs}
+            unnamed_lcs = [lc for lc in all_amount_lines if str(lc.get("id") or "") not in named_ids]
+            named_sum = sum(_effect(lc) for lc in named_lcs)
+            other_amt = sum(_effect(lc) for lc in unnamed_lcs)
+            claimed = named_sum + other_amt
+            parent_gap = parent_var - claimed
+            if abs(parent_gap) >= 1:
+                # Don't publish: named + other_accounts must equal the line exactly.
+                neither = [
+                    str(lc.get("account") or "")
+                    for lc in all_amount_lines
+                    if str(lc.get("id") or "") not in named_ids
+                    and lc not in unnamed_lcs
+                ]
+                review_queue.append(
+                    {
+                        "kind": "tie_gap",
+                        "line_change_id": "",
+                        "message": (
+                            parent_label
+                            + ": named amounts plus other accounts miss the line by "
+                            + money(abs(parent_gap))
+                            + (
+                                "; accounts in neither list: " + ", ".join(neither)
+                                if neither
+                                else "; children do not foot to the parent"
+                            )
+                        ),
+                        "amount": parent_gap,
+                    }
+                )
+            else:
+                direction = _dir(parent_var)
+                lede = parent_label + " " + direction + " " + money(abs(parent_var))
+                if parent_cur is not None and direction in {"increased", "decreased"}:
+                    lede += " to " + money(parent_cur)
+                phrases = _parent_child_phrases(
+                    named_lcs,
+                    parent_var=parent_var,
+                    evidence_lines=evidence_lines,
+                    effect_of=_effect,
+                )
+                if phrases:
+                    lede += ", with " + _join(phrases)
+                other_parts = []
+                for lc in unnamed_lcs:
+                    child = str(lc.get("account") or "").strip()
+                    if not child:
+                        continue
+                    acct = str(lc.get("account_number") or "").strip()
+                    if acct and acct not in child:
+                        child = acct + " " + child
+                    other_parts.append({"label": child, "variance": _effect(lc)})
+                offsets = bool(other_amt and named_lcs and (other_amt > 0) != (parent_var > 0))
+                clause = other_accounts_prose(other_amt, other_parts, offsets=offsets)
+                if clause:
+                    if offsets:
+                        lede += ", " + clause
+                    else:
+                        lede += ", with " + clause
+                blocks.append(lede + ".")
 
     # Shared driver/event once — same-direction leaders only (case 29).
     for key, rows in shared.items():
@@ -158,12 +287,51 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         # Company-level items (bad debt) never netted inside a department paragraph.
         if "bad debt" in label.casefold():
             continue
+        ev_line = evidence_lines.get(label) or {}
+        ranked = ev_line.get("ranked") or {}
+        tie_gap = ranked.get("tie_gap")
+        if tie_gap is not None and abs(float(tie_gap)) >= 1:
+            # Sentence does not publish when named + other_accounts ≠ change.
+            named_labels = {
+                str(d.get("label") or "").strip()
+                for d in (ranked.get("named") or [])
+                if str(d.get("label") or "").strip()
+            }
+            unnamed_labels = {
+                str(p.get("label") or "").strip()
+                for p in (ev_line.get("other_accounts_parts") or ranked.get("unnamed") or [])
+                if str(p.get("label") or "").strip()
+            }
+            line_labels = {
+                str(d.get("label") or "").strip()
+                for d in (ev_line.get("drivers") or [])
+                if str(d.get("label") or "").strip()
+            }
+            neither = sorted(lab for lab in line_labels if lab not in named_labels and lab not in unnamed_labels)
+            review_queue.append(
+                {
+                    "kind": "tie_gap",
+                    "line_change_id": str(lc.get("id") or ""),
+                    "message": (
+                        label
+                        + ": named amounts plus other accounts miss the line by "
+                        + money(abs(float(tie_gap)))
+                        + (
+                            "; accounts in neither list: " + ", ".join(neither)
+                            if neither
+                            else "; no account in the line covers this gap"
+                        )
+                    ),
+                    "amount": float(tie_gap),
+                }
+            )
+            continue
+
         direction = _dir(variance)
         sentence = label + " " + direction + " " + money(abs(variance))
         if current is not None and direction in {"increased", "decreased"}:
             sentence += " to " + money(current)
 
-        ev_line = evidence_lines.get(label) or {}
         vol_rate = _volume_rate_clause(ev_line.get("facts") or [])
         if vol_rate:
             sentence += ": " + vol_rate
@@ -183,15 +351,17 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                 sentence += " (" + refs[0] + ")"
 
             other = _num(ev_line.get("other_accounts"))
-            ranked = ev_line.get("ranked") or {}
             omit = bool(ranked.get("omit_remainder_in_prose"))
             # State whenever non-zero (materiality changes words, not math).
             if other is not None and abs(other) >= 1 and not omit:
-                money_amt = money(abs(other))
-                if ranked.get("remainder_offsets"):
-                    sentence += ", partly offset by " + money_amt + " in other accounts"
-                else:
-                    sentence += ", with " + money_amt + " in other accounts"
+                parts = list(ev_line.get("other_accounts_parts") or ranked.get("unnamed") or [])
+                offsets = bool(ranked.get("remainder_offsets"))
+                clause = other_accounts_prose(other, parts, offsets=offsets)
+                if clause:
+                    if offsets:
+                        sentence += ", " + clause
+                    else:
+                        sentence += ", with " + clause
 
         if "subscription" in label.casefold():
             arr_bits = _arr_context_bits(evidence)
@@ -200,23 +370,48 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
 
         blocks.append(sentence.rstrip(".") + ".")
 
+    if review_queue:
+        package["review_queue"] = review_queue
+        evidence["standard_package"] = package
+
     text = "\n".join(blocks).strip()
     return finalize_standard_prose(text)
 
 
-def _parent_child_phrases(
+def _parent_named_lines(
     math_lines: list[dict[str, Any]],
     *,
     parent_var: float,
+    effect_of=None,
+) -> list[dict[str, Any]]:
+    """Top same-direction children plus one offset — naming only, not the foot."""
+
+    def _amt(lc: dict[str, Any]) -> float:
+        if effect_of is not None:
+            return float(effect_of(lc))
+        return _num(lc.get("amount")) or 0.0
+
+    same = [lc for lc in math_lines if (_amt(lc) >= 0) == (parent_var >= 0)]
+    opp = [lc for lc in math_lines if (_amt(lc) >= 0) != (parent_var >= 0)]
+    same.sort(key=lambda lc: abs(_amt(lc)), reverse=True)
+    opp.sort(key=lambda lc: abs(_amt(lc)), reverse=True)
+    return same[:2] + opp[:1]
+
+
+def _parent_child_phrases(
+    named_lines: list[dict[str, Any]],
+    *,
+    parent_var: float,
     evidence_lines: dict[str, dict[str, Any]],
+    effect_of=None,
 ) -> list[str]:
     """Assemble parent phrases from each child's own records (case 32/34)."""
     phrases: list[str] = []
-    same = [lc for lc in math_lines if ((_num(lc.get("amount")) or 0) >= 0) == (parent_var >= 0)]
-    opp = [lc for lc in math_lines if ((_num(lc.get("amount")) or 0) >= 0) != (parent_var >= 0)]
-    ordered = same[:2] + opp[:1]
-    for lc in ordered:
-        amt = _num(lc.get("amount")) or 0.0
+    for lc in named_lines:
+        if effect_of is not None:
+            amt = float(effect_of(lc))
+        else:
+            amt = _num(lc.get("amount")) or 0.0
         child = str(lc.get("account") or "")
         if lc.get("blocked") or lc.get("held"):
             prior = _num(lc.get("comparison_amount"))

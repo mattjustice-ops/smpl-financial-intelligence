@@ -74,8 +74,12 @@ def test_july_appendix_fixture_exists():
 # --- Case 1: relevance cut ---
 def test_case_01_immaterial_lines_cut():
     paragraph, evidence = _paragraph(_load_section("july_cogs_section.json"))
-    assert "Product" not in paragraph
-    assert "Support" not in paragraph
+    # Immaterial children are not their own sentences, but stay in parent other accounts.
+    detail = [ln for ln in paragraph.splitlines() if ln.strip()][1:]
+    assert all(not ln.strip().startswith("Product ") for ln in detail)
+    assert all(not ln.strip().startswith("Support ") for ln in detail)
+    assert "other accounts" in paragraph.casefold()
+    assert "Product" in paragraph and "Support" in paragraph
     product = next(lc for lc in evidence["standard_package"]["line_changes"] if lc["account"] == "Product")
     support = next(lc for lc in evidence["standard_package"]["line_changes"] if lc["account"] == "Support")
     assert product["relevant"] is False
@@ -312,8 +316,10 @@ def test_case_13_section_opens_with_largest_drivers():
     first = lines[0].casefold()
     assert "cost of revenue" in first
     assert "engineering" in first
-    # Detail follows; Product/Support cut.
-    assert all("product" not in ln.casefold() for ln in lines)
+    # Detail sentences skip Product/Support; parent other accounts still names them.
+    assert all(not ln.casefold().startswith("product ") for ln in lines[1:])
+    assert "other accounts" in first
+    assert "product" in first and "support" in first
 
 
 # --- Case 14: no invented cause; What only + review queue ---
@@ -614,6 +620,14 @@ def test_case_34_held_line_stays_in_math():
                     "comparison_amount": 982450,
                     "variance": -119470,
                     "drivers": [{"label": "Compensation", "variance": -137800}],
+                },
+                # Children must foot the parent; Marketing is the unnamed remainder.
+                {
+                    "label": "Marketing",
+                    "current": 852650,
+                    "comparison_amount": 883510,
+                    "variance": -30860,
+                    "drivers": [],
                 },
             ],
         }

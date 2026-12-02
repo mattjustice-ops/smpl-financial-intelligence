@@ -353,6 +353,24 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
         # Tie gap from ranker → review queue (cases 33/35).
         tie_gap = (line.get("ranked") or {}).get("tie_gap")
         if tie_gap is not None and abs(float(tie_gap)) >= 1:
+            named_labels = {
+                str(d.get("label") or "").strip()
+                for d in (named or [])
+                if str(d.get("label") or "").strip()
+            }
+            unnamed_labels = {
+                str(p.get("label") or "").strip()
+                for p in (line.get("other_accounts_parts") or (line.get("ranked") or {}).get("unnamed") or [])
+                if str(p.get("label") or "").strip()
+            }
+            line_labels = {
+                str(d.get("label") or "").strip()
+                for d in (line.get("drivers") or [])
+                if str(d.get("label") or "").strip()
+            }
+            neither = sorted(
+                lab for lab in line_labels if lab not in named_labels and lab not in unnamed_labels
+            )
             flags.append(
                 ReviewerFlag(
                     kind="tie_gap",
@@ -361,7 +379,11 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
                         label
                         + ": named amounts plus other accounts miss the line by "
                         + _fmt_short(float(tie_gap))
-                        + "; check mapping."
+                        + (
+                            "; accounts in neither list: " + ", ".join(neither)
+                            if neither
+                            else "; no account in the line covers this gap"
+                        )
                     ),
                     amount=float(tie_gap),
                 )
