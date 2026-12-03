@@ -196,7 +196,9 @@ def sentence_text_gap(
         and _amount_in_text(sentence, other)
     ):
         claimed += other
-    return change - claimed
+    gap = change - claimed
+    # Sub-dollar dust after near-equal reclass nets is treated as footed.
+    return 0.0 if abs(gap) < 1.0 else gap
 
 
 def sentence_matches_record(
@@ -265,7 +267,8 @@ def sentence_matches_record(
             missing.append("extra amount " + money(stated))
 
     text_gap = sentence_text_gap(sentence, change=change, named=named, other_amount=other)
-    if abs(text_gap) >= _CENT:
+    # Match why_rank: sub-dollar dust after near-equal reclass nets is not a miss.
+    if abs(text_gap) >= 1.0:
         missing.append("text gap " + money_signed(text_gap))
     return not missing, missing
 
@@ -522,9 +525,11 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             remainder = 0.0
             record_gap = 0.0
 
-        tie_gap = ranked.get("tie_gap")
-        if tie_gap is not None and abs(float(tie_gap)) >= _CENT:
-            record_gap = float(tie_gap)
+        # Ranker is the source of truth for line footing. A null tie_gap means
+        # sub-dollar dust was absorbed — do not re-invent a hold from named math.
+        if "tie_gap" in ranked:
+            tie_gap = ranked.get("tie_gap")
+            record_gap = float(tie_gap) if tie_gap is not None and abs(float(tie_gap)) >= _CENT else 0.0
         for d in named_drivers:
             if "bad debt" not in str(d.get("label") or "").casefold():
                 continue
