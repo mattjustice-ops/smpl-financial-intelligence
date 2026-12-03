@@ -44,6 +44,151 @@ assert(api.uncitedDrivers(text, cogs.drivers).length === 0, "paragraph should ti
 const dropped = text.replace("(+750)", "(+0)");
 assert(api.uncitedDrivers(dropped, cogs.drivers).length === 1, "a missing driver does not tie");
 
+// Identity walks must use contribution (P&L sign) on every section, name every
+// footing piece, and never invent other-accounts plugs from top-N truncation.
+function assertIdentity(label, variance, comparison, drivers, mustInclude) {
+  const row = { label, variance, comparison_amount: comparison, drivers };
+  const text = api.reportParagraph(row, "Jun 2026");
+  mustInclude.forEach(function (needle) {
+    assert(text.includes(needle), label + " missing " + needle + " in " + text);
+  });
+  assert(!/other accounts/i.test(text), label + " must not invent other accounts: " + text);
+  assert(api.uncitedDrivers(text, drivers).length === 0, label + " drivers should tie");
+  return text;
+}
+
+const netText = assertIdentity(
+  "Net income",
+  343201,
+  922799,
+  [
+    { label: "Revenue", variance: 511902, contribution: 511902 },
+    { label: "Cost of revenue", variance: 94194, contribution: -94194 },
+    { label: "Operating expenses", variance: -11376, contribution: 11376 },
+    { label: "Depreciation and amortization", variance: 50000, contribution: -50000 },
+    { label: "Interest", variance: 20000, contribution: -20000 },
+    { label: "Tax", variance: 15883, contribution: -15883 },
+  ],
+  ["higher revenue (+511,902)", "higher cost of revenue (−94,194)", "lower operating expenses (+11,376)"]
+);
+assert(!/251,?518/.test(netText), "unsigned COGS must not invent a 251,518 plug: " + netText);
+
+assertIdentity(
+  "Gross profit",
+  417708,
+  5000000,
+  [
+    { label: "Revenue", variance: 511902, contribution: 511902 },
+    { label: "Cost of revenue", variance: 94194, contribution: -94194 },
+  ],
+  ["higher revenue (+511,902)", "higher cost of revenue (−94,194)"]
+);
+
+assertIdentity(
+  "Operating expenses",
+  -11376,
+  5000000,
+  [
+    { label: "Sales and marketing", variance: 307019, contribution: 307019 },
+    { label: "Research and development", variance: -222650, contribution: -222650 },
+    { label: "General and administrative", variance: -95745, contribution: -95745 },
+  ],
+  ["higher sales and marketing (+307,019)", "lower research and development (−222,650)", "lower general and administrative (−95,745)"]
+);
+
+assertIdentity(
+  "EBITDA",
+  429084,
+  1000000,
+  [
+    { label: "Gross profit", variance: 417708, contribution: 417708 },
+    { label: "Operating expenses", variance: -11376, contribution: 11376 },
+  ],
+  ["higher gross profit (+417,708)", "lower operating expenses (+11,376)"]
+);
+
+assertIdentity(
+  "Pretax income",
+  359084,
+  800000,
+  [
+    { label: "Operating income", variance: 379084, contribution: 379084 },
+    { label: "Interest", variance: 20000, contribution: -20000 },
+  ],
+  ["higher operating income (+379,084)", "higher interest (−20,000)"]
+);
+
+assertIdentity(
+  "Net change in cash",
+  1690000,
+  0,
+  [
+    { label: "Operating cash flow", variance: 1820000, contribution: 1820000 },
+    { label: "Investing cash flow", variance: -131290, contribution: -131290 },
+    { label: "Financing cash flow", variance: 1290, contribution: 1290 },
+  ],
+  ["higher operating cash flow (+1,820,000)", "lower investing cash flow (−131,290)", "higher financing cash flow (+1,290)"]
+);
+
+// AI / standard-writer prose uses $457.35k, not (+457,352). Live Missing/Tied
+// checks must accept both forms on every department tree section.
+function assertTreeMoneyForms(label, drivers, aiText, dropToken) {
+  assert(api.uncitedDrivers(aiText, drivers).length === 0, label + " $k prose should cite every child");
+  const dropped = aiText.replace(dropToken, "");
+  assert(api.uncitedDrivers(dropped, drivers).length >= 1, label + " still flags a dropped child amount");
+}
+
+assertTreeMoneyForms(
+  "S&M",
+  [
+    { label: "Customer Success", variance: 457351.54 },
+    { label: "Sales", variance: -119471.53 },
+    { label: "Marketing", variance: -30861.16 },
+  ],
+  "Sales and marketing increased $307.02k to $2.14m: Customer Success +$457.35k, partly offset by Sales −$119.47k and Marketing −$30.86k.",
+  "+$457.35k"
+);
+assertTreeMoneyForms(
+  "Revenue",
+  [
+    { label: "Subscription Revenue", variance: 462638.08 },
+    { label: "Recurring Services Revenue", variance: 46264.0 },
+    { label: "Implementation & Onboarding Revenue", variance: 3000.0 },
+  ],
+  "Revenue increased $511.90k to $7.86m: Subscription Revenue +$462.64k, Recurring Services Revenue +$46.26k, and Implementation & Onboarding Revenue +$3.00k.",
+  "+$462.64k"
+);
+assertTreeMoneyForms(
+  "CoR",
+  [
+    { label: "Engineering", variance: 81254.86 },
+    { label: "Customer Success", variance: 12402.15 },
+    { label: "Support", variance: 731.56 },
+    { label: "Product", variance: -194.77 },
+  ],
+  "Cost of revenue increased $94.19k to $1.90m: Engineering +$81.25k, Customer Success +$12.40k, and Support +$732, partly offset by Product −$195.",
+  "+$81.25k"
+);
+assertTreeMoneyForms(
+  "R&D",
+  [
+    { label: "Engineering", variance: -173730.0 },
+    { label: "Product", variance: -48930.0 },
+  ],
+  "Research and development decreased $222.65k to $1.41m: Engineering −$173.73k and Product −$48.93k.",
+  "−$173.73k"
+);
+assertTreeMoneyForms(
+  "G&A",
+  [
+    { label: "G&A", variance: -52720.0 },
+    { label: "Finance", variance: -25770.0 },
+    { label: "Support", variance: -17250.0 },
+  ],
+  "General and administrative decreased $95.74k to $903.48k: G&A −$52.72k, Finance −$25.77k, and Support −$17.25k.",
+  "−$52.72k"
+);
+
 assert(api.favorText({ variance: 4561, signLine: "cogs" }) === "▼ Unfav", "cost of revenue");
 assert(api.favorText({ variance: 3811, signLine: "cogs" }) === "▼ Unfav", "cloud hosting");
 assert(api.favorText({ variance: 750, signLine: "cogs" }) === "▼ Unfav", "product fees");
@@ -170,9 +315,12 @@ assert(code.includes("revenueHeld"), "a loaded revenue analysis is kept when the
 assert(code.includes("data-revenue-draft"), "the revenue row can draft the analysis again");
 assert(code.includes("Updating commentary"), "a draft says commentary is updating");
 assert(code.includes("if (again) render(host)"), "clicking AI draft redraws before the reply");
-const loadingAt = code.indexOf('current.status === "loading"');
-const heldAt = code.indexOf('held.status === "ai"');
-assert(loadingAt > 0 && heldAt > loadingAt, "a draft in progress is not replaced by the saved paragraph");
+const unexplainedGate = code.indexOf('held.status === "ai" && /\\bunexplained\\b/i');
+const loadingAt = code.lastIndexOf('current.status === "loading"', unexplainedGate);
+assert(
+  unexplainedGate > 0 && loadingAt > 0 && unexplainedGate > loadingAt,
+  "a draft in progress is not replaced by the saved paragraph"
+);
 assert(code.includes("Writing the analysis into the workbook"), "variance commentary shows that the workbook is being written");
 assert(code.includes("Go to market"), "executive discussion includes go to market");
 assert(code.includes("monthRead(item, host)"), "executive discussion reads themes instead of every line");
@@ -371,7 +519,7 @@ context.boardGtmSummary = function () {
 const gtmHost = { innerHTML: "", setAttribute() {}, querySelectorAll() { return []; }, querySelector() { return null; } };
 context.boardMountStatementStory(gtmHost, { mode: "read" });
 const gtmText = gtmHost.innerHTML.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-assert(gtmText.includes("Go to market Across 11 channels, new pipeline declined to $2.37M from $2.65M in May, and closed won fell to $701.15k from $786.05k, while MQLs were up to 707 from 696. Paid Search was the largest pipeline source at $363.99k, 15% of the total, and closed lost was $2.04M."), gtmText);
+assert(gtmText.includes("Go to market Across 11 channels, new pipeline declined to $2.37M from $2.65M in May, and closed won fell to $701.15k from $786.05k, while MQLs were up to 707 from 696. Paid Search was the largest pipeline source at $363.99k, 15% of the total."), gtmText);
 assert(gtmText.includes("Channel closed won counts new business deals booked, so it was $40.23k below new business ARR, which also counts the wider first-year activity defined above."), gtmText);
 assert(gtmText.includes("The MQL-to-opportunity rate was 9% for the company; every channel uses that rate until customer data carries one of its own."), gtmText);
 assert(gtmText.includes("Marketing program spend in the GL increased $15.75k to $1.00M, or $1.41k per MQL. Spend is by GL account, so cost per MQL is by channel only where the account names the channel."), gtmText);

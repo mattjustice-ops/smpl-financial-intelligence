@@ -475,34 +475,39 @@ def _drivers(cur, cmp, parts: list[dict | None]) -> list[dict]:
         if exact == 0:
             continue
         effects.append({"label": part["label"], "exact": exact, "raw": int(part["raw"])})
-    ranked = rank_why(
-        float(var),
-        [
-            {
-                "label": item["label"],
-                "variance": float(item["exact"]),
-                "measure": MEASURE_VARIANCE_DOLLARS,
-                "id": item["label"],
-            }
-            for item in effects
-        ],
-        materiality=0.0,
-        coverage_floor_share=0.0,
-        same_cap=3,
-        offset_cap=0,  # MD&A cites top-3 by |amount| regardless of sign
-    )
-    # Preserve MD&A abs-top-3 when shared ranker same-dir filter would drop offsets.
     effects.sort(key=lambda item: (-abs(item["exact"]), item["label"]))
-    cited = effects[:3]
-    if ranked.named:
-        by_label = {item["label"]: item for item in effects}
-        ranked_cited = []
-        for item in ranked.named:
-            match = by_label.get(item["label"])
-            if match:
-                ranked_cited.append(match)
-        if ranked_cited:
-            cited = ranked_cited[:3]
+    # When the walk parts already foot the line, name every part — never invent
+    # an "other items" plug by truncating known identity pieces (NI, GP, …).
+    if abs(sum(item["exact"] for item in effects) - var) <= 1:
+        cited = list(effects)
+    else:
+        ranked = rank_why(
+            float(var),
+            [
+                {
+                    "label": item["label"],
+                    "variance": float(item["exact"]),
+                    "measure": MEASURE_VARIANCE_DOLLARS,
+                    "id": item["label"],
+                }
+                for item in effects
+            ],
+            materiality=0.0,
+            coverage_floor_share=0.0,
+            same_cap=3,
+            offset_cap=0,  # MD&A cites top-3 by |amount| regardless of sign
+        )
+        # Preserve MD&A abs-top-3 when shared ranker same-dir filter would drop offsets.
+        cited = effects[:3]
+        if ranked.named:
+            by_label = {item["label"]: item for item in effects}
+            ranked_cited = []
+            for item in ranked.named:
+                match = by_label.get(item["label"])
+                if match:
+                    ranked_cited.append(match)
+            if ranked_cited:
+                cited = ranked_cited[:3]
     for item in cited:
         item["shown"] = _shown(item["exact"])
     other_exact = var - sum(item["exact"] for item in cited)
