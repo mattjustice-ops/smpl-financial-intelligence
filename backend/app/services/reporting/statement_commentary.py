@@ -161,42 +161,22 @@ def _and(parts: list[str]) -> str:
 
 
 def _explain(label: str, variance: float | None, parts: list[tuple[str, float]]) -> tuple[str, list[float]]:
-    """Say what moved, then the drivers that add up to that move (shared why_rank)."""
-    from app.services.commentary.why_rank import MEASURE_VARIANCE_DOLLARS, rank_why
-
+    """Say what moved, then every driver that already foots that move."""
     lead = _moved(label, variance)
     useful = [(name, effect) for name, effect in parts if abs(effect) >= 0.5]
     if variance is None or abs(variance) < 0.005 or not useful:
         return lead, []
     if abs(round(sum(effect for _, effect in useful), 2) - variance) > 1:
         return lead, []
-    ranked = rank_why(
-        variance,
-        [
-            {"label": name, "variance": effect, "measure": MEASURE_VARIANCE_DOLLARS, "id": name}
-            for name, effect in useful
-        ],
-        materiality=REVIEW_CUTOFF,
-        coverage_floor_share=0.0,  # workbook already gated the foot; keep top-3+1 shape
-    )
-    chosen = [(item["label"], float(item["variance"])) for item in ranked.named]
-    if not chosen:
-        # Fall back to legacy top-3 when nothing clears the $10k name floor.
-        same = sorted((item for item in useful if (item[1] > 0) == (variance > 0)), key=lambda item: abs(item[1]), reverse=True)
-        opposite = sorted((item for item in useful if (item[1] > 0) != (variance > 0)), key=lambda item: abs(item[1]), reverse=True)
-        chosen = same[:3]
-        if opposite:
-            chosen.append(opposite[0])
+    # Parts are already signed contributions and were gated to foot the line.
+    # Name every part — never top-N truncate into invented other items.
+    chosen = sorted(useful, key=lambda item: (-abs(item[1]), item[0]))
     cited = [effect for _, effect in chosen]
-    rest = round(variance - sum(cited), 2)
 
     def clause(name: str, effect: float) -> str:
         return f"{'higher' if effect > 0 else 'lower'} {name} ({money(effect)})"
 
     text = lead[:-1] + " because " + _and([clause(name, effect) for name, effect in chosen])
-    if abs(rest) >= 0.5:
-        text += f"; other items ({money(rest)})"
-        cited.append(rest)
     return text + ".", cited
 
 

@@ -359,33 +359,20 @@
     var sum = useful.reduce(function (total, part) {
       return total + Number(part[1]);
     }, 0);
+    // Parts are already signed contributions. If they do not foot, keep What-only.
     if (Math.abs(Math.round(sum * 100) / 100 - amount) > 1) return lead + ".";
-    var same = useful.filter(function (part) {
-      return (Number(part[1]) > 0) === (amount > 0);
+    // Name every footing part — never top-N truncate into invented other accounts.
+    var chosen = useful.slice().sort(function (a, b) {
+      var diff = Math.abs(Number(b[1])) - Math.abs(Number(a[1]));
+      if (diff) return diff;
+      return String(a[0] || "").localeCompare(String(b[0] || ""));
     });
-    var opposite = useful.filter(function (part) {
-      return (Number(part[1]) > 0) !== (amount > 0);
-    });
-    same.sort(function (a, b) {
-      return Math.abs(b[1]) - Math.abs(a[1]);
-    });
-    opposite.sort(function (a, b) {
-      return Math.abs(b[1]) - Math.abs(a[1]);
-    });
-    var chosen = same.slice(0, 3);
-    if (opposite.length) chosen.push(opposite[0]);
     function clause(part) {
       return (Number(part[1]) > 0 ? "higher " : "lower ") + part[0] + " (" + money(part[1]) + ")";
     }
     var chunks = chosen.map(clause);
     var joined = chunks.length < 2 ? chunks[0] : chunks.slice(0, -1).join(", ") + " and " + chunks[chunks.length - 1];
-    var cited = chosen.reduce(function (total, part) {
-      return total + Number(part[1]);
-    }, 0);
-    var rest = Math.round((amount - cited) * 100) / 100;
-    var text = lead + " because " + joined;
-    if (Math.abs(rest) >= 0.5) text += "; " + money(Math.abs(rest)) + " is in other accounts";
-    return text + ".";
+    return lead + " because " + joined + ".";
   }
 
   function reasonsFor(statement) {
@@ -1618,6 +1605,66 @@
     return sign + Math.abs(Math.round(amount)).toLocaleString("en-US");
   }
 
+  function driverRaw(driver) {
+    return Number(driver && driver.variance) || 0;
+  }
+
+  function driverEffect(driver) {
+    if (!driver) return 0;
+    if (driver.contribution != null && isFinite(Number(driver.contribution))) {
+      return Number(driver.contribution);
+    }
+    return Number(driver.variance) || 0;
+  }
+
+  function displayDollars(amount) {
+    var abs = Math.abs(Number(amount));
+    if (!isFinite(abs)) return 0;
+    if (abs >= 1000000) return Math.round((abs / 1000000) * 100) / 100 * 1000000;
+    if (abs >= 1000) return Math.round((abs / 1000) * 100) / 100 * 1000;
+    return Math.round(abs * 100) / 100;
+  }
+
+  function amountsInText(text) {
+    var out = [];
+    var src = String(text || "").replace(/−/g, "-").replace(/–/g, "-");
+    var moneyRe = /\$(\d[\d,]*(?:\.\d+)?)([kmKM])?/g;
+    var match;
+    while ((match = moneyRe.exec(src))) {
+      var value = parseFloat(String(match[1]).replace(/,/g, ""));
+      if (!isFinite(value)) continue;
+      var suffix = (match[2] || "").toLowerCase();
+      if (suffix === "k") value *= 1000;
+      else if (suffix === "m") value *= 1000000;
+      out.push(value);
+    }
+    var wholeRe = /[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?/g;
+    while ((match = wholeRe.exec(src))) {
+      var whole = parseFloat(String(match[0]).replace(/,/g, ""));
+      if (isFinite(whole)) out.push(Math.abs(whole));
+    }
+    return out;
+  }
+
+  function textMentionsAmount(text, amount) {
+    var target = Math.abs(Number(amount));
+    if (!isFinite(target) || target < 0.5) return true;
+    var rounded = Math.round(target);
+    var display = displayDollars(target);
+    var phrase = moneyPhrase(target).replace(/−/g, "-").toLowerCase();
+    var absPhrase = moneyPhrase(Math.abs(target)).replace(/−/g, "-").toLowerCase();
+    var blob = String(text || "").replace(/−/g, "-").replace(/–/g, "-").toLowerCase();
+    if (blob.indexOf(phrase) >= 0 || blob.indexOf(absPhrase) >= 0) return true;
+    if (blob.indexOf(("+" + absPhrase).toLowerCase()) >= 0) return true;
+    if (blob.indexOf(("-" + absPhrase).toLowerCase()) >= 0) return true;
+    var signed = signedWhole(amount).replace(/−/g, "-");
+    if (blob.indexOf(("(" + signed + ")").toLowerCase()) >= 0) return true;
+    if (blob.indexOf(signed.toLowerCase()) >= 0) return true;
+    return amountsInText(text).some(function (got) {
+      return Math.abs(got - rounded) <= 1 || Math.abs(got - display) < 0.5 || Math.abs(got - target) <= 1;
+    });
+  }
+
   function percentSigned(row) {
     if (!row || row.variance == null || row.comparison_amount == null) return "";
     if (!Number(row.comparison_amount)) return "n/m";
@@ -1648,43 +1695,39 @@
     // Prefer server-ranked Why drivers when the evidence package stamped them.
     var ranked = (row.ranked && row.ranked.named) || row.ranked_drivers || null;
     var drivers = (ranked || row.drivers || []).filter(function (driver) {
-      if (!driver || driver.variance == null || Math.round(Number(driver.variance)) === 0) return false;
+      if (!driver) return false;
       if (driver.role === "opportunity" && !driver.linked) return false;
+      // Identity rows carry contribution; tree rows use variance.
+      if (Math.round(driverEffect(driver)) === 0 && Math.round(driverRaw(driver)) === 0) return false;
+      if (driver.variance == null && driver.contribution == null) return false;
       return true;
     });
+    // Never truncate the driver list we already decided to use. Top-N cuts are what
+    // invent phantom "other accounts" on NI, GP, opex, and department trees alike.
     if (!ranked) {
-      function along(driver) {
-        if (driver.contribution != null) return (Number(driver.contribution) > 0) === (shown > 0);
-        return (Number(driver.variance) > 0) === (shown > 0);
-      }
-      var same = drivers.filter(along).sort(function (a, b) {
-        var diff = Math.abs(Number(b.variance)) - Math.abs(Number(a.variance));
+      drivers = drivers.slice().sort(function (a, b) {
+        var diff = Math.abs(driverEffect(b)) - Math.abs(driverEffect(a));
         if (diff) return diff;
         return String(a.label || "").localeCompare(String(b.label || ""));
       });
-      var opposite = drivers.filter(function (driver) { return !along(driver); }).sort(function (a, b) {
-        var diff = Math.abs(Number(b.variance)) - Math.abs(Number(a.variance));
-        if (diff) return diff;
-        return String(a.label || "").localeCompare(String(b.label || ""));
-      });
-      drivers = same.slice(0, 3).concat(opposite.slice(0, 1));
     }
     if (!drivers.length) return lead + (row.vendor ? ", on " + row.vendor : "") + "." + factSuffix(row);
     function bit(driver) {
-      var amount = Math.round(Number(driver.variance));
-      var word = amount > 0 ? "higher" : "lower";
-      return word + " " + sentenceLabel(driver.label, false) + " (" + signedWhole(amount) + ")";
+      var raw = Math.round(driverRaw(driver));
+      var effect = Math.round(driverEffect(driver));
+      var word = raw > 0 ? "higher" : raw < 0 ? "lower" : effect >= 0 ? "higher" : "lower";
+      return word + " " + sentenceLabel(driver.label, false) + " (" + signedWhole(effect) + ")";
     }
     var text = lead;
     var sameBits = drivers.filter(function (driver) {
-      return (Number(driver.variance) > 0) === (shown > 0);
+      return (driverEffect(driver) > 0) === (shown > 0);
     });
     var oppositeBits = drivers.filter(function (driver) {
-      return (Number(driver.variance) > 0) !== (shown > 0);
+      return (driverEffect(driver) > 0) !== (shown > 0);
     });
     if (sameBits.length) text += ": " + joinAnd(sameBits.map(bit));
     if (oppositeBits.length) text += (sameBits.length ? ", partly offset by " : ": ") + joinAnd(oppositeBits.map(bit));
-    var cited = drivers.reduce(function (total, driver) { return total + Number(driver.variance); }, 0);
+    var cited = drivers.reduce(function (total, driver) { return total + driverEffect(driver); }, 0);
     var rest = Math.round(Number(row.variance) - cited);
     if (Math.round(rest) !== 0) {
       if ((rest > 0) !== (shown > 0)) text += "; partly offset by " + Math.abs(rest).toLocaleString("en-US") + " in other accounts";
@@ -1775,10 +1818,16 @@
   }
 
   function uncitedDrivers(text, drivers) {
-    var source = String(text || "");
     return (drivers || []).filter(function (driver) {
-      if (!driver || driver.variance == null || Math.round(Number(driver.variance)) === 0) return false;
-      return source.indexOf("(" + signedWhole(driver.variance) + ")") < 0;
+      if (!driver) return false;
+      if (driver.role === "opportunity" && !driver.linked) return false;
+      var effect = driverEffect(driver);
+      var raw = driverRaw(driver);
+      if (Math.round(effect) === 0 && Math.round(raw) === 0) return false;
+      // Accept whole-dollar (+457,352) and board/AI money forms ($457.35k / +$457.35k).
+      if (textMentionsAmount(text, effect)) return false;
+      if (Math.abs(effect - raw) >= 0.5 && textMentionsAmount(text, raw)) return false;
+      return true;
     });
   }
 
@@ -4297,15 +4346,23 @@
   function reportTextTies(text, row) {
     if (!row || row.variance == null || !String(text || "").trim()) return false;
     if (uncitedDrivers(text, row.drivers || []).length) return false;
-    var shown = Math.abs(Math.round(Number(row.variance)));
-    if (shown && String(text).indexOf(shown.toLocaleString("en-US")) < 0) return false;
+    if (Math.abs(Math.round(Number(row.variance))) && !textMentionsAmount(text, row.variance)) return false;
     return true;
   }
 
   function liveTie(row, text) {
     var missing = uncitedDrivers(text, row.drivers || []);
-    if (missing.length) return "Missing " + sentenceLabel(missing[0].label, false);
+    if (missing.length) {
+      var first = missing[0];
+      var effect = Math.round(driverEffect(first));
+      var raw = Math.round(driverRaw(first));
+      var amount = Math.abs(effect) >= 1 ? effect : raw;
+      return "Missing " + sentenceLabel(first.label, false) + " (" + signedWhole(amount) + ")";
+    }
     if (row.current == null || row.comparison_amount == null || row.variance == null) return "Needs explanation";
+    if (!textMentionsAmount(text, row.variance)) {
+      return "Missing line change (" + signedWhole(row.variance) + ")";
+    }
     return "Ties: " + signedWhole(row.current) + " − " + signedWhole(row.comparison_amount) + " = " + signedWhole(row.variance) + " ✓";
   }
 
