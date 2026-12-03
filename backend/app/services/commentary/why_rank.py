@@ -211,10 +211,12 @@ def rank_why(
 
     coverage = (abs(named_total) / abs(var)) if abs(var) >= 1 else (1.0 if named else 0.0)
     low_coverage = bool(named and coverage < low_coverage_share)
-    # State other accounts whenever it isn't zero — materiality changes words, not math.
-    omit_prose = rest is not None and abs(rest) < 1.0
+    # Never omit a nonzero remainder from prose — there is no dollar floor.
+    omit_prose = False
     # Unnamed remainder moves against the line when opposite sign.
-    remainder_offsets = bool(rest is not None and named and (rest > 0) != (var > 0) and abs(rest) >= 1)
+    remainder_offsets = bool(
+        rest is not None and named and abs(rest) >= 1e-9 and (rest > 0) != (var > 0)
+    )
 
     return RankedWhy(
         chosen=chosen,

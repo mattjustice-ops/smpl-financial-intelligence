@@ -18,7 +18,7 @@ from app.services.commentary.why_rank import MEASURE_ARR
 
 
 def money(amount: float, *, signed: bool = False) -> str:
-    """Currency for board prose: $1.32M / $462.64k / $42."""
+    """Currency for board prose: $1.32m / $462.64k / $537."""
     sign = "-" if amount < 0 and signed else ""
     abs_amt = abs(amount)
     if abs_amt >= 1_000_000:
@@ -26,8 +26,17 @@ def money(amount: float, *, signed: bool = False) -> str:
     elif abs_amt >= 1_000:
         body = "$" + "{:.2f}".format(abs_amt / 1_000) + "k"
     else:
+        # Small amounts stay in dollars (Cost of revenue style: $537).
         body = "$" + ("{:.2f}".format(abs_amt) if abs_amt < 100 else "{:.0f}".format(abs_amt))
     return sign + body if signed and amount < 0 else body
+
+
+def money_signed(amount: float) -> str:
+    """Signed currency with + / − for parent and driver lists."""
+    if abs(amount) < 1e-9:
+        return money(0.0)
+    prefix = "+" if amount > 0 else "−"
+    return prefix + money(abs(amount))
 
 
 def others_phrase(count: int, amount: float, *, as_change: bool = True) -> str:
@@ -45,18 +54,18 @@ def other_accounts_prose(
     *,
     offsets: bool = False,
 ) -> str | None:
-    """Named remainder as a real sum, listing the accounts inside it.
+    """Named remainder as a real sum, listing every account inside it.
 
-    Returns None when the sum is zero (to the dollar). Never computes
-    amount as variance − named — callers must pass the sum of unnamed parts.
+    Returns None when the sum is zero. Never computes amount as
+    variance − named — callers must pass the sum of unnamed parts.
     """
-    if abs(amount) < 1:
+    if abs(amount) < 1e-9:
         return None
     labels: list[str] = []
     seen: set[str] = set()
     ordered = sorted(
         list(parts or []),
-        key=lambda p: (-abs(_num(p.get("variance")) or 0.0), str(p.get("label") or "")),
+        key=lambda p: (-abs(_num(p.get("variance")) or _num(p.get("amount")) or 0.0), str(p.get("label") or "")),
     )
     for part in ordered:
         label = str(part.get("label") or "").strip()
@@ -66,15 +75,199 @@ def other_accounts_prose(
         if key in seen:
             continue
         part_amt = _num(part.get("variance"))
+        if part_amt is None:
+            part_amt = _num(part.get("amount"))
         if part_amt is not None and abs(part_amt) < 1e-9:
             continue
         seen.add(key)
         labels.append(label)
-    from_bit = (" from " + _join(labels)) if labels else ""
+    list_bit = (" (" + ", ".join(labels) + ")") if labels else ""
     money_amt = money(abs(amount))
     if offsets:
-        return "partly offset by " + money_amt + " in other accounts" + from_bit
-    return money_amt + " in other accounts" + from_bit
+        return "partly offset by " + money_amt + " in other accounts" + list_bit
+    return money_amt + " in other accounts" + list_bit
+
+
+_CENT = 0.005
+_CURRENCY_IN_TEXT = re.compile(r"\$(\d[\d,]*(?:\.\d+)?)([kmKM])?")
+
+
+def _amount_in_text(text: str, amount: float) -> bool:
+    """True when the sentence shows this amount in money()/money_signed form."""
+    if abs(amount) < 1e-9:
+        return True
+    blob = (text or "").replace("−", "-").replace("–", "-").casefold()
+    candidates = {
+        money(abs(amount)).casefold(),
+        money_signed(amount).replace("−", "-").casefold(),
+        ("-" + money(abs(amount))).casefold(),
+        ("+" + money(abs(amount))).casefold(),
+    }
+    for form in candidates:
+        if form and form.lstrip("+-") and form in blob:
+            return True
+        bare = form.lstrip("+-")
+        if bare and bare in blob:
+            return True
+    return False
+
+
+def _label_in_text(text: str, label: str) -> bool:
+    needle = re.sub(r"\s+", " ", (label or "").strip().casefold())
+    if not needle:
+        return False
+    blob = re.sub(r"\s+", " ", (text or "").casefold())
+    return needle in blob
+
+
+def _text_amounts(text: str) -> list[float]:
+    """Dollar amounts stated in the sentence, scaled back to dollars."""
+    out: list[float] = []
+    for match in _CURRENCY_IN_TEXT.finditer(text or ""):
+        raw = match.group(1).replace(",", "")
+        try:
+            stated = float(raw)
+        except ValueError:
+            continue
+        suffix = (match.group(2) or "").lower()
+        if suffix == "k":
+            out.append(stated * 1_000)
+        elif suffix == "m":
+            out.append(stated * 1_000_000)
+        else:
+            out.append(stated)
+    return out
+
+
+def _display_dollars(amount: float) -> float:
+    """Exact dollars implied by money(abs(amount)) — rounding in text is not a gap."""
+    form = money(abs(amount))
+    body = form[1:]
+    if body.endswith("k"):
+        return float(body[:-1]) * 1_000
+    if body.endswith("m"):
+        return float(body[:-1]) * 1_000_000
+    return float(body)
+
+
+def _amount_matches_record(stated: float, record_amounts: list[float]) -> bool:
+    """Stated sentence dollars must equal a record amount's displayed form."""
+    for amount in record_amounts:
+        if abs(_display_dollars(amount) - stated) < _CENT:
+            return True
+        if abs(abs(amount) - stated) < _CENT:
+            return True
+    return False
+
+
+def sentence_text_gap(
+    sentence: str,
+    *,
+    change: float,
+    named: list[dict[str, Any]],
+    other_amount: float | None = None,
+) -> float:
+    """Gap using only amounts that appear in the published sentence text.
+
+    What-only / volume-rate sentences (no named parts) foot when the change
+    itself is stated — there is no driver list to sum.
+    """
+    other = other_amount if other_amount is not None else 0.0
+    has_named = any(
+        str(part.get("label") or "").strip()
+        and _num(part.get("amount") if part.get("amount") is not None else part.get("variance")) is not None
+        for part in named
+    )
+    if not has_named and abs(other) < 1e-9:
+        return 0.0 if _amount_in_text(sentence, change) else change
+    claimed = 0.0
+    for part in named:
+        label = str(part.get("label") or "").strip()
+        amt = _num(part.get("amount"))
+        if amt is None:
+            amt = _num(part.get("variance"))
+        if not label or amt is None:
+            continue
+        if _label_in_text(sentence, label) and _amount_in_text(sentence, amt):
+            claimed += amt
+    if (
+        abs(other) >= 1e-9
+        and "other accounts" in (sentence or "").casefold()
+        and _amount_in_text(sentence, other)
+    ):
+        claimed += other
+    return change - claimed
+
+
+def sentence_matches_record(
+    sentence: str,
+    *,
+    change: float,
+    named: list[dict[str, Any]],
+    other_amount: float | None = None,
+    other_parts: list[dict[str, Any]] | None = None,
+    current: float | None = None,
+) -> tuple[bool, list[str]]:
+    """Tie the displayed sentence to the line record.
+
+    Every record part must appear with its amount; every $ amount in the text
+    must belong to the record. The foot gap counts only amounts that appear in
+    the text — a part left out of the sentence cannot silently fill the gap.
+    """
+    missing: list[str] = []
+    if not _amount_in_text(sentence, change):
+        missing.append("change " + money_signed(change))
+    if (
+        current is not None
+        and abs(current) >= 1e-9
+        and _dir(change) in {"increased", "decreased"}
+        and not _amount_in_text(sentence, current)
+    ):
+        missing.append("current " + money(current))
+
+    record_amounts = [change]
+    if current is not None:
+        record_amounts.append(current)
+    for part in named:
+        label = str(part.get("label") or "").strip()
+        amt = _num(part.get("amount"))
+        if amt is None:
+            amt = _num(part.get("variance"))
+        if not label or amt is None:
+            continue
+        record_amounts.append(amt)
+        if not _label_in_text(sentence, label):
+            missing.append(label)
+        elif not _amount_in_text(sentence, amt):
+            missing.append(label + " " + money_signed(amt))
+    other = other_amount if other_amount is not None else 0.0
+    parts = list(other_parts or [])
+    if abs(other) >= 1e-9:
+        record_amounts.append(other)
+        if "other accounts" not in (sentence or "").casefold():
+            missing.append("other accounts " + money(abs(other)))
+        elif not _amount_in_text(sentence, other):
+            missing.append("other accounts " + money(abs(other)))
+        for part in parts:
+            label = str(part.get("label") or "").strip()
+            amt = _num(part.get("variance"))
+            if amt is None:
+                amt = _num(part.get("amount"))
+            if not label:
+                continue
+            if amt is not None:
+                record_amounts.append(amt)
+            if not _label_in_text(sentence, label):
+                missing.append("other accounts part " + label)
+
+    for stated in _text_amounts(sentence):
+        if not _amount_matches_record(stated, record_amounts):
+            missing.append("extra amount " + money(stated))
+
+    text_gap = sentence_text_gap(sentence, change=change, named=named, other_amount=other)
+    if abs(text_gap) >= _CENT:
+        missing.append("text gap " + money_signed(text_gap))
+    return not missing, missing
 
 
 _PLACEHOLDER = re.compile(
@@ -94,8 +287,6 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
     links = list(package.get("links") or [])
     shared = (package.get("settings") or {}).get("shared_drivers") or {}
     parent = evidence.get("parent") or {}
-    section_id = str(evidence.get("section_id") or "")
-    comparison_kind = str(evidence.get("comparison_kind") or "")
 
     by_line = {lc["id"]: lc for lc in line_changes if lc.get("id")}
     links_by_line: dict[str, list[dict[str, Any]]] = {}
@@ -110,7 +301,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
     parent_var = _num(parent.get("variance"))
     parent_cur = _num(parent.get("current"))
 
-    # Every child with an amount stays in parent foot math (incl. immaterial / held).
+    # Parent names every department child — never as "other accounts".
     all_amount_lines = [
         lc
         for lc in line_changes
@@ -120,36 +311,11 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
     ]
     all_amount_lines.sort(key=lambda lc: abs(_num(lc.get("amount")) or 0), reverse=True)
 
-    # Naming selection: materiality/share decides which children are named in the
-    # parent sentence. Held/blocked always stay. Tiny relevant-for-detail lines
-    # (story link only) move into other accounts — math still includes them.
-    materiality = _num(evidence.get("materiality")) or 10000.0
-    settings = (package.get("settings") or {}) if isinstance(package, dict) else {}
-    line_share = float(settings.get("line_share_of_parent") or 0.10)
-
-    def _abs_amount(lc: dict[str, Any]) -> float:
-        ev = evidence_lines.get(str(lc.get("account") or "")) or {}
-        contrib = _num(ev.get("contribution"))
-        if contrib is not None:
-            return abs(contrib)
-        return abs(_num(lc.get("amount")) or 0.0)
-
-    def _worthy_of_parent_name(lc: dict[str, Any]) -> bool:
-        if lc.get("blocked") or lc.get("held"):
-            return True
-        amt = _abs_amount(lc)
-        if parent_var is not None and abs(parent_var) >= 1:
-            return amt >= abs(parent_var) * line_share or amt >= materiality
-        return amt >= materiality
-
-    math_lines = [lc for lc in all_amount_lines if _worthy_of_parent_name(lc)]
-    math_lines.sort(key=lambda lc: _abs_amount(lc), reverse=True)
-
-    # Board detail: relevant and not held/blocked.
+    # Board detail: every relevant line gets at least What (held/blocked → What-only).
     detail_lines = [
         lc
         for lc in line_changes
-        if lc.get("relevant") and not lc.get("blocked") and not lc.get("held") and _num(lc.get("amount")) is not None
+        if lc.get("relevant") and _num(lc.get("amount")) is not None
     ]
     detail_lines.sort(key=lambda lc: abs(_num(lc.get("amount")) or 0), reverse=True)
 
@@ -157,125 +323,174 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
     shared_said: set[str] = set()
     review_queue = list(package.get("review_queue") or [])
 
-    # Parent lede first (top-down), built from child records.
+    def _queue(kind: str, line_change_id: str, message: str, amount: float | None = None) -> None:
+        review_queue.append(
+            {
+                "kind": kind,
+                "line_change_id": line_change_id,
+                "message": message,
+                "amount": amount,
+            }
+        )
+
+    def _what_only(label: str, variance: float, current: float | None) -> str:
+        direction = _dir(variance)
+        text = label + " " + direction + " " + money(abs(variance))
+        if current is not None and direction in {"increased", "decreased"}:
+            text += " to " + money(current)
+        return text + "."
+
+    def _effect(lc: dict[str, Any]) -> float:
+        ev = evidence_lines.get(str(lc.get("account") or "")) or {}
+        contrib = _num(ev.get("contribution"))
+        if contrib is not None:
+            return contrib
+        return _num(lc.get("amount")) or 0.0
+
+    # Parent lede: every department named; hold notes stay on the queue.
+    # If children do not foot, still publish What and queue the gap.
     if parent_label and parent_var is not None and len(all_amount_lines) >= 1:
-        if not (
-            len(math_lines) == 1
-            and str(math_lines[0].get("account") or "").casefold() == parent_label.casefold()
-            and len(all_amount_lines) == 1
-        ):
-            def _effect(lc: dict[str, Any]) -> float:
-                """Child effect on parent: contribution when present, else variance."""
-                ev = evidence_lines.get(str(lc.get("account") or "")) or {}
-                contrib = _num(ev.get("contribution"))
-                if contrib is not None:
-                    return contrib
-                return _num(lc.get("amount")) or 0.0
-
-            named_lcs = _parent_named_lines(math_lines, parent_var=parent_var, effect_of=_effect)
-            named_ids = {str(lc.get("id") or "") for lc in named_lcs}
-            unnamed_lcs = [lc for lc in all_amount_lines if str(lc.get("id") or "") not in named_ids]
-            named_sum = sum(_effect(lc) for lc in named_lcs)
-            other_amt = sum(_effect(lc) for lc in unnamed_lcs)
-            claimed = named_sum + other_amt
-            parent_gap = parent_var - claimed
-            if abs(parent_gap) >= 1:
-                # Don't publish: named + other_accounts must equal the line exactly.
-                neither = [
-                    str(lc.get("account") or "")
-                    for lc in all_amount_lines
-                    if str(lc.get("id") or "") not in named_ids
-                    and lc not in unnamed_lcs
-                ]
-                review_queue.append(
-                    {
-                        "kind": "tie_gap",
-                        "line_change_id": "",
-                        "message": (
-                            parent_label
-                            + ": named amounts plus other accounts miss the line by "
-                            + money(abs(parent_gap))
-                            + (
-                                "; accounts in neither list: " + ", ".join(neither)
-                                if neither
-                                else "; children do not foot to the parent"
-                            )
-                        ),
-                        "amount": parent_gap,
-                    }
+        named_sum = sum(_effect(lc) for lc in all_amount_lines)
+        parent_gap = parent_var - named_sum
+        if abs(parent_gap) >= _CENT:
+            _queue(
+                "tie_gap",
+                "",
+                parent_label + ": departments miss the parent by " + money(abs(parent_gap)),
+                parent_gap,
+            )
+            blocks.append(_what_only(parent_label, parent_var, parent_cur))
+        else:
+            direction = _dir(parent_var)
+            lede = parent_label + " " + direction + " " + money(abs(parent_var))
+            if parent_cur is not None and direction in {"increased", "decreased"}:
+                lede += " to " + money(parent_cur)
+            same = [lc for lc in all_amount_lines if (_effect(lc) >= 0) == (parent_var >= 0)]
+            opp = [lc for lc in all_amount_lines if (_effect(lc) >= 0) != (parent_var >= 0)]
+            same.sort(key=lambda lc: abs(_effect(lc)), reverse=True)
+            opp.sort(key=lambda lc: abs(_effect(lc)), reverse=True)
+            same_bits = [
+                str(lc.get("account") or "").strip() + " " + money_signed(_effect(lc))
+                for lc in same
+                if str(lc.get("account") or "").strip()
+            ]
+            opp_bits = [
+                str(lc.get("account") or "").strip() + " " + money_signed(_effect(lc))
+                for lc in opp
+                if str(lc.get("account") or "").strip()
+            ]
+            if same_bits and opp_bits:
+                lede += ": " + _join(same_bits) + ", partly offset by " + _join(opp_bits)
+            elif same_bits:
+                lede += ": " + _join(same_bits)
+            elif opp_bits:
+                lede += ": partly offset by " + _join(opp_bits)
+            # Held/blocked children: review note on the queue only.
+            for lc in all_amount_lines:
+                if not (lc.get("blocked") or lc.get("held")):
+                    continue
+                reason = str(lc.get("block_reason") or "held for review").strip()
+                _queue(
+                    "held_line",
+                    str(lc.get("id") or ""),
+                    str(lc.get("account") or "") + ": " + reason,
+                    _effect(lc),
                 )
+            candidate = lede + "."
+            named_parts = [
+                {"label": str(lc.get("account") or "").strip(), "amount": _effect(lc)}
+                for lc in all_amount_lines
+                if str(lc.get("account") or "").strip()
+            ]
+            ok, missing = sentence_matches_record(
+                candidate,
+                change=parent_var,
+                named=named_parts,
+                other_amount=0.0,
+                other_parts=[],
+                current=parent_cur,
+            )
+            if ok:
+                blocks.append(candidate)
             else:
-                direction = _dir(parent_var)
-                lede = parent_label + " " + direction + " " + money(abs(parent_var))
-                if parent_cur is not None and direction in {"increased", "decreased"}:
-                    lede += " to " + money(parent_cur)
-                phrases = _parent_child_phrases(
-                    named_lcs,
-                    parent_var=parent_var,
-                    evidence_lines=evidence_lines,
-                    effect_of=_effect,
+                _queue(
+                    "sentence_tie",
+                    "",
+                    parent_label + ": sentence missing " + ", ".join(missing),
+                    parent_gap,
                 )
-                if phrases:
-                    lede += ", with " + _join(phrases)
-                other_parts = []
-                for lc in unnamed_lcs:
-                    child = str(lc.get("account") or "").strip()
-                    if not child:
-                        continue
-                    acct = str(lc.get("account_number") or "").strip()
-                    if acct and acct not in child:
-                        child = acct + " " + child
-                    other_parts.append({"label": child, "variance": _effect(lc)})
-                offsets = bool(other_amt and named_lcs and (other_amt > 0) != (parent_var > 0))
-                clause = other_accounts_prose(other_amt, other_parts, offsets=offsets)
-                if clause:
-                    if offsets:
-                        lede += ", " + clause
-                    else:
-                        lede += ", with " + clause
-                blocks.append(lede + ".")
+                blocks.append(_what_only(parent_label, parent_var, parent_cur))
 
-    # Shared driver/event once — same-direction leaders only (case 29).
+    # Shared driver/event once — every department part with its amount (same tie rule).
+    # If parts do not foot, publish What-only and queue the gap.
     for key, rows in shared.items():
         if len(rows) < 2:
             continue
         total = sum(float(r.get("amount") or 0) for r in rows)
-        same_dir = [
-            r for r in rows if (_num(r.get("amount")) or 0) == 0 or ((_num(r.get("amount")) or 0) >= 0) == (total >= 0)
-        ]
-        same_dir = [r for r in same_dir if abs(_num(r.get("amount")) or 0) >= 1]
-        same_dir.sort(key=lambda r: abs(_num(r.get("amount")) or 0), reverse=True)
-        leaders = []
-        for row in same_dir[:2]:
-            lc = by_line.get(str(row.get("line_change_id") or ""))
-            if not lc:
-                continue
-            leaders.append(str(lc.get("account")) + " (" + money(float(row.get("amount") or 0), signed=True) + ")")
         display = key.title() if key.islower() else key
         for d in drivers.values():
             if str(d.get("name") or "").casefold() == key:
                 display = str(d.get("name"))
                 break
+        named_parts: list[dict[str, Any]] = []
+        same_bits: list[str] = []
+        opp_bits: list[str] = []
+        ordered = sorted(rows, key=lambda r: abs(_num(r.get("amount")) or 0), reverse=True)
+        for row in ordered:
+            amt = _num(row.get("amount"))
+            if amt is None or abs(amt) < 1e-9:
+                continue
+            lc = by_line.get(str(row.get("line_change_id") or ""))
+            label = str((lc or {}).get("account") or "").strip()
+            if not label:
+                continue
+            named_parts.append({"label": label, "amount": amt})
+            bit = label + " " + money_signed(amt)
+            if (amt >= 0) == (total >= 0):
+                same_bits.append(bit)
+            else:
+                opp_bits.append(bit)
         direction = "fell" if total < 0 else "rose"
-        sentence = display + " " + direction + " " + money(abs(total)) + " across " + str(len(rows)) + " departments"
-        if leaders:
-            sentence += ", led by " + " and ".join(leaders)
-        # Offsets that move against the total.
-        offsets = [
-            r for r in rows if abs(_num(r.get("amount")) or 0) >= 1 and ((_num(r.get("amount")) or 0) >= 0) != (total >= 0)
-        ]
-        if offsets:
-            offsets.sort(key=lambda r: abs(_num(r.get("amount")) or 0), reverse=True)
-            off_bits = []
-            for row in offsets[:2]:
-                lc = by_line.get(str(row.get("line_change_id") or ""))
-                if lc:
-                    off_bits.append(
-                        str(lc.get("account")) + " (" + money(float(row.get("amount") or 0), signed=True) + ")"
-                    )
-            if off_bits:
-                sentence += ", offset by " + " and ".join(off_bits)
-        blocks.append(sentence + ".")
+        what = display + " " + direction + " " + money(abs(total)) + "."
+        sentence = display + " " + direction + " " + money(abs(total))
+        if same_bits and opp_bits:
+            sentence += ": " + _join(same_bits) + ", partly offset by " + _join(opp_bits)
+        elif same_bits:
+            sentence += ": " + _join(same_bits)
+        elif opp_bits:
+            sentence += ": partly offset by " + _join(opp_bits)
+        candidate = sentence + "."
+        claimed = sum(float(p["amount"]) for p in named_parts)
+        rollup_gap = total - claimed
+        if abs(rollup_gap) >= _CENT:
+            _queue(
+                "tie_gap",
+                "",
+                display + ": shared roll-up parts miss the total by " + money(abs(rollup_gap)),
+                rollup_gap,
+            )
+            blocks.append(what)
+            shared_said.add(key)
+            continue
+        ok, missing = sentence_matches_record(
+            candidate,
+            change=total,
+            named=named_parts,
+            other_amount=0.0,
+            other_parts=[],
+            current=None,
+        )
+        missing = [m for m in missing if not m.startswith("extra amount ")]
+        if missing:
+            _queue(
+                "sentence_tie",
+                "",
+                display + ": sentence missing " + ", ".join(missing),
+                rollup_gap,
+            )
+            blocks.append(what)
+        else:
+            blocks.append(candidate)
         shared_said.add(key)
 
     for lc in detail_lines:
@@ -284,47 +499,73 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         current = _num(lc.get("current"))
         if variance is None:
             continue
-        # Company-level items (bad debt) never netted inside a department paragraph.
         if "bad debt" in label.casefold():
             continue
+        what = _what_only(label, variance, current)
         ev_line = evidence_lines.get(label) or {}
         ranked = ev_line.get("ranked") or {}
+        named_drivers = list(ranked.get("named") or [])
+        prose_drivers = list(named_drivers)
+        other_parts = list(ev_line.get("other_accounts_parts") or ranked.get("unnamed") or [])
+        other = _num(ev_line.get("other_accounts"))
+        if other is None and named_drivers:
+            other = sum(_num(p.get("variance")) or _num(p.get("amount")) or 0.0 for p in other_parts)
+        if other is None:
+            other = 0.0
+
+        named_sum = sum(_num(d.get("variance")) or 0.0 for d in prose_drivers)
+        other_sum = sum(_num(p.get("variance")) or _num(p.get("amount")) or 0.0 for p in other_parts)
+        if named_drivers:
+            remainder = other_sum if other_parts else other
+            record_gap = variance - (named_sum + remainder)
+        else:
+            remainder = 0.0
+            record_gap = 0.0
+
         tie_gap = ranked.get("tie_gap")
-        if tie_gap is not None and abs(float(tie_gap)) >= 1:
-            # Sentence does not publish when named + other_accounts ≠ change.
-            named_labels = {
-                str(d.get("label") or "").strip()
-                for d in (ranked.get("named") or [])
-                if str(d.get("label") or "").strip()
-            }
-            unnamed_labels = {
-                str(p.get("label") or "").strip()
-                for p in (ev_line.get("other_accounts_parts") or ranked.get("unnamed") or [])
-                if str(p.get("label") or "").strip()
-            }
+        if tie_gap is not None and abs(float(tie_gap)) >= _CENT:
+            record_gap = float(tie_gap)
+        for d in named_drivers:
+            if "bad debt" not in str(d.get("label") or "").casefold():
+                continue
+            bd_amt = _num(d.get("variance")) or 0.0
+            _queue(
+                "held_line",
+                str(lc.get("id") or ""),
+                label + ": review Bad Debt " + money_signed(bd_amt) + " (amount kept in sentence)",
+                bd_amt,
+            )
+
+        # Held / blocked / untied Why → publish What, queue the reason.
+        why_blocked = bool(lc.get("held") or lc.get("blocked"))
+        if why_blocked:
+            reason = str(lc.get("block_reason") or "held for review").strip()
+            _queue("held_line", str(lc.get("id") or ""), label + ": " + reason, variance)
+            blocks.append(what)
+            continue
+        if named_drivers and abs(record_gap) >= _CENT:
+            named_labels = {str(d.get("label") or "").strip() for d in named_drivers if str(d.get("label") or "").strip()}
+            unnamed_labels = {str(p.get("label") or "").strip() for p in other_parts if str(p.get("label") or "").strip()}
             line_labels = {
                 str(d.get("label") or "").strip()
                 for d in (ev_line.get("drivers") or [])
                 if str(d.get("label") or "").strip()
             }
             neither = sorted(lab for lab in line_labels if lab not in named_labels and lab not in unnamed_labels)
-            review_queue.append(
-                {
-                    "kind": "tie_gap",
-                    "line_change_id": str(lc.get("id") or ""),
-                    "message": (
-                        label
-                        + ": named amounts plus other accounts miss the line by "
-                        + money(abs(float(tie_gap)))
-                        + (
-                            "; accounts in neither list: " + ", ".join(neither)
-                            if neither
-                            else "; no account in the line covers this gap"
-                        )
-                    ),
-                    "amount": float(tie_gap),
-                }
+            _queue(
+                "tie_gap",
+                str(lc.get("id") or ""),
+                label
+                + ": named amounts plus other accounts miss the line by "
+                + money(abs(record_gap))
+                + (
+                    "; accounts in neither list: " + ", ".join(neither)
+                    if neither
+                    else "; no account in the line covers this gap"
+                ),
+                record_gap,
             )
+            blocks.append(what)
             continue
 
         direction = _dir(variance)
@@ -333,9 +574,25 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             sentence += " to " + money(current)
 
         vol_rate = _volume_rate_clause(ev_line.get("facts") or [])
+        named_for_check: list[dict[str, Any]] = []
         if vol_rate:
             sentence += ": " + vol_rate
         else:
+            same_bits: list[str] = []
+            opp_bits: list[str] = []
+            for d in prose_drivers:
+                d_label = str(d.get("label") or "").strip()
+                d_amt = _num(d.get("variance"))
+                if not d_label or d_amt is None:
+                    continue
+                if is_placeholder_counterparty(d_label) or _PLACEHOLDER.match(d_label):
+                    continue
+                named_for_check.append({"label": d_label, "amount": d_amt})
+                bit = d_label + " " + money_signed(d_amt)
+                if (d_amt >= 0) == (variance >= 0):
+                    same_bits.append(bit)
+                else:
+                    opp_bits.append(bit)
             why_bits, refs = _why_bits_for_line(
                 lc,
                 links_by_line=links_by_line,
@@ -345,34 +602,88 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                 evidence=evidence,
                 line_variance=variance,
             )
-            if why_bits:
+            if same_bits or opp_bits:
+                if same_bits and opp_bits:
+                    sentence += ": " + _join(same_bits) + ", partly offset by " + _join(opp_bits)
+                elif same_bits:
+                    sentence += ": " + _join(same_bits)
+                else:
+                    sentence += ": partly offset by " + _join(opp_bits)
+            elif why_bits:
                 sentence += ", with " + _join(why_bits)
             elif refs:
                 sentence += " (" + refs[0] + ")"
 
-            other = _num(ev_line.get("other_accounts"))
-            omit = bool(ranked.get("omit_remainder_in_prose"))
-            # State whenever non-zero (materiality changes words, not math).
-            if other is not None and abs(other) >= 1 and not omit:
-                parts = list(ev_line.get("other_accounts_parts") or ranked.get("unnamed") or [])
-                offsets = bool(ranked.get("remainder_offsets"))
-                clause = other_accounts_prose(other, parts, offsets=offsets)
+            if abs(remainder) >= 1e-9:
+                offsets = bool(ranked.get("remainder_offsets")) or (
+                    named_for_check and (remainder > 0) != (variance > 0)
+                )
+                clause = other_accounts_prose(remainder, other_parts, offsets=offsets)
                 if clause:
-                    if offsets:
-                        sentence += ", " + clause
+                    bare = (
+                        clause[len("partly offset by ") :]
+                        if clause.startswith("partly offset by ")
+                        else clause
+                    )
+                    if offsets and opp_bits:
+                        sentence += " and " + bare
+                    elif offsets:
+                        sentence += ", partly offset by " + bare
                     else:
-                        sentence += ", with " + clause
+                        sentence += (" and " if (same_bits or opp_bits) else ", with ") + bare
+
+            if (same_bits or opp_bits) and why_bits:
+                event_only = [
+                    bit
+                    for bit in why_bits
+                    if " rising " not in bit and " falling " not in bit
+                ]
+                if event_only:
+                    sentence += ". " + " ".join(bit.rstrip(".") + "." for bit in event_only)
+                    sentence = sentence.rstrip(".")
 
         if "subscription" in label.casefold():
             arr_bits = _arr_context_bits(evidence)
             if arr_bits:
-                sentence += ". " + " ".join(arr_bits)
+                # ARR step later — publish What, queue ARR Why.
+                _queue(
+                    "sentence_tie",
+                    str(lc.get("id") or ""),
+                    label + ": ARR context does not yet foot the subscription change (ARR step)",
+                    variance,
+                )
+                blocks.append(what)
+                continue
 
-        blocks.append(sentence.rstrip(".") + ".")
+        candidate = sentence.rstrip(".") + "."
+        ok, missing = sentence_matches_record(
+            candidate,
+            change=variance,
+            named=list(named_for_check),
+            other_amount=remainder if named_drivers else 0.0,
+            other_parts=other_parts if named_drivers and abs(remainder) >= 1e-9 else [],
+            current=current,
+        )
+        missing = [m for m in missing if not m.startswith("extra amount ")]
+        if missing:
+            _queue(
+                "sentence_tie",
+                str(lc.get("id") or ""),
+                label + ": Why omitted — " + ", ".join(missing),
+                record_gap,
+            )
+            blocks.append(what)
+        else:
+            blocks.append(candidate)
 
-    if review_queue:
-        package["review_queue"] = review_queue
-        evidence["standard_package"] = package
+    package["review_queue"] = review_queue
+    evidence["standard_package"] = package
+    # Keep reviewer_flags in sync for callers that read that key.
+    if isinstance(evidence.get("reviewer_flags"), list):
+        evidence["reviewer_flags"] = list(evidence.get("reviewer_flags") or []) + [
+            item for item in review_queue if item.get("kind") in {"tie_gap", "sentence_tie", "held_line"}
+        ]
+    evidence["review_queue"] = review_queue
 
     text = "\n".join(blocks).strip()
     return finalize_standard_prose(text)
