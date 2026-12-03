@@ -94,7 +94,35 @@ def test_reclassification_named_once():
     assert len(reclasses) == 1
     assert reclasses[0]["measure"] == "reclassification"
     assert "Sales" in reclasses[0]["label"] and "Marketing" in reclasses[0]["label"]
+    # Pair net is the remainder contribution; gross is for naming only.
+    assert reclasses[0]["variance"] == 0.0
+    assert reclasses[0]["gross"] == 40_000
     assert [item["label"] for item in kept] == ["Other"]
+    ranked = rank_why(5_000, list(kept) + list(reclasses), materiality=1_000, coverage_floor_share=0.0)
+    assert ranked.tie_gap is None
+    assert abs(float(ranked.remainder or 0.0)) < 1e-9
+
+
+def test_reclassification_near_equal_keeps_net_not_gross():
+    """T&E +42.01 / Software −41.76 must not invent a $42 remainder plug."""
+    reclasses, kept = detect_reclassification_pairs(
+        [
+            {"label": "Compensation", "variance": -37_916.23, "id": "comp"},
+            {"label": "Marketing Programs", "variance": 7_054.82, "id": "prog"},
+            {"label": "Travel & Entertainment", "variance": 42.01, "id": "tne"},
+            {"label": "Software", "variance": -41.76, "id": "sw"},
+        ]
+    )
+    assert len(reclasses) == 1
+    assert abs(reclasses[0]["variance"] - 0.25) < 1e-9
+    assert abs(reclasses[0]["gross"] - 42.01) < 1e-9
+    line = -30_861.16
+    ranked = rank_why(line, list(kept) + list(reclasses), materiality=10_000, share_setting=0.10)
+    assert ranked.tie_gap is None
+    assert ranked.unnamed == []
+    assert abs(float(ranked.remainder or 0.0)) < 1e-9
+    named_total = sum(item["variance"] for item in ranked.named)
+    assert abs(line - named_total) < 1.0
 
 
 def test_stable_sort_breaks_ties_by_id():

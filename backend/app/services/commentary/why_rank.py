@@ -207,7 +207,14 @@ def rank_why(
             rest = 0.0
         claimed = named_total + rest
         gap = var - claimed
-        tie_gap = gap if abs(gap) >= 1e-6 else None
+        # Sub-dollar dust (near-equal reclass nets, float noise) is not a real
+        # other-accounts story and must not invent a tie_gap / What-only hold.
+        if abs(gap) < 1.0 and abs(rest) < 1.0:
+            rest = 0.0
+            tie_gap = None
+            unnamed = []
+        else:
+            tie_gap = gap if abs(gap) >= 1e-6 else None
 
     coverage = (abs(named_total) / abs(var)) if abs(var) >= 1 else (1.0 if named else 0.0)
     low_coverage = bool(named and coverage < low_coverage_share)
@@ -324,18 +331,21 @@ def detect_reclassification_pairs(
             right_label = str(right.get("label") or "").strip()
             if right_amt is None or not right_label:
                 continue
-            if abs(left_amt + right_amt) > tolerance:
+            net = left_amt + right_amt
+            if abs(net) > tolerance:
                 continue
             if abs(left_amt) < 1:
                 continue
             # Opposite signs, near-equal magnitude → one reclassification.
+            # Variance is the pair net (near zero), never one leg's gross: using
+            # the gross invents a phantom remainder and breaks line footing.
             used.add(i)
             used.add(j)
-            amount = abs(left_amt)
             reclasses.append(
                 {
                     "label": f"Reclassification between {left_label} and {right_label}",
-                    "variance": amount if left_amt >= 0 else -amount,
+                    "variance": net,
+                    "gross": abs(left_amt),
                     "measure": MEASURE_RECLASS,
                     "kind": "reclassification",
                     "id": f"reclass:{_part_id(left, i)}:{_part_id(right, j)}",
