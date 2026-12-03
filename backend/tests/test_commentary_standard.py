@@ -27,6 +27,7 @@ from app.services.commentary.standard_package import (
     is_placeholder_counterparty,
     line_is_relevant,
 )
+from app.services.commentary.why_rank import trips_materiality
 from app.services.commentary.standard_records import (
     Driver,
     Event,
@@ -85,8 +86,13 @@ def test_case_01_immaterial_lines_cut():
     support = next(lc for lc in evidence["standard_package"]["line_changes"] if lc["account"] == "Support")
     assert product["relevant"] is False
     assert support["relevant"] is False
-    assert line_is_relevant(-194.77, parent_variance=94190) is False
-    assert line_is_relevant(731.56, parent_variance=94190) is False
+    assert line_is_relevant(-194.77, comparison_amount=71_000) is False
+    assert line_is_relevant(731.56, comparison_amount=147_000) is False
+    # Campfire XOR: $10k or 10% of prior — not 1% of parent.
+    assert line_is_relevant(5_000, comparison_amount=40_000) is True
+    assert line_is_relevant(5_000, comparison_amount=200_000) is False
+    assert line_is_relevant(12_000, comparison_amount=200_000) is True
+    assert trips_materiality(12_000, base=200_000) is True
 
 
 # --- Case 2: detail ties / no dwarf grain ---
@@ -249,13 +255,50 @@ def test_case_09_shared_compensation_said_once():
     assert "Engineering" in paragraph and "Support" in paragraph
 
 
-# --- Case 10: volume × rate ---
+# --- Case 10: volume × rate (only on flagged lines) ---
 def test_case_10_volume_rate_sentence():
-    paragraph, _evidence = _paragraph(_load_section("july_revenue_section.json"))
-    assert re.search(r"12\s+implementations", paragraph, flags=re.IGNORECASE)
-    assert re.search(r"average fee|higher average", paragraph, flags=re.IGNORECASE)
+    paragraph, evidence = _paragraph(_load_section("july_revenue_section.json"))
+    # July I&O +$3k is under $10k and under 10% of prior → comment XOR silence.
+    detail = [ln for ln in paragraph.splitlines() if ln.strip()][1:]
+    assert all("Implementation" not in ln.split(":")[0] for ln in detail)
+    io_line = next(lc for lc in evidence["standard_package"]["line_changes"] if "Implementation" in lc["account"])
+    assert io_line["relevant"] is False
+    # Helper still foots volume × rate when a flagged line needs it later.
     split = volume_rate_timing_split(actual_volume=12, plan_volume=12, actual_rate=3500, plan_rate=3250)
     assert abs(split["total"] - 3000) < 1
+
+
+def test_case_10b_volume_rate_on_flagged_line():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "revenue",
+            "parent": {
+                "label": "Revenue",
+                "current": 50_000,
+                "comparison_amount": 30_000,
+                "variance": 20_000,
+            },
+            "lines": [
+                {
+                    "label": "Implementation & Onboarding Revenue",
+                    "current": 50_000,
+                    "comparison_amount": 30_000,
+                    "variance": 20_000,
+                    "facts": [
+                        {"label": "implementations", "current": 12, "base": 12},
+                        {"label": "average fee", "current": 4166.67, "base": 2500},
+                    ],
+                    "drivers": [],
+                }
+            ],
+        }
+    )
+    paragraph, evidence = _paragraph(section)
+    assert evidence["standard_package"]["line_changes"][0]["relevant"] is True
+    assert re.search(r"12\s+implementations", paragraph, flags=re.IGNORECASE)
+    assert re.search(r"average fee|higher average", paragraph, flags=re.IGNORECASE)
 
 
 # --- Case 11: recurrence unknown → review queue, not prose ---

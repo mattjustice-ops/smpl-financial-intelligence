@@ -145,7 +145,7 @@
             comparison_amount: base,
             variance: variance,
             commentary: "",
-            review_required: item[2] || (variance != null && Math.abs(variance) >= 10000),
+            review_required: item[2] || tripsMateriality(variance, base),
             key: comparison + "|" + statement + "|" + item[0],
             amounts: [],
           };
@@ -195,7 +195,7 @@
           comparison_amount: cmp,
           variance: variance,
           commentary: variance == null ? "No comparison amount." : reasonText(account, variance, []),
-          review_required: variance != null && Math.abs(variance) >= 10000,
+          review_required: tripsMateriality(variance, cmp),
           key: comparison + "|income_statement|" + dept + "|" + account,
           amounts: [],
         };
@@ -217,7 +217,7 @@
           comparison_amount: cmp,
           variance: variance,
           commentary: incomplete ? "Department comparison is incomplete." : reasonText(dept, variance, rows.map(function (row) { return [row.label, row.variance]; })),
-          review_required: variance != null && Math.abs(variance) >= 10000,
+          review_required: tripsMateriality(variance, cmp),
           key: comparison + "|income_statement|dept|" + dept,
           amounts: [],
         };
@@ -1023,7 +1023,7 @@
       comparison_amount: base,
       variance: variance,
       commentary: spec.commentary || "",
-      review_required: spec.review != null ? spec.review : variance != null && Math.abs(variance) >= 10000,
+      review_required: spec.review != null ? spec.review : tripsMateriality(variance, base),
       key: spec.key,
       amounts: [],
       depth: spec.depth || 0,
@@ -1840,11 +1840,12 @@
     return favorable ? "▲ Fav" : "▼ Unfav";
   }
 
-  function driverParts(rows, materialityMonths) {
+  function driverParts(rows, materialityMonths, parentVariance) {
     var months = Math.max(1, Number(materialityMonths) || 1);
     var floor = 10000 * months;
+    var parent = parentVariance == null ? null : Number(parentVariance);
     return (rows || []).filter(function (row) {
-      return row.variance != null && Math.abs(Number(row.variance)) >= floor;
+      return row.variance != null && tripsMateriality(row.variance, parent, floor);
     }).map(function (row) {
       return {
         label: row.label,
@@ -1874,7 +1875,7 @@
   }
 
   function writeTreeCommentary(row, children, win) {
-    row.drivers = driverParts(children, materialityMonthsForWindow(win));
+    row.drivers = driverParts(children, materialityMonthsForWindow(win), row.variance);
     row.commentary = reportParagraph(row, comparisonName(win));
   }
 
@@ -2062,12 +2063,31 @@
     return readLabel(part.label) + " (" + (up ? "up " : "down ") + moneyPhrase(Math.abs(part.variance)) + ")";
   }
 
-  function namedParts(parts) {
-    var material = parts.filter(function (part) { return Math.abs(part.contribution) >= 10000; });
+  // Campfire shared flag: |amount| ≥ $10k or |amount| ≥ 10% of |base|.
+  function tripsMateriality(amount, base, floor, pct) {
+    var value = Number(amount);
+    if (!isFinite(value)) return false;
+    var dollarFloor = floor == null ? 10000 : Number(floor);
+    var share = pct == null ? 0.10 : Number(pct);
+    if (Math.abs(value) >= dollarFloor) return true;
+    var baseValue = Number(base);
+    if (isFinite(baseValue) && Math.abs(baseValue) >= 1 && Math.abs(value) >= Math.abs(baseValue) * Math.max(0, share)) {
+      return true;
+    }
+    return false;
+  }
+
+  function namedParts(parts, parentVariance) {
+    var parent = parentVariance == null ? null : Number(parentVariance);
+    var material = parts.filter(function (part) {
+      return tripsMateriality(part.contribution, parent);
+    });
     var smallNet = parts.reduce(function (total, part) {
-      return Math.abs(part.contribution) < 10000 ? total + part.contribution : total;
+      return tripsMateriality(part.contribution, parent) ? total : total + part.contribution;
     }, 0);
-    if (Math.abs(smallNet) >= 10000) {
+    // other-accounts is the real sum of sub-threshold parts; only surface when the
+    // sum itself trips the shared flag (never invent a plug).
+    if (tripsMateriality(smallNet, parent)) {
         material.push({ label: "other accounts", variance: smallNet, contribution: smallNet });
     }
     material.sort(function (left, right) { return Math.abs(right.contribution) - Math.abs(left.contribution); });
@@ -2092,7 +2112,7 @@
   }
 
   function componentClause(parent, parts) {
-    var material = namedParts(parts);
+    var material = namedParts(parts, parent);
     var same = material.filter(function (part) { return !part.contribution || (part.contribution > 0) === (parent > 0); });
     var against = material.filter(function (part) { return part.contribution && (part.contribution > 0) !== (parent > 0); });
     var otherNet = 0;
@@ -2142,7 +2162,7 @@
       text += (largelyOffset(parent, Math.abs(opex.contribution)) ? ", largely offset by " : ", partly offset by ");
       text += "operating expenses, " + (opexUp ? "up " : "down ") + moneyPhrase(Math.abs(opex.variance));
       var found = rowAt(rows, "total_opex");
-      var functions = found ? namedParts(themeParts(found.row, rows, found.index)) : [];
+      var functions = found ? namedParts(themeParts(found.row, rows, found.index), Number(found.row.variance)) : [];
       if (functions.length) text += ", led by " + joinNames(functions.map(changeBit));
     } else if (Math.abs(Number(opex.variance)) >= 10000) {
       text += " and operating expenses " + (opexUp ? "up " : "down ") + moneyPhrase(Math.abs(opex.variance));
@@ -5953,6 +5973,7 @@
     textMentionsAmount: textMentionsAmount,
     reportTextTies: reportTextTies,
     driverEffect: driverEffect,
+    tripsMateriality: tripsMateriality,
     foldPeriodMeasures: foldPeriodMeasures,
     settleSavedDraft: settleSavedDraft,
     collectRequiredReviewKeys: collectRequiredReviewKeys,
