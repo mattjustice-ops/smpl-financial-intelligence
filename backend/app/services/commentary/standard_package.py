@@ -19,11 +19,13 @@ from app.services.commentary.why_rank import (
     MEASURE_ARR,
     MEASURE_VARIANCE_DOLLARS,
     BASE_FLOOR,
+    COVERAGE_FLOOR_SHARE,
+    trips_materiality,
 )
 
 # Company relative defaults (standard settings).
-LINE_SHARE_OF_PARENT = 0.01  # 1% of parent change
-DRIVER_SHARE_OF_LINE = 0.10  # name when ≥10% of line (or share setting)
+LINE_SHARE_OF_PARENT = COVERAGE_FLOOR_SHARE  # Campfire: 10% of prior/base (legacy name kept)
+DRIVER_SHARE_OF_LINE = COVERAGE_FLOOR_SHARE  # name when ≥10% of line (or $10k)
 ARR_RUNRATE_GAP_SHARE = 0.10
 
 
@@ -58,23 +60,28 @@ def is_placeholder_counterparty(name: str, *, bucket: str = "") -> bool:
 def line_is_relevant(
     variance: float | None,
     *,
-    parent_variance: float | None,
+    parent_variance: float | None = None,
+    comparison_amount: float | None = None,
     has_story_link: bool = False,
     line_share: float = LINE_SHARE_OF_PARENT,
     materiality: float = BASE_FLOOR,
 ) -> bool:
+    """Comment XOR silence: Campfire `$10k or 10%` shared flag only.
+
+    `has_story_link` does not force a comment on an unflagged line — that broke
+    coverage XOR. Parent share is ignored; base is the line's own prior/comparison
+    when present, else the parent move as a fallback base.
+    """
+    del has_story_link  # retained for call-site compatibility; never overrides the flag
     if variance is None:
         return False
-    if has_story_link:
-        return True
-    if parent_variance is not None and abs(parent_variance) >= 1:
-        if abs(variance) >= abs(parent_variance) * max(0.0, float(line_share)):
-            return True
-        # Tiny absolute noise relative to parent still cut even above $1.
-        if abs(variance) < materiality and abs(variance) < abs(parent_variance) * 0.05:
-            return False
-        return abs(variance) >= abs(parent_variance) * max(0.0, float(line_share))
-    return abs(variance) >= materiality
+    base = comparison_amount if comparison_amount is not None else parent_variance
+    return trips_materiality(
+        variance,
+        base=base,
+        floor=materiality,
+        pct=line_share,
+    )
 
 
 def anomaly_flags_for_line(
@@ -255,6 +262,7 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
         relevant = line_is_relevant(
             variance,
             parent_variance=parent_variance,
+            comparison_amount=prior,
             has_story_link=has_link or bool(line_events),
             line_share=float(cfg["line_share_of_parent"]),
             materiality=materiality,

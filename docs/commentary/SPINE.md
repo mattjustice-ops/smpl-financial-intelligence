@@ -74,8 +74,8 @@ Do **not** copy Campfire’s “may reflect…” / “Confirm whether…” hed
 
 | Branch | Goal | Done-when (short) |
 |---|---|---|
-| `spine/m1-g0-ties` | Numbers foot | Sentences foot; contribution on identity walks; Missing/Tied accepts `$k` and whole dollars. **#704 landed on main** — verify live, then climb. |
-| `spine/m1-g1-coverage-materiality` | Coverage `$10k or 10%` | Shared flag; other-accounts = sum of sub-threshold parts; comment XOR silence. |
+| `spine/m1-g0-ties` | Numbers foot | Sentences foot; contribution on identity walks; Missing/Tied accepts `$k` and whole dollars. **Done — #704 + #706.** |
+| `spine/m1-g1-coverage-materiality` | Coverage `$10k or 10%` | Shared flag; other-accounts = sum of sub-threshold parts; comment XOR silence. **Active.** |
 | `spine/m1-g2-gl-working-level` | GL working level | Author at GL (or account×dept); rollups sum upward. |
 | `spine/m1-g3-txn-comparison` | Transaction comparison | new/gone/up/down/credit + counts; foots by construction. |
 | `spine/m1-g4-counterparty-tags` | Counterparty + tags | Real payees; blanks→uncoded; tags on flux. |

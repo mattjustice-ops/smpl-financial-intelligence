@@ -45,6 +45,32 @@ SAME_DIRECTION_CAP = 3
 OFFSET_CAP = 1
 
 
+def trips_materiality(
+    amount: float | None,
+    *,
+    base: float | None = None,
+    floor: float | None = None,
+    pct: float | None = None,
+) -> bool:
+    """Campfire shared flag: |amount| ≥ $10k **or** |amount| ≥ 10% of |base|.
+
+    Used for line comment XOR silence (base = prior/comparison) and for naming
+    drivers inside a line (base = the line change). Sub-threshold parts sum into
+    other-accounts — never a plug.
+    """
+    value = _as_float(amount)
+    if value is None:
+        return False
+    dollar_floor = float(BASE_FLOOR if floor is None else floor)
+    share = float(COVERAGE_FLOOR_SHARE if pct is None else pct)
+    if abs(value) >= dollar_floor:
+        return True
+    base_value = _as_float(base)
+    if base_value is not None and abs(base_value) >= 1.0 and abs(value) >= abs(base_value) * max(0.0, share):
+        return True
+    return False
+
+
 def materiality_months_for_kind(comparison_kind: str, *, ytd_months: int | None = None) -> int:
     """Months in the comparison window used to scale the dollar floor."""
     kind = (comparison_kind or "").strip().lower()
@@ -175,14 +201,9 @@ def rank_why(
     eligible.sort(key=lambda item: (-abs(item["variance"]), str(item["id"])))
 
     def passes_name_floor(amount: float) -> bool:
-        # Opt-in standard: name by share of line with no dollar floor.
-        if share_setting is not None and abs(var) >= 1 and abs(amount) >= abs(var) * max(0.0, float(share_setting)):
-            return True
-        if abs(amount) < floor:
-            return False
-        if abs(var) >= 1 and abs(amount) < abs(var) * coverage_floor_share:
-            return False
-        return True
+        # Shared Campfire OR flag against the line change (or explicit share_setting).
+        share = float(share_setting) if share_setting is not None else float(coverage_floor_share)
+        return trips_materiality(amount, base=var, floor=floor, pct=share)
 
     same_dir = (var >= 0)
     same = [item for item in eligible if (item["variance"] >= 0) == same_dir and passes_name_floor(item["variance"])]

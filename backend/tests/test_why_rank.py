@@ -10,6 +10,7 @@ from app.services.commentary.why_rank import (
     materiality_months_for_kind,
     rank_why,
     scaled_materiality,
+    trips_materiality,
 )
 from app.services.commentary.revenue_rollup import (
     RevenueSectionIn,
@@ -73,14 +74,35 @@ def test_low_coverage_flags_tiny_driver_on_large_move():
     assert ranked.remainder is None
 
 
-def test_coverage_floor_blocks_sub_share_driver():
+def test_trips_materiality_is_dollar_or_share():
+    assert trips_materiality(12_000, base=200_000) is True  # $10k floor
+    assert trips_materiality(5_000, base=40_000) is True  # 12.5% of base
+    assert trips_materiality(5_000, base=200_000) is False
+    assert trips_materiality(None, base=40_000) is False
+
+
+def test_dollar_floor_names_even_under_line_share():
     ranked = rank_why(
         200_000,
         [{"label": "Mid vendor", "variance": 12_000, "measure": MEASURE_VARIANCE_DOLLARS, "id": "m"}],
         materiality=10_000,
     )
-    # 12k clears $10k floor but fails 10% of 200k (=20k).
-    assert ranked.named == []
+    # Campfire OR: $12k clears $10k even though it is under 10% of $200k.
+    assert [item["label"] for item in ranked.named] == ["Mid vendor"]
+
+
+def test_share_names_under_dollar_floor():
+    ranked = rank_why(
+        40_000,
+        [
+            {"label": "Campaign", "variance": 5_000, "measure": MEASURE_VARIANCE_DOLLARS, "id": "c"},
+            {"label": "Postage", "variance": 500, "measure": MEASURE_VARIANCE_DOLLARS, "id": "p"},
+        ],
+        materiality=10_000,
+    )
+    assert [item["label"] for item in ranked.named] == ["Campaign"]
+    assert ranked.remainder == 500  # Postage is sub-threshold → other-accounts sum
+    assert ranked.tie_gap is not None  # fixture parts do not cover the whole line
 
 
 def test_reclassification_named_once():

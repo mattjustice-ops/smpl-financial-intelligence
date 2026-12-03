@@ -130,6 +130,11 @@ assertIdentity(
   ["higher operating cash flow (+1,820,000)", "lower investing cash flow (−131,290)", "higher financing cash flow (+1,290)"]
 );
 
+// Campfire shared flag: $10k or 10% of base.
+assert(api.tripsMateriality(12_000, 200_000) === true, "$12k clears dollar floor");
+assert(api.tripsMateriality(5_000, 40_000) === true, "$5k is 12.5% of $40k");
+assert(api.tripsMateriality(5_000, 200_000) === false, "$5k under both thresholds");
+
 // AI / standard-writer prose uses $457.35k, not (+457,352). Live Missing/Tied
 // checks must accept both forms on every department tree section.
 function assertTreeMoneyForms(label, drivers, aiText, dropToken) {
