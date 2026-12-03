@@ -74,12 +74,13 @@ def test_july_appendix_fixture_exists():
 # --- Case 1: relevance cut ---
 def test_case_01_immaterial_lines_cut():
     paragraph, evidence = _paragraph(_load_section("july_cogs_section.json"))
-    # Immaterial children are not their own sentences, but stay in parent other accounts.
+    # Immaterial children are not their own detail sentences, but parent names every department.
     detail = [ln for ln in paragraph.splitlines() if ln.strip()][1:]
     assert all(not ln.strip().startswith("Product ") for ln in detail)
     assert all(not ln.strip().startswith("Support ") for ln in detail)
-    assert "other accounts" in paragraph.casefold()
-    assert "Product" in paragraph and "Support" in paragraph
+    first = paragraph.splitlines()[0]
+    assert "Product" in first and "Support" in first
+    assert "other accounts" not in first.casefold()
     product = next(lc for lc in evidence["standard_package"]["line_changes"] if lc["account"] == "Product")
     support = next(lc for lc in evidence["standard_package"]["line_changes"] if lc["account"] == "Support")
     assert product["relevant"] is False
@@ -243,8 +244,9 @@ def test_case_09_shared_compensation_said_once():
     shared = (evidence.get("standard_package") or {}).get("settings", {}).get("shared_drivers") or {}
     assert "compensation" in shared
     assert paragraph.casefold().count("compensation fell") + paragraph.casefold().count("compensation rose") <= 2
-    # Said once at top with department count.
-    assert re.search(r"compensation\s+(fell|rose).{0,40}7 departments", paragraph, flags=re.IGNORECASE)
+    # Said once; every department part appears with its amount.
+    assert re.search(r"compensation\s+fell\s+\$642\.00k:", paragraph, flags=re.IGNORECASE)
+    assert "Engineering" in paragraph and "Support" in paragraph
 
 
 # --- Case 10: volume × rate ---
@@ -316,9 +318,9 @@ def test_case_13_section_opens_with_largest_drivers():
     first = lines[0].casefold()
     assert "cost of revenue" in first
     assert "engineering" in first
-    # Detail sentences skip Product/Support; parent other accounts still names them.
+    # Detail sentences skip Product/Support; parent names every department.
     assert all(not ln.casefold().startswith("product ") for ln in lines[1:])
-    assert "other accounts" in first
+    assert "other accounts" not in first
     assert "product" in first and "support" in first
 
 
@@ -454,12 +456,12 @@ def test_case_27_lead_with_same_direction_driver():
         }
     )
     paragraph, _ = _paragraph(section)
-    # First driver named after "with" on the child line must be same direction as the line (up).
+    # Same-direction driver leads; offsets follow after "partly offset by".
     child = next(ln for ln in paragraph.splitlines() if ln.startswith("Customer Success increased"))
-    m = re.search(r", with ([^,]+)", child)
-    assert m, child
-    assert "Compensation" in m.group(1)
-    assert child.index("Compensation rising") < child.index("Software falling")
+    assert "Compensation +" in child or "Compensation +$" in child.replace(" ", " ")
+    assert "partly offset by" in child
+    assert child.index("Compensation") < child.index("Software")
+    assert child.index("Compensation") < child.index("partly offset by")
 
 
 def test_case_28_unexplained_noise_what_only_bad_debt_not_in_dept():
@@ -468,13 +470,13 @@ def test_case_28_unexplained_noise_what_only_bad_debt_not_in_dept():
             "comparison": "Jul 2026 vs Jun 2026",
             "comparison_kind": "mom",
             "section_id": "ga",
-            "parent": {"label": "G&A", "current": 900_000, "comparison_amount": 925770, "variance": -25770},
+            "parent": {"label": "G&A", "current": 900_000, "comparison_amount": 926150, "variance": -26150},
             "lines": [
                 {
                     "label": "Finance",
-                    "current": 224720,
+                    "current": 224340,
                     "comparison_amount": 250490,
-                    "variance": -25770,
+                    "variance": -26150,
                     "drivers": [
                         {"label": "Compensation", "variance": -42260},
                         {"label": "Bad Debt", "variance": 16110},
@@ -484,9 +486,15 @@ def test_case_28_unexplained_noise_what_only_bad_debt_not_in_dept():
         }
     )
     paragraph, evidence = _paragraph(section)
-    assert "Bad Debt" not in paragraph
+    # Amount stays in the sentence; a review note may still be queued.
+    assert "Bad Debt" in paragraph
     assert "Finance" in paragraph
-    assert evidence.get("review_queue") or evidence.get("owner_questions")
+    assert "$16.11k" in paragraph
+    queue = evidence.get("review_queue") or evidence.get("standard_package", {}).get("review_queue") or []
+    assert any(
+        "Bad Debt" in str(item.get("message") or item.get("question") or "")
+        for item in queue
+    )
 
 
 def test_case_29_shared_led_by_same_direction_only():
@@ -504,11 +512,13 @@ def test_case_29_shared_led_by_same_direction_only():
         }
     )
     paragraph, _ = _paragraph(section)
-    # A rise is led only by lines that rose.
-    m = re.search(r"Compensation rose[^.]*(?:led by ([^.]+))", paragraph, flags=re.IGNORECASE)
-    if m:
-        assert "Sales" not in m.group(1) or "-" not in m.group(1)
-        assert "Customer Success" in m.group(1)
+    # Every department part is named; offsets follow "partly offset by".
+    shared_line = next(ln for ln in paragraph.splitlines() if ln.lower().startswith("compensation rose"))
+    assert "Customer Success" in shared_line
+    assert "partly offset by" in shared_line
+    assert "Sales" in shared_line and "Marketing" in shared_line
+    # Same-direction leader comes before the offset clause.
+    assert shared_line.index("Customer Success") < shared_line.index("partly offset by")
 
 
 def test_case_30_churn_not_adding_and_no_record_ids():
@@ -576,11 +586,22 @@ def test_case_32_parent_uses_child_records():
         }
     )
     paragraph, evidence = _paragraph(section)
+    # Parent names every department from the child records.
+    assert "Sales and marketing" in paragraph
+    assert "Sales −$119.47k" in paragraph or "Sales -$119.47k" in paragraph.replace("−", "-")
     child = evidence["lines"][0]
-    named = [d["label"] for d in (child.get("ranked") or {}).get("named") or []]
-    if "Compensation" in named and "Sales and marketing" in paragraph:
-        # Parent phrase for Sales should mention compensation when that's the child's driver.
-        assert "Compensation" in paragraph or "compensation" in paragraph.casefold()
+    ranked = child.get("ranked") or {}
+    # Detail publishes only when named + other accounts foot; otherwise it is queued.
+    child_line = next((ln for ln in paragraph.splitlines() if ln.startswith("Sales decreased") or ln.startswith("Sales increased")), "")
+    assert child_line, "What always publishes even when Why does not foot"
+    if ranked.get("tie_gap") is not None and abs(float(ranked["tie_gap"])) >= 0.005:
+        # What-only: no Why drivers in the sentence; gap goes to the queue.
+        assert "Compensation" not in child_line
+        queue = evidence.get("review_queue") or evidence.get("standard_package", {}).get("review_queue") or []
+        assert any("Sales" in str(item.get("message") or "") for item in queue)
+    else:
+        assert "Compensation" in child_line
+        assert "Software" in child_line
 
 
 def test_case_33_tie_check_names_gap():
@@ -636,8 +657,13 @@ def test_case_34_held_line_stays_in_math():
     cs = next(lc for lc in evidence["standard_package"]["line_changes"] if lc["account"] == "Customer Success")
     assert cs["held"] is True
     assert cs["ready"] is False
-    assert "held for review" in paragraph.casefold()
+    # Parent names every department; hold note stays on the queue, not in the sentence.
+    assert "customer success" in paragraph.casefold()
+    assert "marketing" in paragraph.casefold()
+    assert "held for review" not in paragraph.casefold()
     assert "1386" not in paragraph
+    queue = evidence.get("review_queue") or evidence.get("standard_package", {}).get("review_queue") or []
+    assert any("Customer Success" in str(item.get("message") or "") for item in queue)
 
 
 def test_case_35_other_accounts_detects_mapping_error():

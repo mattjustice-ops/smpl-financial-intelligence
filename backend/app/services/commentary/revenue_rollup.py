@@ -371,8 +371,8 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         if variance is not None and base_amount:
             plain.add(float(round(abs(variance / base_amount) * 100, 1)))
         other_accounts = ranked.remainder
-        if other_accounts is not None and abs(other_accounts) < 1:
-            other_accounts = None
+        if other_accounts is not None and abs(other_accounts) < 1e-9:
+            other_accounts = 0.0
         other_parts = [
             {
                 "label": str(item.get("label") or ""),
@@ -454,11 +454,10 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
             item["partly"] = partly
         relationships.append(item)
         ranked_meta = line.get("ranked") or {}
-        # Tiny remainder still ties in evidence; must_name only when prose should cite it.
-        # Standard: state other accounts whenever it isn't zero (not only ≥ floor).
+        # Standard: state other accounts whenever it isn't zero (no dollar floor).
         if (
             line["other_accounts"] is not None
-            and abs(line["other_accounts"]) >= 1
+            and abs(line["other_accounts"]) >= 1e-9
             and not ranked_meta.get("omit_remainder_in_prose")
         ):
             relationships.append(
@@ -1367,7 +1366,7 @@ def _other_accounts_remainder(
         materiality_months=materiality_months,
     )
     rest = ranked.remainder
-    if rest is None or abs(rest) < 1:
+    if rest is None or abs(rest) < 1e-9:
         return None
     return rest
 
@@ -2438,7 +2437,7 @@ def _parent_why_sentence(evidence: dict[str, Any]) -> str:
         sentence += ", with " + _joined_phrases(phrases)
     other = ranked.remainder
     omit = bool(ranked.omit_remainder_in_prose)
-    if other is not None and abs(other) >= 1 and not omit and ranked.named:
+    if other is not None and abs(other) >= 1e-9 and not omit and ranked.named:
         clause = _other_accounts_clause(
             other,
             offsets=bool(ranked.remainder_offsets),
@@ -2515,7 +2514,7 @@ def _line_change_sentence(
     other = _number(line.get("other_accounts"))
     omit = bool(ranked.get("omit_remainder_in_prose"))
     # State whenever non-zero; list the accounts inside the sum.
-    if other is not None and abs(other) >= 1 and not omit and not ranked.get("low_coverage"):
+    if other is not None and abs(other) >= 1e-9 and not omit and not ranked.get("low_coverage"):
         clause = _other_accounts_clause(
             other,
             offsets=bool(ranked.get("remainder_offsets")),
@@ -2657,33 +2656,36 @@ def _kept_paragraph(paragraph: str, evidence: dict[str, Any]) -> str:
 def analyze_revenue_rollup(section: RevenueSectionIn, client: Any | None) -> RevenueRollupResult:
     evidence = build_revenue_evidence(section)
     shown = present_revenue_evidence(evidence)
+
+    def _result(status: str, paragraph: str = "", reason: str = "") -> RevenueRollupResult:
+        # Re-present after writers mutate review_queue / standard_package.
+        final_shown = present_revenue_evidence(evidence)
+        # Preserve any queue attached on the numeric package for the reporting engine.
+        if evidence.get("standard_package"):
+            final_shown["standard_package"] = evidence["standard_package"]
+        if evidence.get("review_queue") is not None:
+            final_shown["review_queue"] = evidence["review_queue"]
+        return RevenueRollupResult(status=status, paragraph=paragraph, reason=reason, evidence=final_shown)
+
     if client is None:
         salvaged = _deterministic_rollup_paragraph(evidence)
         if salvaged:
-            return RevenueRollupResult(status="ai", paragraph=salvaged, evidence=shown)
-        return RevenueRollupResult(
-            status="fallback",
-            reason="No analysis model is configured. Showing the calculated sentence.",
-            evidence=shown,
-        )
+            return _result("ai", salvaged)
+        return _result("fallback", reason="No analysis model is configured. Showing the calculated sentence.")
     try:
         raw = client.generate(system_prompt=ROLLUP_SYSTEM, user_prompt=json.dumps(shown, default=str))
     except (LLMError, Exception):
         salvaged = _deterministic_rollup_paragraph(evidence)
         if salvaged:
-            return RevenueRollupResult(status="ai", paragraph=salvaged, evidence=shown)
-        return RevenueRollupResult(
-            status="fallback",
-            reason="The analysis is unavailable. Showing the calculated sentence.",
-            evidence=shown,
-        )
+            return _result("ai", salvaged)
+        return _result("fallback", reason="The analysis is unavailable. Showing the calculated sentence.")
     paragraph = str(raw.get("paragraph") or "").strip() if isinstance(raw, dict) else ""
     polish_evidence = {**evidence, "require_named_drivers": True}
     ok, reason = check_revenue_paragraph(paragraph, polish_evidence)
     if not ok and paragraph:
         kept = _kept_paragraph(paragraph, evidence)
         if kept:
-            return RevenueRollupResult(status="ai", paragraph=kept, evidence=shown)
+            return _result("ai", kept)
     if not ok and paragraph:
         correction = (
             "The previous paragraph was rejected.\n"
@@ -2701,14 +2703,14 @@ def analyze_revenue_rollup(section: RevenueSectionIn, client: Any | None) -> Rev
             second = str(rewritten.get("paragraph") or "").strip()
             second_ok, second_reason = check_revenue_paragraph(second, polish_evidence)
             if second_ok:
-                return RevenueRollupResult(status="ai", paragraph=_finalize_paragraph(second, evidence), evidence=shown)
+                return _result("ai", _finalize_paragraph(second, evidence))
             kept = _kept_paragraph(second, evidence)
             if kept:
-                return RevenueRollupResult(status="ai", paragraph=kept, evidence=shown)
+                return _result("ai", kept)
             reason = second_reason or reason
     if not ok:
         salvaged = _deterministic_rollup_paragraph(evidence)
         if salvaged:
-            return RevenueRollupResult(status="ai", paragraph=salvaged, evidence=shown)
-        return RevenueRollupResult(status="fallback", reason=reason, evidence=shown)
-    return RevenueRollupResult(status="ai", paragraph=_finalize_paragraph(paragraph, evidence), evidence=shown)
+            return _result("ai", salvaged)
+        return _result("fallback", reason=reason)
+    return _result("ai", _finalize_paragraph(paragraph, evidence))
