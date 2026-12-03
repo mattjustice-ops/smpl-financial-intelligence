@@ -396,6 +396,7 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
             {
                 "label": line.label,
                 "aliases": _aliases(line.label),
+                "account_number": str(getattr(line, "account_number", "") or ""),
                 "current": _number(line.current),
                 "comparison_amount": _number(line.comparison_amount),
                 "variance": variance,
@@ -483,13 +484,14 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
     if parent_variance is not None and counted:
         gap = parent_variance - child_sum
         _track_statement_money(allowed, plain, gap)
-        if abs(gap) >= materiality:
+        # Never publish a plug (parent − children). A real gap is a tie failure.
+        if abs(gap) >= 1:
             relationships.append(
                 {
-                    "kind": "other_accounts",
-                    "label": "Other revenue" if (section.section_id or "revenue") == "revenue" else "Remainder",
+                    "kind": "tie_gap",
+                    "label": str((section.parent.label if section.parent else None) or section.section_id or "parent"),
                     "amount": gap,
-                    "must_name": True,
+                    "must_name": False,
                 }
             )
 
@@ -1891,8 +1893,18 @@ def _without_unknown_customers(paragraph: str, evidence: dict[str, Any]) -> str:
     return cleaned if ok else ""
 
 
-def _other_accounts_clause(amount: float, *, offsets: bool = False) -> str:
-    """Remainder phrase — with / partly offset by — never '$X is in other accounts' alone after with."""
+def _other_accounts_clause(
+    amount: float,
+    *,
+    offsets: bool = False,
+    parts: list[dict[str, Any]] | None = None,
+) -> str:
+    """Remainder phrase — sum of unnamed parts, listing what is inside."""
+    from app.services.commentary.standard_writer import other_accounts_prose
+
+    clause = other_accounts_prose(amount, parts, offsets=offsets)
+    if clause:
+        return clause
     money = _money_phrase(abs(amount)).lstrip("-")
     if offsets:
         return f"partly offset by {money} in other accounts"
@@ -2003,7 +2015,7 @@ def _with_missing_other_accounts(paragraph: str, evidence: dict[str, Any]) -> st
         amount = _number(item.get("amount")) or 0.0
         if _amount_named(text, amount) and _OTHER_ACCOUNTS_WORD.search(text):
             continue
-        clause = _other_accounts_clause(amount)
+        clause = _other_accounts_clause(amount, parts=list(item.get("parts") or []))
         label = str(item.get("label") or "").strip()
         placed = False
         for index, block in enumerate(blocks):
@@ -2011,11 +2023,16 @@ def _with_missing_other_accounts(paragraph: str, evidence: dict[str, Any]) -> st
                 if _amount_named(block, amount) and _OTHER_ACCOUNTS_WORD.search(block):
                     placed = True
                     break
-                blocks[index] = block.rstrip(".") + f", with {clause}."
+                prefix = ", " if clause.startswith("partly offset") else ", with "
+                blocks[index] = block.rstrip(".") + f"{prefix}{clause}."
                 placed = True
                 break
         if not placed:
-            blocks[0] = blocks[0].rstrip(".") + f", with {clause}."
+            # Parent residual plugs are not allowed; only attach to a matching child line.
+            if label.casefold() in {"other revenue", "remainder"}:
+                continue
+            prefix = ", " if clause.startswith("partly offset") else ", with "
+            blocks[0] = blocks[0].rstrip(".") + f"{prefix}{clause}."
         text = "\n".join(blocks)
     ok, _reason = check_revenue_paragraph(text, evidence)
     return _finalize_paragraph(text, evidence) if ok else ""
@@ -2367,14 +2384,20 @@ def _parent_why_sentence(evidence: dict[str, Any]) -> str:
     sentence = f"{label} {direction} {_money_phrase(abs(variance)).lstrip('-')}"
     if current is not None and direction in {"increased", "decreased"}:
         sentence += f" to {_money_phrase(current).lstrip('-')}"
-    # Rank children through the shared ranker (contribution/variance as parts).
+    # Rank children through the shared ranker (contribution when present, else variance).
+    lines_by_label = {str(l.get("label") or ""): l for l in evidence.get("lines") or []}
     child_parts = []
     for item in evidence.get("relationships") or []:
         if item.get("kind") not in {"with_total", "offset"}:
             continue
-        amount = _number(item.get("variance"))
         child = str(item.get("label") or "").strip()
-        if not child or amount is None:
+        if not child:
+            continue
+        line = lines_by_label.get(child) or {}
+        amount = _number(line.get("contribution"))
+        if amount is None:
+            amount = _number(item.get("variance"))
+        if amount is None:
             continue
         child_parts.append(
             {
@@ -2392,6 +2415,9 @@ def _parent_why_sentence(evidence: dict[str, Any]) -> str:
         materiality=_number(evidence.get("materiality")) or MATERIALITY_DEFAULT,
         materiality_months=int(evidence.get("materiality_months") or 1),
     )
+    if ranked.tie_gap is not None and abs(float(ranked.tie_gap)) >= 1:
+        # Don't publish when named + other_accounts ≠ parent change.
+        return ""
     phrases: list[str] = []
     for item in ranked.named:
         amount = _number(item.get("variance")) or 0.0
@@ -2410,6 +2436,18 @@ def _parent_why_sentence(evidence: dict[str, Any]) -> str:
             )
     if phrases:
         sentence += ", with " + _joined_phrases(phrases)
+    other = ranked.remainder
+    omit = bool(ranked.omit_remainder_in_prose)
+    if other is not None and abs(other) >= 1 and not omit and ranked.named:
+        clause = _other_accounts_clause(
+            other,
+            offsets=bool(ranked.remainder_offsets),
+            parts=list(ranked.unnamed or []),
+        )
+        if ranked.remainder_offsets:
+            sentence += f", {clause}"
+        else:
+            sentence += f", with {clause}"
     return sentence + "."
 
 
@@ -2459,6 +2497,9 @@ def _line_change_sentence(
                 sentence += f" from {_money_phrase(base_value).lstrip('-')}"
     driver_why = _driver_why_clause(line, materiality=materiality)
     ranked = line.get("ranked") or {}
+    if ranked.get("tie_gap") is not None and abs(float(ranked["tie_gap"])) >= 1:
+        # Named + other_accounts must equal the line; otherwise withhold the sentence.
+        return ""
     if driver_why:
         if ranked.get("low_coverage"):
             sentence += f", with {driver_why}"
@@ -2473,8 +2514,13 @@ def _line_change_sentence(
         sentence = sentence.rstrip(".")
     other = _number(line.get("other_accounts"))
     omit = bool(ranked.get("omit_remainder_in_prose"))
-    if other is not None and abs(other) >= materiality and not omit and not ranked.get("low_coverage"):
-        clause = _other_accounts_clause(other, offsets=bool(ranked.get("remainder_offsets")))
+    # State whenever non-zero; list the accounts inside the sum.
+    if other is not None and abs(other) >= 1 and not omit and not ranked.get("low_coverage"):
+        clause = _other_accounts_clause(
+            other,
+            offsets=bool(ranked.get("remainder_offsets")),
+            parts=list(line.get("other_accounts_parts") or ranked.get("unnamed") or []),
+        )
         if ranked.get("remainder_offsets"):
             sentence += f", {clause}"
         else:
