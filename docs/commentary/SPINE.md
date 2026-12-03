@@ -1,0 +1,109 @@
+# Commentary spine — Campfire floor → complete Why product
+
+Variance commentary in the reporting engine that is Why-outcome driven and founded in truth. It is the single source for **Executive Discussion** and **Executive Summary**. PowerPoint / Excel export stays out until Milestone 2’s product gate is green.
+
+| Milestone | Meaning |
+|---|---|
+| **M1** | Campfire-equivalent floor — necessary, not sufficient |
+| **M2** | Completed product — desired Why outcome |
+
+**Process:** one goal = one branch. Build only the current rung. Merge (or abandon) before climbing. Full branch set exists from day one so the climb is visible.
+
+**Active rung:** see [CURRENT.md](CURRENT.md).
+
+```mermaid
+flowchart TD
+  subgraph m1 [Milestone1_CampfireFloor]
+    a0[m1_g0_ties]
+    a1[m1_g1_coverage]
+    a2[m1_g2_gl_level]
+    a3[m1_g3_txn_comparison]
+    a4[m1_g4_counterparty_tags]
+    a5[m1_g5_sentence_patterns]
+    a6[m1_g6_direction_honesty]
+    a7[m1_g7_campfire_gate]
+    a0 --> a1 --> a2 --> a3 --> a4 --> a5 --> a6 --> a7
+  end
+  subgraph m2 [Milestone2_CompleteWhyProduct]
+    b0[m2_g0_evidence_webs]
+    b1[m2_g1_labor_why]
+    b2[m2_g2_opex_vendor_why]
+    b3[m2_g3_revenue_arr_why]
+    b4[m2_g4_operational_facts]
+    b5[m2_g5_integrity_continuity]
+    b6[m2_g6_material_escalation]
+    b7[m2_g7_review_queue]
+    b8[m2_g8_multi_comparison]
+    b9[m2_g9_exec_tabs]
+    b10[m2_g10_product_gate]
+    b0 --> b1 --> b2 --> b3 --> b4 --> b5 --> b6 --> b7 --> b8 --> b9 --> b10
+  end
+  m1 --> m2
+```
+
+---
+
+## Milestone 1 done-when (Campfire floor)
+
+On **two closes**, income statement first:
+
+1. Flag rule `$10,000 or 10%`: every line that trips either has a comment; every line that trips neither has none.
+2. Named pieces + remainder foot the line change exactly.
+3. Counterparties are real payees/customers, or an explicit **uncoded** bucket — never department/channel strings as vendors.
+4. Transaction labels where they apply: **new / gone / up / down / credit**, with amounts and counts when journals exist.
+5. Tags/events nameable across accounts when present.
+6. Uncoded / missing mapping is stated, never guessed.
+7. Board prose: no questions, no speculative hedges (queue only).
+8. Automated Campfire gate green — see [gates/M1_CAMPFIRE_GATE.md](gates/M1_CAMPFIRE_GATE.md). Reference workbook: [reference/Flux_Analysis_Sep_2026_vs_Oct_2026_Campfire_LLC_USD.xlsx](reference/Flux_Analysis_Sep_2026_vs_Oct_2026_Campfire_LLC_USD.xlsx).
+
+Do **not** copy Campfire’s “may reflect…” / “Confirm whether…” hedges into board prose.
+
+## Milestone 2 done-when (completed product)
+
+1. Every material driver on a flagged line has a Why from an attached evidence web, or a precise review-queue item naming the missing feed — never silence, never invention.
+2. Compensation/labor, software/vendor OpEx, and subscription/ARR each have a defined Why path that foots.
+3. Operational facts appear only when loaded and tied to the dollars.
+4. Close vs rewritten-history mismatches are integrity/continuity, not fake ops narrative.
+5. Same engine on MoM and at least budget (then forecast/YoY).
+6. Executive Discussion + Summary consume this commentary only.
+7. Product gate green on two closes — see [gates/M2_PRODUCT_GATE.md](gates/M2_PRODUCT_GATE.md).
+
+---
+
+## Milestone 1 branches
+
+| Branch | Goal | Done-when (short) |
+|---|---|---|
+| `spine/m1-g0-ties` | Numbers foot | Sentences foot; contribution on identity walks; Missing/Tied accepts `$k` and whole dollars. **#704 landed on main** — verify live, then climb. |
+| `spine/m1-g1-coverage-materiality` | Coverage `$10k or 10%` | Shared flag; other-accounts = sum of sub-threshold parts; comment XOR silence. |
+| `spine/m1-g2-gl-working-level` | GL working level | Author at GL (or account×dept); rollups sum upward. |
+| `spine/m1-g3-txn-comparison` | Transaction comparison | new/gone/up/down/credit + counts; foots by construction. |
+| `spine/m1-g4-counterparty-tags` | Counterparty + tags | Real payees; blanks→uncoded; tags on flux. |
+| `spine/m1-g5-sentence-patterns` | Sentence patterns | Finding patterns; driven by / partially offset by; vendors in brackets when named. |
+| `spine/m1-g6-direction-honesty` | Direction honesty | No false `increased $X to $Y`. |
+| `spine/m1-g7-campfire-gate` | Campfire gate | Fixture + two-close regression; **M1 cannot close without this**. |
+
+Do not start M2 implementation until **m1-g7** is green (except tiny M1 unblockers).
+
+## Milestone 2 branches
+
+| Branch | Goal | Done-when (short) |
+|---|---|---|
+| `spine/m2-g0-evidence-webs` | Evidence webs registry | Map feeds → driver kinds; cite only attached webs; else queue with feed id. |
+| `spine/m2-g1-labor-why` | Labor / compensation Why | Bridge bars that foot, or precise queue. |
+| `spine/m2-g2-opex-vendor-why` | OpEx vendor / software Why | Top counterparties (+ usage when loaded). |
+| `spine/m2-g3-revenue-arr-why` | Revenue / ARR / customer Why | ARR foots or clear queue; customers on right lines. |
+| `spine/m2-g4-operational-facts` | Operational facts | Counts/rates/usage only when loaded and supporting dollars. |
+| `spine/m2-g5-integrity-continuity` | Integrity / continuity | Hist vs close mismatches disclosed honestly. |
+| `spine/m2-g6-material-escalation` | Material escalation | When Campfire txn comment is enough vs when M2 webs must fire. |
+| `spine/m2-g7-review-queue` | Review queue as product | Board prose question-free; queue actionable. |
+| `spine/m2-g8-multi-comparison` | Multi-comparison | Same rules on MoM + budget (then forecast/YoY). |
+| `spine/m2-g9-exec-tabs` | Exec Discussion + Summary | Tabs consume this engine only. |
+| `spine/m2-g10-product-gate` | Product acceptance gate | **Closes the spine** for variance commentary product. |
+
+---
+
+## After M2 product gate
+
+- PPTX / Excel MD&A commentary as a quality surface
+- No wholesale “Claude Step 2” rewrite outside these rungs
