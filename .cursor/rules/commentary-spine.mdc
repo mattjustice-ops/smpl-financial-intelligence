@@ -1,0 +1,22 @@
+---
+description: Commentary program spine — one goal branch at a time through Campfire floor then complete Why product
+alwaysApply: true
+---
+
+# Commentary spine
+
+Canonical program doc: `docs/commentary/SPINE.md`. Active rung: `docs/commentary/CURRENT.md`.
+
+## Required on every commentary task
+
+1. Name the current goal branch (`spine/m1-g*` or `spine/m2-g*`) from `CURRENT.md`.
+2. Work only that rung’s done-when. Refuse scope from later rungs (especially M2 before `m1-g7` is green).
+3. One goal = one branch. No multi-goal “Claude dump” PRs.
+4. Board prose: no questions and no speculative hedges; owner questions go to the review queue only.
+5. Named dollars must foot; other-accounts is the sum of unnamed parts, never a plug.
+6. Do not call the product done at Milestone 1 (Campfire floor). Milestone 2 is the completed Why product.
+
+## Gates
+
+- M1: `docs/commentary/gates/M1_CAMPFIRE_GATE.md`
+- M2: `docs/commentary/gates/M2_PRODUCT_GATE.md`
