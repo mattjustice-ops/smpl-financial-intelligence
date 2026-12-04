@@ -115,9 +115,9 @@ def test_mda_package_uses_balances_and_whole_dollars() -> None:
     income = {row["nid"]: row for row in mom["views"]["IS"]["rows"]}
     gross = income["gross_profit"]
     assert gross["fu"] == "F"
-    assert "rose $10" in gross["text"]
-    assert "higher revenue (+$20)" in gross["text"]
-    assert "higher cost of revenue" in gross["text"]
+    assert "increased $10" in gross["text"]
+    assert "driven by" in gross["text"] and "revenue +$20" in gross["text"]
+    assert "partly offset by" in gross["text"] and "cost of revenue" in gross["text"]
     cost = income["cogs"]
     assert cost["fu"] == "U"
     assert income["interest"]["fu"] == ""
@@ -153,7 +153,8 @@ def test_accepted_analysis_is_the_workbook_line():
     income = {row["nid"]: row for row in mom["views"]["IS"]["rows"]}
     text = income["cogs"]["text"]
     assert text == "Cost of revenue increased $7.40m. Hosting · Compute rose, and Support · Tools rose $4.25k."
-    assert "rose $10" in income["gross_profit"]["text"]
+    assert "increased $10" in income["gross_profit"]["text"]
+    assert "driven by" in income["gross_profit"]["text"]
     assert "Ignore this." not in text
     yoy = next(item for item in built["comparisons"] if item["key"] == "YOY")
     yoy_cash = next(row for row in yoy["views"]["BS"]["rows"] if row["nid"] == "cash")
@@ -176,7 +177,7 @@ def test_ebitda_and_pretax_name_the_lines_above_them():
     built = build_mda_package(package, ts=ts, history=history, entity_name="Acme Analytics")
     mom = next(item for item in built["comparisons"] if item["key"] == "MOM")
     rows = {row["nid"]: row for row in mom["views"]["IS"]["rows"]}
-    assert "higher gross profit" in rows["ebitda"]["text"]
+    assert "gross profit" in rows["ebitda"]["text"] and "driven by" in rows["ebitda"]["text"]
     assert "operating expenses" in rows["ebitda"]["text"]
     assert "operating income" in rows["pretax"]["text"]
     assert "interest" in rows["pretax"]["text"]
@@ -461,9 +462,12 @@ def test_deck_rollup_keeps_depth_one_lines_and_material_children() -> None:
     ts = {"Actual": {"is": {}, "bs": {}, "cfs": {}, "gl_rollup": trees_by_period(rows, department_aliases=OPEX_LINE_BY_DEPARTMENT)}}
     rollup = income_rollup_lines(ts, close="2026-06")
     labels = [row["label"] for row in rollup["mom"]["lines"]]
+    commentaries = [row.get("commentary") or "" for row in rollup["mom"]["lines"]]
     assert any(label.startswith("Finance") for label in labels)
     assert any(label.startswith("G&A") for label in labels)
-    assert any("Cloud Hosting" in label for label in labels)
+    # Depth-1 is department (Engineering); Cloud Hosting appears in that dept commentary.
+    assert any(label.startswith("Engineering") for label in labels)
+    assert any("Cloud Hosting" in text for text in commentaries)
     assert any(label == "Uber" for label in labels)
     assert all(label != "Cafe" for label in labels)
     assert rollup["budget"]["lines"] == []
@@ -474,6 +478,7 @@ def _blob(sections: dict | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         status="COMPLETE",
         sections_json=dict(sections or {"kpis": True}),
+        metadata_json={},
         built_at=datetime.now(timezone.utc),
         updated_at=None,
     )

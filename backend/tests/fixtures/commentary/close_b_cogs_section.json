@@ -1,0 +1,74 @@
+{
+  "comparison": "Aug 2026 vs Jul 2026",
+  "comparison_kind": "mom",
+  "section_id": "cogs",
+  "period": "2026-08",
+  "materiality": 10000,
+  "parent": {
+    "label": "Cost of revenue",
+    "current": 1949480,
+    "comparison_amount": 1900000,
+    "variance": 49480
+  },
+  "lines": [
+    {
+      "label": "Engineering",
+      "department": "Engineering",
+      "current": 1550000,
+      "comparison_amount": 1500000,
+      "variance": 50000,
+      "drivers": [{"label": "Cloud Hosting", "variance": 50000}]
+    },
+    {
+      "label": "Customer Success",
+      "department": "Customer Success",
+      "current": 185000,
+      "comparison_amount": 182230,
+      "variance": 2770,
+      "drivers": [{"label": "Compensation", "variance": 2770}]
+    },
+    {
+      "label": "Support",
+      "department": "Support",
+      "current": 147500,
+      "comparison_amount": 147000,
+      "variance": 500,
+      "drivers": []
+    },
+    {
+      "label": "Product",
+      "department": "Product",
+      "current": 67500,
+      "comparison_amount": 71290,
+      "variance": -3790,
+      "drivers": [{"label": "Vendor Expense", "variance": -3790}]
+    }
+  ],
+  "events": [
+    {
+      "bucket": "Vendor",
+      "customer": "CloudSpire Hosting",
+      "amount": 42000,
+      "department": "Engineering",
+      "account_label": "Cloud Hosting",
+      "event_kind": "vendor_spend",
+      "prior_amount": 0,
+      "current_amount": 42000,
+      "tx_count": 8,
+      "prior_tx_count": 0,
+      "tag": "hosting"
+    },
+    {
+      "bucket": "Vendor",
+      "customer": "",
+      "amount": 8000,
+      "department": "Engineering",
+      "account_label": "Cloud Hosting",
+      "event_kind": "vendor_spend",
+      "prior_amount": 0,
+      "current_amount": 8000,
+      "tx_count": 2,
+      "prior_tx_count": 0
+    }
+  ]
+}

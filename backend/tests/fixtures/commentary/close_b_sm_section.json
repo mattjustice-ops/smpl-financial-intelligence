@@ -1,0 +1,71 @@
+{
+  "comparison": "Aug 2026 vs Jul 2026",
+  "comparison_kind": "mom",
+  "section_id": "sm",
+  "period": "2026-08",
+  "materiality": 10000,
+  "parent": {
+    "label": "Sales and marketing",
+    "current": 2199410,
+    "comparison_amount": 2140000,
+    "variance": 59410
+  },
+  "lines": [
+    {
+      "label": "6140 Stock-Based Compensation",
+      "department": "Customer Success",
+      "account_number": "6140",
+      "current": 40000,
+      "comparison_amount": 6500,
+      "variance": 33500
+    },
+    {
+      "label": "6210 Sales Commissions - Expensed",
+      "department": "Customer Success",
+      "account_number": "6210",
+      "current": 160000,
+      "comparison_amount": 133860,
+      "variance": 26140
+    },
+    {
+      "label": "6100 Base Salaries",
+      "department": "Sales",
+      "account_number": "6100",
+      "current": 410000,
+      "comparison_amount": 420330,
+      "variance": -10330
+    },
+    {
+      "label": "6300 Paid Search",
+      "department": "Marketing",
+      "account_number": "6300",
+      "current": 140000,
+      "comparison_amount": 126220,
+      "variance": 13780
+    },
+    {
+      "label": "6320 Events and Webinars",
+      "department": "Marketing",
+      "account_number": "6320",
+      "current": 40000,
+      "comparison_amount": 43680,
+      "variance": -3680
+    }
+  ],
+  "events": [
+    {
+      "bucket": "Vendor",
+      "customer": "Google",
+      "amount": 13780,
+      "department": "Marketing",
+      "account_number": "6300",
+      "account_label": "6300 Paid Search",
+      "event_kind": "vendor_spend",
+      "prior_amount": 10000,
+      "current_amount": 23780,
+      "tx_count": 6,
+      "prior_tx_count": 4,
+      "tag": "paid search"
+    }
+  ]
+}

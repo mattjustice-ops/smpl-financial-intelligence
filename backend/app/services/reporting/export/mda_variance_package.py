@@ -44,7 +44,8 @@ _TOTAL = frozenset({"net_income", "total_assets", "total_liabilities", "total_le
 _STRONG = frozenset({"gross_profit", "total_opex", "net_change", "cfo"})
 _KPI_ROLES = ("revenue", "gross_profit", "total_opex", "net_income")
 _MULTI = frozenset({"qoq", "yoy", "ytd"})
-_CENTS = re.compile(r"\d+\.\d{2}")
+# Reject bare cent precision ($1,234.56) — allow Campfire $94.19k / $1.90m.
+_CENTS = re.compile(r"\$[\d,]+\.\d{2}(?![kmKM])")
 
 
 def _slug(entity: str) -> str:
@@ -527,33 +528,41 @@ def _paragraph(label: str, cur, cmp, drivers: list[dict], period_name: str) -> s
     shown = _shown(var)
     if shown == 0:
         return f"{label} was unchanged vs {period_name}."
-    verb = "rose" if shown > 0 else "fell"
+    verb = "increased" if shown > 0 else "decreased"
     amount = _fmt(abs(shown))
+    ending = _ending_balance_bit(var, cur, cmp)
     if cmp == 0:
-        sentence = f"{label} {verb} {amount} vs {period_name}"
+        sentence = f"{label} {verb} {amount}{ending}"
+        if not ending:
+            sentence += f" vs {period_name}"
     else:
         pct = abs(var) / abs(cmp) * 100
-        sentence = f"{label} {verb} {amount} ({pct:.1f}%) vs {period_name}"
+        sentence = f"{label} {verb} {amount} ({pct:.1f}%){ending}"
+        if not ending:
+            sentence += f" vs {period_name}"
     named = [driver for driver in drivers if driver["label"] != "other items" and driver["shown"]]
     other = next((driver for driver in drivers if driver["label"] == "other items" and driver["shown"]), None)
     if not named:
         return sentence + "."
     same = [driver for driver in named if (driver["exact"] > 0) == (shown > 0)]
     offset = [driver for driver in named if driver not in same]
-    bits = []
-    if same:
-        bits.append(_join(_piece(driver) for driver in same))
-    if offset:
-        bits.append("partly offset by " + _join(_piece(driver) for driver in offset))
-    sentence += ": " + ", ".join(bits)
+    if same and offset:
+        sentence += ", driven by " + _join(_piece(driver) for driver in same)
+        sentence += ", partly offset by " + _join(_piece(driver) for driver in offset)
+    elif same:
+        sentence += ", driven by " + _join(_piece(driver) for driver in same)
+    elif offset:
+        sentence += ", partly offset by " + _join(_piece(driver) for driver in offset)
     if other:
-        sentence += f"; other items ({_signed(other['shown'])})"
+        if (other["shown"] > 0) != (shown > 0):
+            sentence += f", partly offset by {_fmt(abs(other['shown']))} in other accounts"
+        else:
+            sentence += f" and {_fmt(abs(other['shown']))} in other accounts"
     return sentence + "."
 
 
 def _piece(driver: dict) -> str:
-    word = "higher" if driver["raw"] > 0 else "lower"
-    return f"{word} {driver['label']} ({_signed(driver['shown'])})"
+    return f"{driver['label']} {_signed(driver['shown'])}"
 
 
 def _join(parts) -> str:
@@ -829,12 +838,51 @@ def _shown(cents: int) -> int:
 
 
 def _fmt(cents: int) -> str:
-    return f"${abs(int(round(cents / 100.0))):,}"
+    """Campfire-floor prose dollars ($1.90m / $94.19k / $537) — m1-g7 MVP voice."""
+    dollars = abs(float(cents) / 100.0)
+    if dollars >= 1_000_000:
+        return f"${dollars / 1_000_000:.2f}m"
+    if dollars >= 1_000:
+        return f"${dollars / 1_000:.2f}k"
+    # Whole dollars under $1k (avoid $10.00, which the export cleaner treats as noise).
+    return f"${int(round(dollars)):,}"
 
 
 def _signed(cents: int) -> str:
-    number = _fmt(cents)
-    return f"+{number}" if cents > 0 else f"−{number}"
+    number = _fmt(abs(cents))
+    if cents > 0:
+        return f"+{number}"
+    if cents < 0:
+        return f"−{number}"
+    return number
+
+
+def _ending_balance_bit(var_cents: int, cur, cmp) -> str:
+    """m1-g6/g7: only state to $Y when ending agrees with the verb and prior.
+
+    cur/cmp/var_cents are integer cents in this module.
+    """
+    if cur is None or cmp is None:
+        return ""
+    try:
+        current = float(cur) / 100.0
+        prior = float(cmp) / 100.0
+        variance = float(var_cents) / 100.0
+    except (TypeError, ValueError):
+        return ""
+    if abs(current) < 1e-9:
+        return ""
+    if abs((prior + variance) - current) >= 1.0:
+        return ""
+    if variance >= 0 and current + 0.005 < prior:
+        return ""
+    if variance < 0 and current - 0.005 > prior:
+        return ""
+    if (prior < 0 <= current) or (current < 0 <= prior):
+        return ""
+    if current < 0:
+        return ""
+    return " to " + _fmt(int(round(current * 100)))
 
 
 def _sign(family: str, nid: str) -> str:
