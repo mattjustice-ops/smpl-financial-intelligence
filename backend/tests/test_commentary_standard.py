@@ -230,10 +230,19 @@ def test_metro_gone_only_on_rent_not_other_ga_prose():
         }
     )
     paragraph, _evidence = _paragraph(section)
-    rent_line = next(ln for ln in paragraph.splitlines() if ln.startswith("6510 Rent"))
-    other_line = next(ln for ln in paragraph.splitlines() if ln.startswith("6530 Other"))
-    assert "Metro Facility Services" in rent_line
-    assert "Metro Facility Services" not in other_line
+    # account×dept publish: one G&A department sentence — not a per-GL dump.
+    assert not any(ln.startswith("6510 Rent") for ln in paragraph.splitlines())
+    assert not any(ln.startswith("6530 Other") for ln in paragraph.splitlines())
+    ga_line = next(ln for ln in paragraph.splitlines() if ln.startswith("G&A "))
+    assert "Metro Facility Services" in ga_line
+    assert paragraph.casefold().count("metro facility services") == 1
+    assert "Rent and Facilities" in ga_line
+    # Finding nests under Rent, not under Other G&A.
+    rent_i = ga_line.index("Rent and Facilities")
+    metro_i = ga_line.index("Metro Facility Services")
+    other_i = ga_line.index("Other G&A") if "Other G&A" in ga_line else len(ga_line)
+    assert rent_i < metro_i
+    assert "[" in ga_line[rent_i:metro_i + 40] or metro_i < other_i
 
 
 def test_account_x_dept_line_ids_do_not_collide():
@@ -1086,6 +1095,125 @@ def test_m1_g3_package_stamps_move_labels_and_foots():
 
 
 # --- m1-g5: sentence patterns (driven by / partly offset by / vendor brackets) ---
+def test_m1_g5_account_x_dept_publishes_department_not_gl_dump():
+    """S&M-shaped grain: section → departments → footed GL drivers (no CoA crawl)."""
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "sm",
+            "period": "2026-07",
+            "materiality": 10000,
+            "parent": {
+                "label": "Sales and marketing",
+                "current": 2_140_000,
+                "comparison_amount": 1_833_270,
+                "variance": 306_730,
+            },
+            "lines": [
+                {
+                    "label": "6140 Stock-Based Compensation",
+                    "department": "Customer Success",
+                    "account_number": "6140",
+                    "current": 6_500,
+                    "comparison_amount": -312_490,
+                    "variance": 318_990,
+                },
+                {
+                    "label": "6210 Sales Commissions - Expensed",
+                    "department": "Customer Success",
+                    "account_number": "6210",
+                    "current": 133_860,
+                    "comparison_amount": 10_590,
+                    "variance": 123_270,
+                },
+                {
+                    "label": "6100 Base Salaries",
+                    "department": "Customer Success",
+                    "account_number": "6100",
+                    "current": 202_990,
+                    "comparison_amount": 216_250,
+                    "variance": -13_260,
+                },
+                {
+                    "label": "6100 Base Salaries",
+                    "department": "Sales",
+                    "account_number": "6100",
+                    "current": 420_330,
+                    "comparison_amount": 536_880,
+                    "variance": -116_550,
+                },
+                {
+                    "label": "6140 Stock-Based Compensation",
+                    "department": "Sales",
+                    "account_number": "6140",
+                    "current": 15_880,
+                    "comparison_amount": 72_000,
+                    "variance": -56_120,
+                },
+                {
+                    "label": "6200 Sales Commissions",
+                    "department": "Sales",
+                    "account_number": "6200",
+                    "current": 146_340,
+                    "comparison_amount": 68_290,
+                    "variance": 78_050,
+                },
+                {
+                    "label": "6140 Stock-Based Compensation",
+                    "department": "Marketing",
+                    "account_number": "6140",
+                    "current": 7_770,
+                    "comparison_amount": 30_660,
+                    "variance": -22_890,
+                },
+                {
+                    "label": "6300 Paid Search",
+                    "department": "Marketing",
+                    "account_number": "6300",
+                    "current": 126_220,
+                    "comparison_amount": 106_240,
+                    "variance": 19_980,
+                },
+                {
+                    "label": "6320 Events and Webinars",
+                    "department": "Marketing",
+                    "account_number": "6320",
+                    "current": 43_680,
+                    "comparison_amount": 56_400,
+                    "variance": -12_720,
+                },
+                {
+                    "label": "6340 Partner Marketing",
+                    "department": "Marketing",
+                    "account_number": "6340",
+                    "current": 57_540,
+                    "comparison_amount": 69_560,
+                    "variance": -12_020,
+                },
+            ],
+        }
+    )
+    paragraph, _ = _paragraph(section)
+    lines = [ln for ln in paragraph.splitlines() if ln.strip()]
+    assert lines[0].startswith("Sales and marketing")
+    assert "driven by" in lines[0] and "Customer Success" in lines[0]
+    assert "partly offset by" in lines[0]
+    # No per-GL What lines.
+    assert not any(ln.startswith("6140 ") for ln in lines)
+    assert not any(ln.startswith("6100 ") for ln in lines)
+    assert not any(ln.startswith("6300 ") for ln in lines)
+    cs = next(ln for ln in lines if ln.startswith("Customer Success "))
+    sales = next(ln for ln in lines if re.match(r"^Sales (rose|fell) ", ln))
+    mkt = next(ln for ln in lines if ln.startswith("Marketing "))
+    assert "driven by" in cs and "Stock-Based Compensation" in cs
+    assert "Sales Commissions - Expensed" in cs
+    assert "driven by" in sales and "Base Salaries" in sales
+    assert "partly offset by" in sales and "Sales Commissions" in sales
+    assert "Paid Search" in mkt or "partly offset by" in mkt
+    assert len(lines) <= 5  # parent + ≤3 departments (+ optional shared)
+
+
 def test_m1_g5_driven_by_and_vendor_brackets():
     section = RevenueSectionIn.model_validate(
         {

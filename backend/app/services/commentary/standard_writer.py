@@ -1,8 +1,9 @@
 """Top-down section prose from StandardPackage (never invents Level-5 causes).
 
 Board prose never contains questions or placeholders. Owner questions live on
-the review queue only. m1-g5 may nest named vendor findings in brackets under
-the driver they explain (Campfire finding pattern).
+the review queue only. m1-g5 sentence patterns: section → department (or line)
+→ footed drivers with driven by / partly offset by; named vendor findings nest
+in brackets under the driver they explain — never a CoA dump of every GL line.
 """
 
 from __future__ import annotations
@@ -16,10 +17,11 @@ from app.services.commentary.standard_checks import (
 )
 from app.services.commentary.standard_events import classify_txn_move, txn_comparison_bit
 from app.services.commentary.standard_package import (
+    DRIVER_SHARE_OF_LINE,
     UNCODED_COUNTERPARTY,
     is_placeholder_counterparty,
 )
-from app.services.commentary.why_rank import MEASURE_ARR
+from app.services.commentary.why_rank import MEASURE_ARR, rank_why, trips_materiality
 
 
 def money(amount: float, *, signed: bool = False) -> str:
@@ -295,6 +297,13 @@ def board_line_label(lc: dict[str, Any]) -> str:
     return account
 
 
+def _gl_driver_label(account: str) -> str:
+    """Account title for department sentences — drop leading CoA number when present."""
+    label = (account or "").strip()
+    stripped = re.sub(r"^\d{3,5}\s+", "", label).strip()
+    return stripped or label
+
+
 def write_standard_paragraph(evidence: dict[str, Any]) -> str:
     """Section lede → linked stories → relevant detail; questions stay on the queue."""
     package = evidence.get("standard_package") or {}
@@ -346,6 +355,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         if dept and dept.casefold() != acct.casefold():
             dept_totals[dept] = dept_totals.get(dept, 0.0) + _effect_preview(lc)
 
+    account_x_dept = bool(dept_totals)
     if dept_totals:
         all_amount_lines = [
             {"account": dept, "amount": total, "department": dept}
@@ -354,17 +364,34 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
     else:
         all_amount_lines = sorted(raw_amount_lines, key=lambda lc: abs(_num(lc.get("amount")) or 0), reverse=True)
 
-    # Board detail: every relevant GL / line gets at least What (held/blocked → What-only).
-    detail_lines = [
-        lc
-        for lc in line_changes
-        if lc.get("relevant") and _num(lc.get("amount")) is not None
-    ]
-    detail_lines.sort(key=lambda lc: abs(_num(lc.get("amount")) or 0), reverse=True)
+    # Board detail: account×dept grain publishes department sentences (GL accounts
+    # are drivers). Otherwise each relevant line gets a sentence (held → What-only).
+    gl_by_dept: dict[str, list[dict[str, Any]]] = {}
+    if account_x_dept:
+        for lc in raw_amount_lines:
+            dept = str(lc.get("department") or "").strip()
+            acct = str(lc.get("account") or "").strip()
+            if dept and dept.casefold() != acct.casefold():
+                gl_by_dept.setdefault(dept, []).append(lc)
+        detail_lines = []
+    else:
+        detail_lines = [
+            lc
+            for lc in line_changes
+            if lc.get("relevant") and _num(lc.get("amount")) is not None
+        ]
+        detail_lines.sort(key=lambda lc: abs(_num(lc.get("amount")) or 0), reverse=True)
 
     blocks: list[str] = []
     shared_said: set[str] = set()
     review_queue = list(package.get("review_queue") or [])
+    settings = package.get("settings") or {}
+    materiality = float(
+        settings.get("materiality")
+        or evidence.get("materiality")
+        or 10_000.0
+    )
+    share_setting = float(settings.get("driver_share_of_line") or DRIVER_SHARE_OF_LINE)
 
     def _queue(kind: str, line_change_id: str, message: str, amount: float | None = None) -> None:
         review_queue.append(
@@ -472,7 +499,10 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
 
     # Shared driver/event once — every department part with its amount (same tie rule).
     # If parts do not foot, publish What-only and queue the gap.
+    # account×dept grain: drivers live inside department sentences (no shared CoA dump).
     for key, rows in shared.items():
+        if account_x_dept:
+            break
         if len(rows) < 2:
             continue
         total = sum(float(r.get("amount") or 0) for r in rows)
@@ -541,6 +571,136 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         else:
             blocks.append(candidate)
         shared_said.add(key)
+
+    # m1-g5: account×dept → one sentence per material department; GL accounts are drivers.
+    if account_x_dept:
+        for dept, total in sorted(dept_totals.items(), key=lambda item: -abs(item[1])):
+            children = list(gl_by_dept.get(dept) or [])
+            if not children or abs(total) < 1e-9:
+                continue
+            prior = sum(_num(c.get("comparison_amount")) or 0.0 for c in children)
+            child_relevant = any(bool(c.get("relevant")) for c in children)
+            if not child_relevant and not trips_materiality(total, base=prior, floor=materiality):
+                continue
+            for child in children:
+                if not (child.get("held") or child.get("blocked")):
+                    continue
+                _queue(
+                    "held_line",
+                    str(child.get("id") or ""),
+                    board_line_label(child)
+                    + ": "
+                    + str(child.get("block_reason") or "held for review").strip(),
+                    _num(child.get("amount")),
+                )
+            parts = [
+                {
+                    "label": _gl_driver_label(str(c.get("account") or "")),
+                    "variance": _num(c.get("amount")) or 0.0,
+                    "id": str(c.get("id") or ""),
+                    "account": str(c.get("account") or ""),
+                }
+                for c in children
+                if _num(c.get("amount")) is not None and abs(_num(c.get("amount")) or 0.0) >= 1e-9
+            ]
+            ranked = rank_why(
+                total,
+                parts,
+                materiality=materiality,
+                share_setting=share_setting,
+            )
+            named = list(ranked.named)
+            unnamed = list(ranked.unnamed)
+            remainder = float(ranked.remainder) if ranked.remainder is not None else 0.0
+            findings_by_account: dict[str, list[str]] = {}
+            for child in children:
+                _why, _refs, findings = _why_bits_for_line(
+                    child,
+                    links_by_line=links_by_line,
+                    drivers=drivers,
+                    events=events,
+                    shared_said=shared_said,
+                    evidence=evidence,
+                    line_variance=_num(child.get("amount")) or 0.0,
+                )
+                if not findings:
+                    continue
+                acct_key = _gl_driver_label(str(child.get("account") or "")).casefold()
+                findings_by_account.setdefault(acct_key, []).extend(findings)
+            direction = "rose" if total >= 0 else "fell"
+            sentence = dept + " " + direction + " " + money(abs(total))
+            same_bits: list[str] = []
+            opp_bits: list[str] = []
+            named_for_check: list[dict[str, Any]] = []
+            for d in named:
+                d_label = str(d.get("label") or "").strip()
+                d_amt = _num(d.get("variance"))
+                if not d_label or d_amt is None:
+                    continue
+                named_for_check.append({"label": d_label, "amount": d_amt})
+                bit = d_label + " " + money_signed(d_amt)
+                extras = findings_by_account.pop(d_label.casefold(), [])
+                if extras:
+                    bit += _bracket_findings(extras)
+                if (d_amt >= 0) == (total >= 0):
+                    same_bits.append(bit)
+                else:
+                    opp_bits.append(bit)
+            orphan_findings = [bit for bits in findings_by_account.values() for bit in bits]
+            if same_bits and opp_bits:
+                sentence += ", driven by " + _join(same_bits) + ", partly offset by " + _join(opp_bits)
+            elif same_bits:
+                sentence += ", driven by " + _join(same_bits)
+            elif opp_bits:
+                sentence += ", partly offset by " + _join(opp_bits)
+            elif orphan_findings:
+                sentence += ", driven by " + _bracket_findings(orphan_findings).strip()
+                orphan_findings = []
+            if abs(remainder) >= 1e-9 and named_for_check:
+                offsets = bool(ranked.remainder_offsets) or ((remainder > 0) != (total > 0))
+                clause = other_accounts_prose(remainder, unnamed, offsets=offsets)
+                if clause:
+                    bare = (
+                        clause[len("partly offset by ") :]
+                        if clause.startswith("partly offset by ")
+                        else clause
+                    )
+                    if offsets and opp_bits:
+                        sentence += " and " + bare
+                    elif offsets:
+                        sentence += ", partly offset by " + bare
+                    else:
+                        sentence += (" and " if (same_bits or opp_bits) else ", driven by ") + bare
+            if orphan_findings:
+                sentence += _bracket_findings(orphan_findings)
+            candidate = sentence.rstrip(".") + "."
+            has_why = "driven by" in candidate or "partly offset by" in candidate
+            if not has_why:
+                blocks.append(dept + " " + direction + " " + money(abs(total)) + ".")
+                continue
+            if not named_for_check:
+                # Findings-only department sentence — chips do not foot the GL rollup.
+                blocks.append(candidate)
+                continue
+            ok, missing = sentence_matches_record(
+                candidate,
+                change=total,
+                named=list(named_for_check),
+                other_amount=remainder if named_for_check else 0.0,
+                other_parts=unnamed if named_for_check and abs(remainder) >= 1e-9 else [],
+                current=None,
+            )
+            missing = [m for m in missing if not m.startswith("extra amount ")]
+            if missing:
+                _queue(
+                    "sentence_tie",
+                    "",
+                    dept + ": Why omitted — " + ", ".join(missing),
+                    total,
+                )
+                blocks.append(dept + " " + direction + " " + money(abs(total)) + ".")
+            else:
+                blocks.append(candidate)
 
     for lc in detail_lines:
         raw_account = str(lc.get("account") or "")
