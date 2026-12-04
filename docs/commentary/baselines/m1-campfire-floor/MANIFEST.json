@@ -1,0 +1,40 @@
+{
+  "source": "StandardPackage analyze_revenue_rollup client=None",
+  "paragraphs": {
+    "july_cogs": {
+      "fixture": "july_cogs_section.json",
+      "section_id": "cogs",
+      "period": "2026-07",
+      "chars": 310
+    },
+    "july_revenue": {
+      "fixture": "july_revenue_section.json",
+      "section_id": "revenue",
+      "period": "2026-07",
+      "chars": 405
+    },
+    "close_b_cogs": {
+      "fixture": "close_b_cogs_section.json",
+      "section_id": "cogs",
+      "period": "2026-08",
+      "chars": 314
+    },
+    "close_b_revenue": {
+      "fixture": "close_b_revenue_section.json",
+      "section_id": "revenue",
+      "period": "2026-08",
+      "chars": 507
+    },
+    "close_b_sm": {
+      "fixture": "close_b_sm_section.json",
+      "section_id": "sm",
+      "period": "2026-08",
+      "chars": 459
+    }
+  },
+  "identity_bridges": "identity_bridges_mda.txt",
+  "fmt_samples": {
+    "_fmt(9419000)": "$94.19k",
+    "_fmt(190000000)": "$1.90m"
+  }
+}

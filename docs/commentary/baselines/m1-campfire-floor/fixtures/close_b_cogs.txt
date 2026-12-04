@@ -1,0 +1,2 @@
+Cost of revenue increased $49.48k to $1.95m, driven by Engineering +$50.00k, Customer Success +$2.77k, and Support +$500, partly offset by Product −$3.79k.
+Engineering increased $50.00k to $1.55m, driven by Cloud Hosting +$50.00k [CloudSpire Hosting new $42.00k (0→8 txns), hosting; uncoded new $8.00k (0→2 txns)].

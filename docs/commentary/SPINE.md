@@ -83,9 +83,9 @@ Do **not** copy Campfire’s “may reflect…” / “Confirm whether…” hed
 | `spine/m1-g4-counterparty-tags` | Counterparty + tags | Real payees; blanks→uncoded; tags on flux. **Done — #714.** |
 | `spine/m1-g5-sentence-patterns` | Sentence patterns | Finding patterns; driven by / partially offset by; vendors in brackets; section→dept→drivers (no CoA dump). **Done — #717 + #718.** |
 | `spine/m1-g6-direction-honesty` | Direction honesty | No false `increased $X to $Y`. **Done — #719.** |
-| `spine/m1-g7-campfire-gate` | Campfire gate | Fixture + two-close regression; identity bridges share floor voice. **Active — closes M1.** |
+| `spine/m1-g7-campfire-gate` | Campfire gate | Fixture + two-close regression; identity bridges share floor voice. **Done — #720.** M1 floor snapshot: [baselines/m1-campfire-floor/](baselines/m1-campfire-floor/README.md). |
 
-Do not start M2 implementation until **m1-g7** is green (except tiny M1 unblockers).
+M1 is closed. Active climb starts at **`spine/m2-g0-evidence-webs`**. Diff M2 prose against the M1 baseline above.
 
 ## Milestone 2 branches
 
