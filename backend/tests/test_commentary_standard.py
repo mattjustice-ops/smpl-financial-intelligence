@@ -33,8 +33,10 @@ from app.services.commentary.standard_events import (
 )
 from app.services.commentary.standard_package import (
     DRIVER_SHARE_OF_LINE,
+    UNCODED_COUNTERPARTY,
     is_placeholder_counterparty,
     line_is_relevant,
+    normalize_counterparty,
 )
 from app.services.commentary.why_rank import trips_materiality
 from app.services.commentary.standard_records import (
@@ -128,9 +130,82 @@ def test_case_03_placeholder_vendor_stripped_and_flagged():
     assert is_placeholder_counterparty("Vendor Engineering") is True
     assert is_placeholder_counterparty("Engineering", bucket="Vendor") is True
     paragraph, evidence = _paragraph(_load_section("july_cogs_section.json"))
+    # Never publish dept-as-vendor; m1-g4 maps those to uncoded (or drops dwarf grain).
     assert "Vendor Engineering" not in paragraph
     flags = evidence.get("reviewer_flags") or []
     assert any(f.get("kind") == "unmapped_vendor" for f in flags)
+
+
+def test_m1_g4_normalize_counterparty_blanks_and_placeholders():
+    assert normalize_counterparty("") == (UNCODED_COUNTERPARTY, True)
+    assert normalize_counterparty("Unnamed vendor") == (UNCODED_COUNTERPARTY, True)
+    assert normalize_counterparty("Engineering", bucket="Vendor") == (UNCODED_COUNTERPARTY, True)
+    assert normalize_counterparty("CloudSpire Hosting", bucket="Vendor") == ("CloudSpire Hosting", False)
+
+
+def test_m1_g4_uncoded_stated_in_prose_and_queued():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "ga",
+            "period": "2026-07",
+            "materiality": 10000,
+            "parent": {
+                "label": "General and administrative",
+                "current": 900_000,
+                "comparison_amount": 880_000,
+                "variance": 20_000,
+            },
+            "lines": [
+                {
+                    "label": "G&A",
+                    "department": "G&A",
+                    "current": 900_000,
+                    "comparison_amount": 880_000,
+                    "variance": 20_000,
+                    "drivers": [{"label": "6510 Rent and Facilities", "variance": 20_000}],
+                }
+            ],
+            "events": [
+                {
+                    "bucket": "Vendor",
+                    "customer": "",
+                    "amount": 14_440,
+                    "department": "G&A",
+                    "account_label": "6510 Rent and Facilities",
+                    "event_kind": "vendor_spend",
+                    "prior_amount": 14_440,
+                    "current_amount": 0,
+                    "tag": "facilities",
+                    "tx_count": 0,
+                    "prior_tx_count": 1,
+                }
+            ],
+        }
+    )
+    paragraph, evidence = _paragraph(section)
+    low = paragraph.casefold()
+    assert "uncoded" in low
+    assert "vendor engineering" not in low
+    assert "facilities" in low
+    assert any(f.get("kind") == "unmapped_vendor" for f in (evidence.get("reviewer_flags") or []))
+
+
+def test_m1_g4_txn_bit_includes_flux_tag():
+    bit = txn_comparison_bit(
+        {
+            "counterparty": "CloudSpire Hosting",
+            "kind": "new",
+            "amount": 45_000,
+            "tag": "hosting",
+            "tx_count": 12,
+            "prior_tx_count": 0,
+        }
+    )
+    assert "CloudSpire Hosting new $45.00k" in bit
+    assert "hosting" in bit
+    assert "[" not in bit
 
 
 # --- Case 4: formatting / grammar ---
