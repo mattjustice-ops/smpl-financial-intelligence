@@ -1,7 +1,8 @@
 """Top-down section prose from StandardPackage (never invents Level-5 causes).
 
-Board prose never contains questions, brackets, or placeholders — those live
-only on the review queue.
+Board prose never contains questions or placeholders. Owner questions live on
+the review queue only. m1-g5 may nest named vendor findings in brackets under
+the driver they explain (Campfire finding pattern).
 """
 
 from __future__ import annotations
@@ -428,11 +429,11 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                 if str(lc.get("account") or "").strip()
             ]
             if same_bits and opp_bits:
-                lede += ": " + _join(same_bits) + ", partly offset by " + _join(opp_bits)
+                lede += ", driven by " + _join(same_bits) + ", partly offset by " + _join(opp_bits)
             elif same_bits:
-                lede += ": " + _join(same_bits)
+                lede += ", driven by " + _join(same_bits)
             elif opp_bits:
-                lede += ": partly offset by " + _join(opp_bits)
+                lede += ", partly offset by " + _join(opp_bits)
             # Held/blocked children: review note on the queue only.
             for lc in all_amount_lines:
                 if not (lc.get("blocked") or lc.get("held")):
@@ -502,11 +503,11 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         what = display + " " + direction + " " + money(abs(total)) + "."
         sentence = display + " " + direction + " " + money(abs(total))
         if same_bits and opp_bits:
-            sentence += ": " + _join(same_bits) + ", partly offset by " + _join(opp_bits)
+            sentence += ", driven by " + _join(same_bits) + ", partly offset by " + _join(opp_bits)
         elif same_bits:
-            sentence += ": " + _join(same_bits)
+            sentence += ", driven by " + _join(same_bits)
         elif opp_bits:
-            sentence += ": partly offset by " + _join(opp_bits)
+            sentence += ", partly offset by " + _join(opp_bits)
         candidate = sentence + "."
         claimed = sum(float(p["amount"]) for p in named_parts)
         rollup_gap = total - claimed
@@ -644,7 +645,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                     same_bits.append(bit)
                 else:
                     opp_bits.append(bit)
-            why_bits, refs = _why_bits_for_line(
+            why_bits, refs, finding_bits = _why_bits_for_line(
                 lc,
                 links_by_line=links_by_line,
                 drivers=drivers,
@@ -653,15 +654,23 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                 evidence=evidence,
                 line_variance=variance,
             )
+            # m1-g5: nest vendor findings in brackets under the lead same-direction driver.
+            if finding_bits and same_bits:
+                same_bits[0] = same_bits[0] + _bracket_findings(finding_bits)
+                finding_bits = []
             if same_bits or opp_bits:
                 if same_bits and opp_bits:
-                    sentence += ": " + _join(same_bits) + ", partly offset by " + _join(opp_bits)
+                    sentence += ", driven by " + _join(same_bits) + ", partly offset by " + _join(opp_bits)
                 elif same_bits:
-                    sentence += ": " + _join(same_bits)
+                    sentence += ", driven by " + _join(same_bits)
                 else:
-                    sentence += ": partly offset by " + _join(opp_bits)
+                    sentence += ", partly offset by " + _join(opp_bits)
+            elif finding_bits:
+                # Findings alone still use the driven-by pattern; vendors stay bracketed.
+                sentence += ", driven by " + _bracket_findings(finding_bits).strip()
+                finding_bits = []
             elif why_bits:
-                sentence += ", with " + _join(why_bits)
+                sentence += ", driven by " + _join(why_bits)
             elif refs:
                 sentence += " (" + refs[0] + ")"
 
@@ -681,17 +690,11 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                     elif offsets:
                         sentence += ", partly offset by " + bare
                     else:
-                        sentence += (" and " if (same_bits or opp_bits) else ", with ") + bare
+                        sentence += (" and " if (same_bits or opp_bits) else ", driven by ") + bare
 
-            if (same_bits or opp_bits) and why_bits:
-                event_only = [
-                    bit
-                    for bit in why_bits
-                    if " rising " not in bit and " falling " not in bit
-                ]
-                if event_only:
-                    sentence += ". " + " ".join(bit.rstrip(".") + "." for bit in event_only)
-                    sentence = sentence.rstrip(".")
+            # Orphan findings (offsets-only driver list) still publish in brackets.
+            if finding_bits:
+                sentence += _bracket_findings(finding_bits)
 
         if "subscription" in raw_account.casefold():
             arr_bits = _arr_context_bits(evidence)
@@ -703,7 +706,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                     label + ": ARR context does not yet foot the subscription change (ARR step)",
                     variance,
                 )
-                why_bits, _refs = _why_bits_for_line(
+                why_bits, _refs, finding_bits = _why_bits_for_line(
                     lc,
                     links_by_line=links_by_line,
                     drivers=drivers,
@@ -713,8 +716,10 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                     line_variance=variance,
                 )
                 held = what.rstrip(".")
-                if why_bits:
-                    held += ", with " + _join(why_bits)
+                if finding_bits:
+                    held += ", driven by " + _bracket_findings(finding_bits).strip()
+                elif why_bits:
+                    held += ", driven by " + _join(why_bits)
                 blocks.append(held + ".")
                 continue
 
@@ -823,6 +828,14 @@ def _parent_child_phrases(
     return phrases
 
 
+def _bracket_findings(bits: list[str]) -> str:
+    """m1-g5: named vendor/customer findings nest in brackets under the driver."""
+    cleaned = [b.strip().rstrip(".") for b in bits if str(b or "").strip()]
+    if not cleaned:
+        return ""
+    return " [" + "; ".join(cleaned) + "]"
+
+
 def _why_bits_for_line(
     lc: dict[str, Any],
     *,
@@ -832,7 +845,7 @@ def _why_bits_for_line(
     shared_said: set[str],
     evidence: dict[str, Any],
     line_variance: float,
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], list[str]]:
     line_links = sorted(
         links_by_line.get(str(lc.get("id") or ""), []),
         key=lambda ln: abs(
@@ -844,6 +857,8 @@ def _why_bits_for_line(
     same: list[str] = []
     offsets: list[str] = []
     refs: list[str] = []
+    # Vendor/customer findings (events) — published in brackets by the caller.
+    findings: list[str] = []
     for link in line_links:
         drv_id = str(link.get("driver_id") or "")
         evt_id = str(link.get("event_id") or "")
@@ -919,18 +934,31 @@ def _why_bits_for_line(
                         "tag": evt.get("tag") or "",
                     }
                 )
-            if (amt >= 0) == (line_variance >= 0):
-                same.append(bit)
-            else:
-                offsets.append(bit + " offsetting")
-    return same + offsets, refs
+            findings.append(bit)
+    return same + offsets, refs, findings
+
+
+def _is_finding_bracket(inner: str) -> bool:
+    """True when bracket content is a named vendor/customer finding (m1-g5)."""
+    text = (inner or "").strip()
+    if not text or "?" in text:
+        return False
+    low = text.casefold()
+    if "$" in text:
+        return True
+    return bool(re.search(r"\b(new|gone|up|down|credit|uncoded)\b", low))
 
 
 def finalize_standard_prose(text: str) -> str:
-    """Currency already formatted; fix others grammar; strip any leaked brackets/questions."""
+    """Currency already formatted; fix others grammar; keep finding brackets, strip questions."""
     if not text:
         return ""
-    cleaned = re.sub(r"\[[^\]]*\]", "", text)
+
+    def _bracket_repl(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        return match.group(0) if _is_finding_bracket(inner) else ""
+
+    cleaned = re.sub(r"\[([^\]]*)\]", _bracket_repl, text)
     cleaned = re.sub(r"\?\s*", "", cleaned)
     cleaned = re.sub(r"\band 1 others\b", "and 1 other", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\band (\d+) others at \$", r"and \1 others adding $", cleaned, flags=re.IGNORECASE)

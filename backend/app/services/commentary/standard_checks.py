@@ -92,12 +92,21 @@ def churn_change_verb(bucket: str, amount: float) -> str:
 
 
 def prose_has_forbidden_markers(text: str) -> bool:
-    """Case 25: no question mark, bracket, or placeholder vendor labels in commentary."""
+    """Case 25: no questions or placeholder vendors; finding brackets (m1-g5) are allowed."""
     if not text:
         return False
-    if "?" in text or "[" in text or "]" in text:
+    if "?" in text:
         return True
     if re.search(r"\bVendor\s+(Engineering|Product|Sales|Marketing|Support|Finance|G&A|R&D)\b", text, re.I):
+        return True
+    # Non-finding brackets (old AI prompts) remain forbidden.
+    for match in re.finditer(r"\[([^\]]*)\]", text):
+        inner = match.group(1)
+        low = inner.casefold()
+        if "?" in inner:
+            return True
+        if "$" in inner or re.search(r"\b(new|gone|up|down|credit|uncoded)\b", low):
+            continue
         return True
     return False
 

@@ -81,7 +81,7 @@ Do **not** copy Campfire’s “may reflect…” / “Confirm whether…” hed
 | `spine/m1-g2-gl-working-level` | GL working level | Author at GL (or account×dept); rollups sum upward. **Done — #708.** |
 | `spine/m1-g3-txn-comparison` | Transaction comparison | new/gone/up/down/credit + counts; foots by construction. **Done — #709.** |
 | `spine/m1-g4-counterparty-tags` | Counterparty + tags | Real payees; blanks→uncoded; tags on flux. **Done — #714.** |
-| `spine/m1-g5-sentence-patterns` | Sentence patterns | Finding patterns; driven by / partially offset by; vendors in brackets when named. **Next.** |
+| `spine/m1-g5-sentence-patterns` | Sentence patterns | Finding patterns; driven by / partially offset by; vendors in brackets when named. **Active.** |
 | `spine/m1-g6-direction-honesty` | Direction honesty | No false `increased $X to $Y`. |
 | `spine/m1-g7-campfire-gate` | Campfire gate | Fixture + two-close regression; **M1 cannot close without this**. |
 
