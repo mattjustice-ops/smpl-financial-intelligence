@@ -1318,7 +1318,7 @@
     line.signLine = line.signLine || id;
     kids.forEach(function (row) { row.signLine = id; });
     if (global.SMPL_REPORTING_ENGINE && line.expandable) {
-      writeTreeCommentary(line, kids.filter(function (row) { return row.depth === 1; }), win);
+      writeTreeCommentary(line, kids, win);
     }
     rows.push(line);
     kids.forEach(function (row) { rows.push(row); });
@@ -1874,8 +1874,22 @@
     return 1;
   }
 
+  // m1-g2: author Why at GL / account×dept leaves; intermediate expense_type
+  // and compensation nodes are rollups only. Fall back to direct children when
+  // the tree has no account grain yet.
+  function workingLevelChildren(kids, parentDepth) {
+    var rows = kids || [];
+    var accounts = rows.filter(function (row) {
+      return !!(row.accountNumber || row.role === "account");
+    });
+    if (accounts.length) return accounts;
+    var depth = parentDepth == null ? 0 : Number(parentDepth);
+    return rows.filter(function (row) { return row.depth === depth + 1; });
+  }
+
   function writeTreeCommentary(row, children, win) {
-    row.drivers = driverParts(children, materialityMonthsForWindow(win), row.variance);
+    var working = workingLevelChildren(children, row && row.depth);
+    row.drivers = driverParts(working, materialityMonthsForWindow(win), row.variance);
     row.commentary = reportParagraph(row, comparisonName(win));
   }
 
@@ -3851,7 +3865,8 @@
         unassigned: String(label).indexOf("No ") === 0,
         key: win.id + "|glrollup|" + id,
       });
-      writeTreeCommentary(row, direct, win);
+      // Drivers from GL leaves under this node (not only depth+1 expense_type).
+      writeTreeCommentary(row, kids, win);
       rows.push(row);
       kids.forEach(function (child) { rows.push(child); });
     });
@@ -3864,7 +3879,7 @@
     line.expandable = direct.length > 0;
     line.signLine = line.signLine || line.id;
     kids.forEach(function (row) { row.signLine = line.signLine; });
-    if (line.expandable) writeTreeCommentary(line, direct, win);
+    if (line.expandable) writeTreeCommentary(line, kids, win);
     return kids;
   }
 
@@ -4439,6 +4454,45 @@
     return text;
   }
 
+  function payloadFacts(row) {
+    return (row.facts || []).map(function (fact) {
+      return {
+        label: fact.label || "",
+        current: fact.current == null ? null : fact.current,
+        base: fact.base == null ? null : fact.base,
+        amount: fact.amount == null ? null : fact.amount,
+        heads: fact.heads == null ? null : fact.heads,
+        paid: fact.paid == null ? null : fact.paid,
+        quota: fact.quota == null ? null : fact.quota,
+      };
+    });
+  }
+
+  function payloadDrivers(row) {
+    return (row.drivers || []).map(function (driver) {
+      return {
+        label: driver.label || "",
+        variance: driver.variance,
+        measure: driver.measure || "variance_dollars",
+        id: driver.id || driver.label || "",
+        account_number: driver.accountNumber || driver.account_number || "",
+      };
+    });
+  }
+
+  function payloadLine(row, department) {
+    return {
+      label: row.label,
+      account_number: row.accountNumber || row.account_number || "",
+      department: department || row.department || "",
+      current: row.current,
+      comparison_amount: row.comparison_amount,
+      variance: row.variance,
+      facts: payloadFacts(row),
+      drivers: payloadDrivers(row),
+    };
+  }
+
   function sectionPayload(allRows, win, sectionId) {
     if (!win) return null;
     var parent = null;
@@ -4453,32 +4507,22 @@
         var child = allRows[childIndex];
         if ((child.depth || 0) === 0) break;
         if ((child.depth || 0) !== 1) continue;
-        lines.push({
-          label: child.label,
-          account_number: child.accountNumber || child.account_number || "",
-          current: child.current,
-          comparison_amount: child.comparison_amount,
-          variance: child.variance,
-          facts: (child.facts || []).map(function (fact) {
-            return {
-              label: fact.label || "",
-              current: fact.current == null ? null : fact.current,
-              base: fact.base == null ? null : fact.base,
-              amount: fact.amount == null ? null : fact.amount,
-              heads: fact.heads == null ? null : fact.heads,
-              paid: fact.paid == null ? null : fact.paid,
-              quota: fact.quota == null ? null : fact.quota,
-            };
-          }),
-          drivers: (child.drivers || []).map(function (driver) {
-            return {
-              label: driver.label || "",
-              variance: driver.variance,
-              measure: driver.measure || "variance_dollars",
-              id: driver.id || driver.label || "",
-            };
-          }),
-        });
+        // m1-g2: prefer GL / account×dept leaves under each dept as LineChanges.
+        var descendants = [];
+        var cursor;
+        for (cursor = childIndex + 1; cursor < allRows.length; cursor += 1) {
+          var desc = allRows[cursor];
+          if ((desc.depth || 0) <= 1) break;
+          descendants.push(desc);
+        }
+        var accounts = workingLevelChildren(descendants, child.depth);
+        if (accounts.length) {
+          accounts.forEach(function (acct) {
+            lines.push(payloadLine(acct, child.label));
+          });
+        } else {
+          lines.push(payloadLine(child, ""));
+        }
       }
       break;
     }
@@ -5974,6 +6018,7 @@
     reportTextTies: reportTextTies,
     driverEffect: driverEffect,
     tripsMateriality: tripsMateriality,
+    workingLevelChildren: workingLevelChildren,
     foldPeriodMeasures: foldPeriodMeasures,
     settleSavedDraft: settleSavedDraft,
     collectRequiredReviewKeys: collectRequiredReviewKeys,

@@ -87,6 +87,7 @@ class RevenueLineIn(BaseModel):
 
     label: str
     account_number: str = ""
+    department: str = ""
     current: float | None = None
     comparison_amount: float | None = None
     variance: float | None = None
@@ -397,6 +398,7 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
                 "label": line.label,
                 "aliases": _aliases(line.label),
                 "account_number": str(getattr(line, "account_number", "") or ""),
+                "department": str(getattr(line, "department", "") or ""),
                 "current": _number(line.current),
                 "comparison_amount": _number(line.comparison_amount),
                 "variance": variance,

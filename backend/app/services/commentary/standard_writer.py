@@ -304,17 +304,36 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
     parent_var = _num(parent.get("variance"))
     parent_cur = _num(parent.get("current"))
 
-    # Parent names every department child — never as "other accounts".
-    all_amount_lines = [
+    # Parent names department rollups when lines are account×dept; otherwise each child.
+    # Never fold children into "other accounts" on the parent lede.
+    raw_amount_lines = [
         lc
         for lc in line_changes
         if _num(lc.get("amount")) is not None
         and abs(_num(lc.get("amount")) or 0) >= 1e-9
         and str(lc.get("account") or "").casefold() != parent_label.casefold()
     ]
-    all_amount_lines.sort(key=lambda lc: abs(_num(lc.get("amount")) or 0), reverse=True)
 
-    # Board detail: every relevant line gets at least What (held/blocked → What-only).
+    def _effect_preview(lc: dict[str, Any]) -> float:
+        return _num(lc.get("amount")) or 0.0
+
+    dept_totals: dict[str, float] = {}
+    for lc in raw_amount_lines:
+        dept = str(lc.get("department") or "").strip()
+        acct = str(lc.get("account") or "").strip()
+        # account×dept grain: department differs from the GL label.
+        if dept and dept.casefold() != acct.casefold():
+            dept_totals[dept] = dept_totals.get(dept, 0.0) + _effect_preview(lc)
+
+    if dept_totals:
+        all_amount_lines = [
+            {"account": dept, "amount": total, "department": dept}
+            for dept, total in sorted(dept_totals.items(), key=lambda item: -abs(item[1]))
+        ]
+    else:
+        all_amount_lines = sorted(raw_amount_lines, key=lambda lc: abs(_num(lc.get("amount")) or 0), reverse=True)
+
+    # Board detail: every relevant GL / line gets at least What (held/blocked → What-only).
     detail_lines = [
         lc
         for lc in line_changes

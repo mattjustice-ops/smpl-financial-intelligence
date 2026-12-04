@@ -135,6 +135,22 @@ assert(api.tripsMateriality(12_000, 200_000) === true, "$12k clears dollar floor
 assert(api.tripsMateriality(5_000, 40_000) === true, "$5k is 12.5% of $40k");
 assert(api.tripsMateriality(5_000, 200_000) === false, "$5k under both thresholds");
 
+// m1-g2: working level prefers GL account leaves over expense_type depth+1.
+const working = api.workingLevelChildren(
+  [
+    { label: "Compensation", depth: 1, role: "compensation" },
+    { label: "6100 Base Salaries", depth: 3, accountNumber: "6100", role: "account", variance: -5000 },
+    { label: "6300 Paid Search", depth: 2, accountNumber: "6300", role: "account", variance: 5000 },
+  ],
+  0
+);
+assert(working.length === 2, "working level keeps GL leaves");
+assert(working.every(function (row) { return row.accountNumber; }), "working level is account grain");
+assert(
+  api.workingLevelChildren([{ label: "Sales", depth: 1, variance: 10 }], 0).length === 1,
+  "falls back to depth+1 when no account grain"
+);
+
 // AI / standard-writer prose uses $457.35k, not (+457,352). Live Missing/Tied
 // checks must accept both forms on every department tree section.
 function assertTreeMoneyForms(label, drivers, aiText, dropToken) {
