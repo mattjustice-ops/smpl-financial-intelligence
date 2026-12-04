@@ -523,13 +523,29 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         fits = False
         for line in prepared:
             target = str(line.get("label") or "")
-            dept = str(event.get("department") or "").strip()
             account_label = str(event.get("account_label") or "").strip()
             account_number = str(event.get("account_number") or "").strip()
+            line_dept = str(line.get("department") or "").strip()
+            dept = str(event.get("department") or "").strip()
+            # Account keys first; dept only as equality on the line's department field
+            # (never "G&A" substring inside "Other G&A").
             on_line = bool(
-                (dept and (dept.casefold() == target.casefold() or dept.casefold() in target.casefold()))
-                or (account_number and account_number in target)
-                or (account_label and account_label.casefold() in target.casefold())
+                (account_number and re.search(rf"\b{re.escape(account_number)}\b", target))
+                or (
+                    account_label
+                    and (
+                        account_label.casefold() in target.casefold()
+                        or target.casefold() in account_label.casefold()
+                    )
+                )
+                or (
+                    dept
+                    and not account_number
+                    and not account_label
+                    and line_dept
+                    and dept.casefold() == line_dept.casefold()
+                )
+                or (dept and dept.casefold() == target.casefold())
             )
             if on_line and _flux_event_fits_line(event, line, materiality=materiality):
                 fits = True
@@ -2171,32 +2187,34 @@ def _line_starts_with_label(block: str, label: str) -> bool:
 
 
 def _event_target_label(event: dict[str, Any], evidence: dict[str, Any]) -> str:
-    """Prefer department (OpEx), then account line; fall back to subscription for revenue ARR."""
-    department = str(event.get("department") or "").strip()
-    account_number = str(event.get("account_number") or "").strip()
-    account_label = str(event.get("account_label") or "").strip()
+    """Prefer account keys, then one best line — never spray a dept across every GL label."""
+    from app.services.commentary.standard_package import assign_events_to_lines, line_change_id_for
+    from app.services.commentary.standard_records import Event as PackageEvent
+
+    section_id = str(evidence.get("section_id") or "")
+    specs: list[tuple[str, dict[str, Any]]] = []
+    by_id: dict[str, str] = {}
     for line in evidence.get("lines") or []:
         label = str(line.get("label") or "").strip()
         if not label:
             continue
-        if department and (
-            department.casefold() == label.casefold()
-            or department.casefold() in label.casefold()
-            or label.casefold() in department.casefold()
-        ):
-            return label
-    for line in evidence.get("lines") or []:
-        label = str(line.get("label") or "").strip()
-        if not label:
-            continue
-        if account_number and re.search(rf"\b{re.escape(account_number)}\b", label):
-            return label
-        if account_label and (
-            account_label.casefold() in label.casefold() or label.casefold() in account_label.casefold()
-        ):
-            return label
-    # OpEx/CoR flux without a dept/account match must not fall through to
-    # subscription (or the first line) — that is the cross-dept dump bug.
+        dept = str(line.get("department") or "").strip()
+        lid = line_change_id_for(section_id, label, dept)
+        specs.append((lid, line))
+        by_id[lid] = label
+    evt = PackageEvent(
+        department=str(event.get("department") or ""),
+        account_number=str(event.get("account_number") or ""),
+        account_label=str(event.get("account_label") or ""),
+        bucket=str(event.get("bucket") or ""),
+        amount=_number(event.get("amount")),
+        counterparty=str(event.get("customer") or event.get("counterparty") or ""),
+    )
+    assigned = assign_events_to_lines([evt], specs)
+    for lid, rows in assigned.items():
+        if rows:
+            return by_id.get(lid) or ""
+    # OpEx/CoR flux without a match must not fall through to subscription.
     event_kind = str(event.get("event_kind") or "").strip()
     if event_kind in {"payroll_batch", "vendor_spend", "credit_reversal"}:
         return ""

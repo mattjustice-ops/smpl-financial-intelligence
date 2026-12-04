@@ -87,6 +87,115 @@ def normalize_counterparty(name: str, *, bucket: str = "") -> tuple[str, bool]:
     return text, False
 
 
+_ARR_BUCKETS = frozenset(
+    {"new business", "expansion", "churn", "contraction", "reactivation"}
+)
+
+
+def is_gl_account_line(line: dict[str, Any]) -> bool:
+    """True for GL / account×dept grain — not a bare department rollup row."""
+    label = str(line.get("label") or "").strip()
+    dept = str(line.get("department") or "").strip()
+    acct = str(line.get("account_number") or "").strip()
+    if acct:
+        return True
+    if re.match(r"^\d{3,}\b", label):
+        return True
+    # g2 account×dept: department stamped separately from the GL label.
+    if dept and label and dept.casefold() != label.casefold():
+        return True
+    return False
+
+
+def score_event_for_line(evt: Event, line: dict[str, Any]) -> int:
+    """Higher score = better attach. Department never wins over account keys on GL lines."""
+    label = str(line.get("label") or "").strip()
+    if not label:
+        return 0
+    label_cf = label.casefold()
+    line_dept = str(line.get("department") or "").strip()
+    line_acct = str(line.get("account_number") or "").strip()
+    evt_dept = (evt.department or "").strip()
+    evt_acct = (evt.account_number or "").strip()
+    evt_alabel = (evt.account_label or "").strip()
+    bucket_cf = (evt.bucket or "").casefold()
+    score = 0
+
+    if evt_acct and (
+        evt_acct == line_acct or re.search(rf"\b{re.escape(evt_acct)}\b", label) is not None
+    ):
+        score = max(score, 100)
+    if evt_alabel:
+        al = evt_alabel.casefold()
+        if al == label_cf:
+            score = max(score, 95)
+        elif al in label_cf or label_cf in al:
+            score = max(score, 80)
+
+    gl_grain = is_gl_account_line(line)
+    if evt_dept and not gl_grain:
+        # Department rollup rows only — never "G&A" substring inside "Other G&A" GL labels.
+        if evt_dept.casefold() == label_cf or (
+            line_dept and evt_dept.casefold() == line_dept.casefold()
+        ):
+            score = max(score, 40)
+    elif evt_dept and gl_grain and not evt_acct and not evt_alabel:
+        # Dept-only flux (e.g. payroll): stick to GL lines in that department.
+        if line_dept and evt_dept.casefold() == line_dept.casefold():
+            score = max(score, 30)
+        elif evt_dept.casefold() == label_cf:
+            score = max(score, 30)
+
+    if "subscription" in label_cf and bucket_cf in _ARR_BUCKETS:
+        if not evt_acct and not evt_alabel and not evt_dept:
+            score = max(score, 50)
+        elif not evt_acct and not evt_alabel:
+            score = max(score, 45)
+
+    return score
+
+
+def assign_events_to_lines(
+    events: list[Event],
+    line_specs: list[tuple[str, dict[str, Any]]],
+) -> dict[str, list[Event]]:
+    """Each event attaches to at most one line (best score; ties → closer $ to line variance)."""
+    out: dict[str, list[Event]] = {lid: [] for lid, _ in line_specs}
+    for evt in events:
+        if evt.placeholder:
+            continue
+        best_id = ""
+        best_score = 0
+        best_gap = float("inf")
+        for line_id, line in line_specs:
+            score = score_event_for_line(evt, line)
+            if score <= 0:
+                continue
+            variance = _num(line.get("variance"))
+            amt = evt.amount
+            gap = (
+                abs(abs(amt) - abs(variance))
+                if amt is not None and variance is not None
+                else float("inf")
+            )
+            if score > best_score or (score == best_score and gap < best_gap):
+                best_score = score
+                best_gap = gap
+                best_id = line_id
+        if best_id:
+            out[best_id].append(evt)
+    return out
+
+
+def line_change_id_for(section_id: str, label: str, department: str = "") -> str:
+    """Stable id — include department when account×dept grain would otherwise collide."""
+    dept = (department or "").strip()
+    lab = (label or "").strip()
+    if dept and dept.casefold() != lab.casefold():
+        return f"lc_{_slug(section_id, lab, dept)}"
+    return f"lc_{_slug(section_id, lab)}"
+
+
 def line_is_relevant(
     variance: float | None,
     *,
@@ -303,43 +412,27 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
     # Compensation / shared-driver detection across lines.
     driver_label_lines: dict[str, list[tuple[str, float]]] = {}
 
+    # Pass 1: stable line ids + unique event attach (one event → one line).
+    line_rows: list[dict[str, Any]] = []
+    line_specs: list[tuple[str, dict[str, Any]]] = []
     for line in evidence.get("lines") or []:
         label = str(line.get("label") or "").strip()
         if not label:
             continue
+        department = str(line.get("department") or "").strip()
+        line_id = line_change_id_for(section_id, label, department)
+        line_rows.append(line)
+        line_specs.append((line_id, line))
+    events_by_line = assign_events_to_lines(events, line_specs)
+
+    for line, (line_id, _) in zip(line_rows, line_specs):
+        label = str(line.get("label") or "").strip()
         variance = _num(line.get("variance"))
         current = _num(line.get("current"))
         prior = _num(line.get("comparison_amount"))
-        line_id = f"lc_{_slug(section_id, label)}"
         named = list((line.get("ranked") or {}).get("named") or line.get("drivers") or [])
         has_link = bool(named) or bool(line.get("facts"))
-        # Match scoped events onto this line for story relevance.
-        label_cf = label.casefold()
-        is_subscription_line = "subscription" in label_cf
-        arr_buckets = {
-            "new business",
-            "expansion",
-            "churn",
-            "contraction",
-            "reactivation",
-        }
-
-        def _event_on_line(evt: Event) -> bool:
-            if evt.placeholder:
-                return False
-            if evt.department and evt.department.casefold() in label_cf:
-                return True
-            if evt.account_label and evt.account_label.casefold() in label_cf:
-                return True
-            if evt.account_number and evt.account_number in label:
-                return True
-            # Revenue ARR customers without account scoping sit on Subscription (m1-g4).
-            bucket_cf = (evt.bucket or "").casefold()
-            if is_subscription_line and bucket_cf in arr_buckets:
-                return True
-            return False
-
-        line_events = [evt for evt in events if _event_on_line(evt)]
+        line_events = list(events_by_line.get(line_id) or [])
         relevant = line_is_relevant(
             variance,
             parent_variance=parent_variance,
