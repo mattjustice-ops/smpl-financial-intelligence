@@ -13,6 +13,7 @@ from app.services.commentary.standard_checks import (
     churn_change_verb,
     strip_record_id_suffix,
 )
+from app.services.commentary.standard_events import classify_txn_move, txn_comparison_bit
 from app.services.commentary.standard_package import is_placeholder_counterparty
 from app.services.commentary.why_rank import MEASURE_ARR
 
@@ -843,7 +844,24 @@ def _why_bits_for_line(
                 continue
             if amt is None:
                 continue
-            bit = cust + (" up " if amt >= 0 else " down ") + money(abs(amt))
+            move = str(evt.get("move_label") or "").strip()
+            if not move:
+                move = classify_txn_move(
+                    prior_amount=_num(evt.get("prior_amount")),
+                    current_amount=_num(evt.get("current_amount")),
+                    entry_type=str(evt.get("entry_type") or ""),
+                    event_kind=str(evt.get("event_kind") or ""),
+                    amount=amt,
+                )
+            bit = txn_comparison_bit(
+                {
+                    "counterparty": cust,
+                    "kind": move,
+                    "amount": amt,
+                    "tx_count": evt.get("tx_count"),
+                    "prior_tx_count": evt.get("prior_tx_count"),
+                }
+            )
             if (amt >= 0) == (line_variance >= 0):
                 same.append(bit)
             else:

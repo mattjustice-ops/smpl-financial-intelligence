@@ -15,6 +15,7 @@ from app.services.commentary.standard_records import (
     StandardPackage,
 )
 from app.services.commentary.standard_checks import classify_account_kind, checks_for_kind
+from app.services.commentary.standard_events import classify_txn_move, txn_comparison
 from app.services.commentary.why_rank import (
     MEASURE_ARR,
     MEASURE_VARIANCE_DOLLARS,
@@ -203,11 +204,26 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
         placeholder = is_placeholder_counterparty(customer, bucket=bucket) or bool(raw.get("placeholder"))
         event_id = f"evt_{_slug(customer or str(idx), bucket, str(amount or 0))}"
         measure = str(raw.get("measure") or "")
-        discovery = "customer_arr" if measure == MEASURE_ARR or not raw.get("event_kind") else str(raw.get("event_kind") or "flux_vendor")
-        if raw.get("event_kind") == "payroll_batch":
+        event_kind = str(raw.get("event_kind") or "").strip()
+        entry_type = str(raw.get("entry_type") or "").strip()
+        prior_amount = _num(raw.get("prior_amount"))
+        current_amount = _num(raw.get("current_amount"))
+        discovery = "customer_arr" if measure == MEASURE_ARR or not event_kind else event_kind
+        if event_kind == "payroll_batch":
             discovery = "flux_payroll"
-        elif raw.get("event_kind") == "vendor_spend":
+        elif event_kind == "vendor_spend":
             discovery = "flux_vendor"
+        elif event_kind == "credit_reversal":
+            discovery = "flux_vendor"
+        move_label = classify_txn_move(
+            prior_amount=prior_amount,
+            current_amount=current_amount,
+            entry_type=entry_type,
+            event_kind=event_kind,
+            amount=amount,
+        )
+        tx_count_raw = _num(raw.get("tx_count"))
+        prior_tx_raw = _num(raw.get("prior_tx_count"))
         evt = Event(
             id=event_id,
             description=customer,
@@ -223,6 +239,13 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
             account_number=str(raw.get("account_number") or ""),
             account_label=str(raw.get("account_label") or ""),
             placeholder=placeholder,
+            prior_amount=prior_amount,
+            current_amount=current_amount,
+            move_label=move_label,
+            tx_count=int(tx_count_raw) if tx_count_raw is not None else None,
+            prior_tx_count=int(prior_tx_raw) if prior_tx_raw is not None else None,
+            entry_type=entry_type,
+            event_kind=event_kind,
         )
         events.append(evt)
         if placeholder and amount is not None:
@@ -358,6 +381,32 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
         line["blocked"] = blocked
         line["held"] = held
         line["ready"] = not held
+
+        # m1-g3: counterparty moves labeled new/gone/up/down/credit; foots by construction.
+        txn_rows = [
+            {
+                "counterparty": evt.counterparty,
+                "amount": evt.amount,
+                "prior_amount": evt.prior_amount,
+                "current_amount": evt.current_amount,
+                "event_kind": evt.event_kind,
+                "entry_type": evt.entry_type,
+                "tx_count": evt.tx_count,
+                "prior_tx_count": evt.prior_tx_count,
+                "account_number": evt.account_number,
+                "department": evt.department,
+            }
+            for evt in line_events
+            if not evt.placeholder
+        ]
+        if txn_rows:
+            line["txn_comparison"] = txn_comparison(
+                txn_rows,
+                materiality=materiality,
+                line_variance=variance,
+            )
+        else:
+            line["txn_comparison"] = None
 
         # Tie gap from ranker → review queue (cases 33/35).
         tie_gap = (line.get("ranked") or {}).get("tie_gap")
