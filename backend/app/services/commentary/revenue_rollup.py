@@ -114,6 +114,8 @@ class CustomerEventIn(BaseModel):
     current_amount: float | None = None
     entry_type: str = ""
     measure: str = ""
+    tx_count: int | None = None
+    prior_tx_count: int | None = None
 
 
 class FeedGapIn(BaseModel):
@@ -627,6 +629,9 @@ def _events(section: RevenueSectionIn, allowed: set[float], plain: set[float]) -
         tag = (event.tag or "").strip()
         prior_amount = _number(event.prior_amount)
         current_amount = _number(event.current_amount)
+        entry_type = (event.entry_type or "").strip()
+        tx_count = event.tx_count
+        prior_tx_count = event.prior_tx_count
         if account_number:
             payload["account_number"] = account_number
         if account_label:
@@ -637,10 +642,16 @@ def _events(section: RevenueSectionIn, allowed: set[float], plain: set[float]) -
             payload["event_kind"] = event_kind
         if tag:
             payload["tag"] = tag
+        if entry_type:
+            payload["entry_type"] = entry_type
         if prior_amount is not None:
             payload["prior_amount"] = abs(prior_amount)
         if current_amount is not None:
             payload["current_amount"] = abs(current_amount)
+        if tx_count is not None:
+            payload["tx_count"] = int(tx_count)
+        if prior_tx_count is not None:
+            payload["prior_tx_count"] = int(prior_tx_count)
         events.append(payload)
     return events
 

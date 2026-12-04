@@ -17,9 +17,18 @@ from app.services.commentary.revenue_rollup import (
     build_revenue_evidence,
 )
 from app.services.commentary.standard_events import (
+    TXN_CREDIT,
+    TXN_DOWN,
+    TXN_GONE,
+    TXN_NEW,
+    TXN_OTHER,
+    TXN_UP,
+    classify_txn_move,
     detect_bs_pl_pairs,
     detect_matching_amount_pairs,
     detect_multiline_counterparty,
+    txn_comparison,
+    txn_comparison_bit,
     volume_rate_timing_split,
 )
 from app.services.commentary.standard_package import (
@@ -723,3 +732,140 @@ def test_case_35_other_accounts_detects_mapping_error():
     assert ranked.named
     assert ranked.tie_gap is not None
     assert abs(abs(ranked.tie_gap) - 10000) < 1
+
+
+# --- m1-g3: transaction comparison labels foot by construction ---
+def test_m1_g3_classify_txn_move_labels():
+    assert classify_txn_move(prior_amount=0, current_amount=25_000) == TXN_NEW
+    assert classify_txn_move(prior_amount=18_000, current_amount=0) == TXN_GONE
+    assert classify_txn_move(prior_amount=10_000, current_amount=22_000) == TXN_UP
+    assert classify_txn_move(prior_amount=22_000, current_amount=10_000) == TXN_DOWN
+    assert classify_txn_move(prior_amount=5_000, current_amount=1_000, event_kind="credit_reversal") == TXN_CREDIT
+    assert classify_txn_move(prior_amount=None, current_amount=None, amount=-4_000) == TXN_DOWN
+
+
+def test_m1_g3_txn_comparison_foots_with_other():
+    rows = [
+        {"counterparty": "CloudSpire Hosting", "prior_amount": 0, "current_amount": 45_000, "tx_count": 12},
+        {"counterparty": "Meridian Advisory", "prior_amount": 30_000, "current_amount": 10_000, "prior_tx_count": 8, "tx_count": 3},
+        {"counterparty": "Tiny Vendor A", "prior_amount": 1_000, "current_amount": 2_500},
+        {"counterparty": "Tiny Vendor B", "prior_amount": 4_000, "current_amount": 1_000},
+        {
+            "counterparty": "Credit Co",
+            "prior_amount": 0,
+            "current_amount": 12_000,
+            "event_kind": "credit_reversal",
+            "amount": -12_000,
+            "prior_amount": 12_000,
+            "current_amount": 0,
+        },
+    ]
+    # Fix credit row: gone-level with credit kind
+    rows[4] = {
+        "counterparty": "Credit Co",
+        "prior_amount": 12_000,
+        "current_amount": 0,
+        "event_kind": "credit_reversal",
+    }
+    result = txn_comparison(rows, materiality=10_000)
+    assert result["foots"] is True
+    kinds = {f["kind"] for f in result["findings"]}
+    assert TXN_NEW in kinds
+    assert TXN_DOWN in kinds
+    assert TXN_CREDIT in kinds
+    assert TXN_OTHER in kinds
+    claimed = sum(float(f["amount"]) for f in result["findings"])
+    assert abs(claimed - result["covered"]) < 0.005
+    other = next(f for f in result["findings"] if f["kind"] == TXN_OTHER)
+    # Tiny A +1.5k + Tiny B -3k = -1.5k remainder
+    assert abs(other["amount"] - (-1_500)) < 0.01
+
+
+def test_m1_g3_txn_comparison_bit_includes_counts():
+    bit = txn_comparison_bit(
+        {
+            "counterparty": "CloudSpire Hosting",
+            "kind": TXN_NEW,
+            "amount": 45_000,
+            "tx_count": 12,
+            "prior_tx_count": 0,
+        }
+    )
+    assert "CloudSpire Hosting new $45.00k" in bit
+    assert "0→12 txns" in bit
+
+
+def test_m1_g3_package_stamps_move_labels_and_foots():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "cogs",
+            "period": "2026-07",
+            "materiality": 10000,
+            "parent": {
+                "label": "Cost of revenue",
+                "current": 1_900_000,
+                "comparison_amount": 1_805_813.21,
+                "variance": 94_186.79,
+            },
+            "lines": [
+                {
+                    "label": "Engineering",
+                    "current": 1_500_000,
+                    "comparison_amount": 1_418_750,
+                    "variance": 81_250,
+                    "drivers": [{"label": "Cloud Hosting", "variance": 81_250}],
+                    "department": "Engineering",
+                }
+            ],
+            "events": [
+                {
+                    "bucket": "Vendor",
+                    "customer": "CloudSpire Hosting",
+                    "amount": 45_000,
+                    "department": "Engineering",
+                    "event_kind": "vendor_spend",
+                    "prior_amount": 0,
+                    "current_amount": 45_000,
+                    "tx_count": 12,
+                    "prior_tx_count": 0,
+                },
+                {
+                    "bucket": "Vendor",
+                    "customer": "Legacy Co",
+                    "amount": -18_000,
+                    "department": "Engineering",
+                    "event_kind": "vendor_spend",
+                    "prior_amount": 18_000,
+                    "current_amount": 0,
+                    "tx_count": 0,
+                    "prior_tx_count": 4,
+                },
+                {
+                    "bucket": "Vendor",
+                    "customer": "Credit Co",
+                    "amount": -12_000,
+                    "department": "Engineering",
+                    "event_kind": "credit_reversal",
+                    "prior_amount": 12_000,
+                    "current_amount": 0,
+                    "entry_type": "credit",
+                },
+            ],
+        }
+    )
+    paragraph, evidence = _paragraph(section)
+    package = evidence["standard_package"]
+    moves = {e["counterparty"]: e["move_label"] for e in package["events"]}
+    assert moves["CloudSpire Hosting"] == TXN_NEW
+    assert moves["Legacy Co"] == TXN_GONE
+    assert moves["Credit Co"] == TXN_CREDIT
+    eng_line = next(ln for ln in evidence["lines"] if ln["label"] == "Engineering")
+    txn = eng_line.get("txn_comparison") or {}
+    assert txn.get("foots") is True
+    assert abs(float(txn.get("claimed") or 0) - float(txn.get("covered") or 0)) < 0.005
+    low = paragraph.casefold()
+    assert "cloudspire hosting new" in low
+    assert "legacy co gone" in low
+    assert "credit co credit" in low

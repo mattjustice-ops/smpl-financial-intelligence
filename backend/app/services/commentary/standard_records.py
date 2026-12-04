@@ -90,6 +90,14 @@ class Event(BaseModel):
     account_number: str = ""
     account_label: str = ""
     placeholder: bool = False
+    # m1-g3: journal/counterparty comparison (new/gone/up/down/credit)
+    prior_amount: float | None = None
+    current_amount: float | None = None
+    move_label: str = ""
+    tx_count: int | None = None
+    prior_tx_count: int | None = None
+    entry_type: str = ""
+    event_kind: str = ""
 
 
 class Link(BaseModel):

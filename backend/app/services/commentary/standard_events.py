@@ -212,6 +212,188 @@ def volume_rate_timing_split(
     }
 
 
+TXN_NEW = "new"
+TXN_GONE = "gone"
+TXN_UP = "up"
+TXN_DOWN = "down"
+TXN_CREDIT = "credit"
+TXN_OTHER = "other"
+
+_TXN_LABELS = {
+    TXN_NEW: "new",
+    TXN_GONE: "gone",
+    TXN_UP: "up",
+    TXN_DOWN: "down",
+    TXN_CREDIT: "credit",
+}
+
+
+def classify_txn_move(
+    *,
+    prior_amount: float | None,
+    current_amount: float | None,
+    entry_type: str = "",
+    event_kind: str = "",
+    amount: float | None = None,
+) -> str:
+    """Campfire txn labels: new / gone / up / down / credit."""
+    entry = (entry_type or "").casefold()
+    kind = (event_kind or "").casefold()
+    if "credit" in entry or "reversal" in entry or kind in {"credit_reversal", "credit"}:
+        return TXN_CREDIT
+    prior = _num(prior_amount)
+    current = _num(current_amount)
+    if prior is not None and current is not None:
+        if abs(prior) < 0.005 and abs(current) >= 0.005:
+            return TXN_NEW
+        if abs(current) < 0.005 and abs(prior) >= 0.005:
+            return TXN_GONE
+        if current > prior + 0.005:
+            return TXN_UP
+        if current < prior - 0.005:
+            return TXN_DOWN
+        return TXN_UP
+    delta = _num(amount)
+    if delta is None:
+        return TXN_UP
+    return TXN_UP if delta >= 0 else TXN_DOWN
+
+
+def txn_comparison(
+    rows: list[dict[str, Any]],
+    *,
+    materiality: float = 10_000.0,
+    line_variance: float | None = None,
+) -> dict[str, Any]:
+    """Compare counterparties across periods; labeled moves foot by construction.
+
+    Each row should carry prior_amount / current_amount (spend levels) or a MoM
+    amount. Material counterparties are labeled new/gone/up/down/credit; the
+    sub-threshold remainder is one `other` finding so named + other always equals
+    the covered delta (and line_variance when provided and complete).
+    """
+    floor = max(1.0, float(materiality or 10_000.0))
+    findings: list[dict[str, Any]] = []
+    small_net = 0.0
+    covered = 0.0
+    for index, row in enumerate(rows or []):
+        if not isinstance(row, dict):
+            continue
+        prior = _num(row.get("prior_amount"))
+        current = _num(row.get("current_amount"))
+        if prior is not None and current is not None:
+            delta = current - prior
+        else:
+            delta = _num(row.get("amount") if row.get("amount") is not None else row.get("variance"))
+            if delta is None:
+                continue
+            prior = prior if prior is not None else 0.0
+            current = current if current is not None else (prior + delta)
+        if abs(delta) < 1e-9:
+            continue
+        covered += delta
+        party = str(
+            row.get("counterparty") or row.get("customer") or row.get("vendor") or row.get("label") or ""
+        ).strip()
+        move = classify_txn_move(
+            prior_amount=prior,
+            current_amount=current,
+            entry_type=str(row.get("entry_type") or ""),
+            event_kind=str(row.get("event_kind") or ""),
+            amount=delta,
+        )
+        if abs(delta) < floor and move != TXN_CREDIT:
+            small_net += delta
+            continue
+        tx_count = _num(row.get("tx_count"))
+        prior_tx = _num(row.get("prior_tx_count"))
+        findings.append(
+            {
+                "id": f"txn_{index}_{move}",
+                "kind": move,
+                "label": _TXN_LABELS.get(move, move),
+                "counterparty": party,
+                "amount": delta,
+                "prior_amount": prior,
+                "current_amount": current,
+                "tx_count": int(tx_count) if tx_count is not None else None,
+                "prior_tx_count": int(prior_tx) if prior_tx is not None else None,
+                "account_number": str(row.get("account_number") or "").strip(),
+                "department": str(row.get("department") or "").strip(),
+            }
+        )
+    if abs(small_net) >= 1e-9:
+        findings.append(
+            {
+                "id": "txn_other",
+                "kind": TXN_OTHER,
+                "label": "other",
+                "counterparty": "other counterparties",
+                "amount": small_net,
+                "prior_amount": None,
+                "current_amount": None,
+                "tx_count": None,
+                "prior_tx_count": None,
+                "account_number": "",
+                "department": "",
+            }
+        )
+    claimed = sum(float(item["amount"]) for item in findings)
+    # By construction, claimed == covered (material + other). Optional full-line check.
+    tie_gap = None
+    if line_variance is not None:
+        gap = float(line_variance) - claimed
+        if abs(gap) >= 0.005:
+            tie_gap = gap
+    findings.sort(key=lambda item: (-abs(float(item["amount"])), str(item.get("counterparty") or "")))
+    return {
+        "findings": findings,
+        "claimed": claimed,
+        "covered": covered,
+        "tie_gap": tie_gap,
+        # Labeled set always foots the compared counterparty deltas (not the full GL
+        # line when the journal sample is partial — that gap stays in tie_gap).
+        "foots": abs(claimed - covered) < 0.005,
+    }
+
+
+def _txn_money(amount: float) -> str:
+    abs_amt = abs(amount)
+    if abs_amt >= 1_000_000:
+        return "$" + "{:.2f}".format(abs_amt / 1_000_000) + "m"
+    if abs_amt >= 1_000:
+        return "$" + "{:.2f}".format(abs_amt / 1_000) + "k"
+    if abs_amt < 100:
+        return "$" + "{:.2f}".format(abs_amt)
+    return "$" + "{:.0f}".format(abs_amt)
+
+
+def txn_comparison_bit(finding: dict[str, Any]) -> str:
+    """Short prose chip for one txn finding (Campfire-style label)."""
+    party = str(finding.get("counterparty") or "").strip() or "activity"
+    kind = str(finding.get("kind") or finding.get("label") or "").casefold()
+    amount = _num(finding.get("amount")) or 0.0
+    money = _txn_money(amount)
+    count = finding.get("tx_count")
+    prior_count = finding.get("prior_tx_count")
+    count_bit = ""
+    if count is not None and prior_count is not None and int(count) != int(prior_count):
+        count_bit = f" ({int(prior_count)}→{int(count)} txns)"
+    elif count is not None:
+        count_bit = f" ({int(count)} txns)"
+    if kind == TXN_NEW:
+        return f"{party} new {money}{count_bit}"
+    if kind == TXN_GONE:
+        return f"{party} gone {money}{count_bit}"
+    if kind == TXN_CREDIT:
+        return f"{party} credit {money}{count_bit}"
+    if kind == TXN_DOWN:
+        return f"{party} down {money}{count_bit}"
+    if kind == TXN_OTHER:
+        return f"other counterparties {money}"
+    return f"{party} up {money}{count_bit}"
+
+
 def pl_label(row: dict[str, Any]) -> str:
     return str(row.get("account") or row.get("label") or "").strip()
 
