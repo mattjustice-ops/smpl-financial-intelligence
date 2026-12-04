@@ -382,7 +382,7 @@ def txn_comparison_bit(finding: dict[str, Any]) -> str:
     elif count is not None:
         count_bit = f" ({int(count)} txns)"
     tag = str(finding.get("tag") or "").strip()
-    # Board prose: no brackets (g5 owns bracketed vendor names). Tag as plain class.
+    # Chip itself stays unbracketed; the writer nests chips in [] under the driver (m1-g5).
     # Do not treat a tag that is merely a substring of the payee name as already stated.
     tag_bit = f", {tag}" if tag and tag.casefold() != party.casefold() else ""
     if kind == TXN_NEW:

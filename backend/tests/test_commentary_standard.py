@@ -419,7 +419,11 @@ def test_case_08_arr_does_not_reduce_remainder_and_asks_runrate_gap():
     questions = evidence.get("owner_questions") or []
     assert any(str(q.get("id") or "").startswith("oq_arr_") for q in questions)
     assert any("run-rate" in str(q.get("question") or "").casefold() for q in questions)
-    assert "[" not in paragraph and "?" not in paragraph
+    assert "?" not in paragraph
+    # m1-g5 may nest named counterparties in finding brackets; questions stay off the board.
+    from app.services.commentary.standard_checks import prose_has_forbidden_markers
+
+    assert not prose_has_forbidden_markers(paragraph)
 
 
 # --- Case 9: shared driver said once ---
@@ -445,8 +449,8 @@ def test_case_09_shared_compensation_said_once():
     shared = (evidence.get("standard_package") or {}).get("settings", {}).get("shared_drivers") or {}
     assert "compensation" in shared
     assert paragraph.casefold().count("compensation fell") + paragraph.casefold().count("compensation rose") <= 2
-    # Said once; every department part appears with its amount.
-    assert re.search(r"compensation\s+fell\s+\$642\.00k:", paragraph, flags=re.IGNORECASE)
+    # Said once; every department part appears with its amount (m1-g5 driven-by pattern).
+    assert re.search(r"compensation\s+fell\s+\$642\.00k,\s*driven by", paragraph, flags=re.IGNORECASE)
     assert "Engineering" in paragraph and "Support" in paragraph
 
 
@@ -534,7 +538,7 @@ def test_case_11_recurrence_question_when_unknown():
     assert "?" not in paragraph
 
 
-# --- Case 12: data checks / queue when only Where; no brackets in prose ---
+# --- Case 12: data checks / queue when only Where; board prose stays question-free ---
 def test_case_12_owner_question_for_where_only_line():
     paragraph, evidence = _paragraph(_load_section("july_cogs_section.json"))
     questions = evidence.get("owner_questions") or []
@@ -544,8 +548,9 @@ def test_case_12_owner_question_for_where_only_line():
         if "Engineering" in str(q.get("question") or "") or "lc_cogs_engineering" in str(q.get("line_change_id") or "")
     ]
     assert eng_qs
-    assert "[" not in paragraph and "?" not in paragraph
+    assert "?" not in paragraph
     assert "Cloud Hosting" in paragraph
+    assert "driven by" in paragraph.casefold()
 
 
 # --- Case 13: top-down section prose ---
@@ -643,13 +648,14 @@ def test_evidence_coverage_includes_standard_metrics():
 
 
 # --- Cases 25–35 (standard v2) ---
-def test_case_25_no_questions_brackets_or_placeholders_in_prose():
+def test_case_25_no_questions_or_placeholders_in_prose():
     from app.services.commentary.standard_checks import prose_has_forbidden_markers
 
     frozen = (FIXTURES / "july_after_cogs.txt").read_text(encoding="utf-8")
     assert prose_has_forbidden_markers(frozen)  # documents the #700 failure mode
     paragraph, _ = _paragraph(_load_section("july_cogs_section.json"))
     assert not prose_has_forbidden_markers(paragraph)
+    assert "?" not in paragraph
     paragraph_r, _ = _paragraph(_load_section("july_revenue_section.json"))
     assert not prose_has_forbidden_markers(paragraph_r)
 
@@ -694,10 +700,12 @@ def test_case_27_lead_with_same_direction_driver():
         }
     )
     paragraph, _ = _paragraph(section)
-    # Same-direction driver leads; offsets follow after "partly offset by".
+    # Same-direction driver leads after "driven by"; offsets follow "partly offset by".
     child = next(ln for ln in paragraph.splitlines() if ln.startswith("Customer Success increased"))
     assert "Compensation +" in child or "Compensation +$" in child.replace(" ", " ")
+    assert "driven by" in child
     assert "partly offset by" in child
+    assert child.index("driven by") < child.index("Compensation")
     assert child.index("Compensation") < child.index("Software")
     assert child.index("Compensation") < child.index("partly offset by")
 
@@ -750,12 +758,14 @@ def test_case_29_shared_led_by_same_direction_only():
         }
     )
     paragraph, _ = _paragraph(section)
-    # Every department part is named; offsets follow "partly offset by".
+    # Every department part is named; driven by same-direction, then partly offset by.
     shared_line = next(ln for ln in paragraph.splitlines() if ln.lower().startswith("compensation rose"))
     assert "Customer Success" in shared_line
+    assert "driven by" in shared_line
     assert "partly offset by" in shared_line
     assert "Sales" in shared_line and "Marketing" in shared_line
     # Same-direction leader comes before the offset clause.
+    assert shared_line.index("driven by") < shared_line.index("Customer Success")
     assert shared_line.index("Customer Success") < shared_line.index("partly offset by")
 
 
@@ -1066,3 +1076,92 @@ def test_m1_g3_package_stamps_move_labels_and_foots():
     assert "cloudspire hosting new" in low
     assert "legacy co gone" in low
     assert "credit co credit" in low
+    # m1-g5: findings nest in brackets under the driven-by driver.
+    eng = next(ln for ln in paragraph.splitlines() if ln.startswith("Engineering increased"))
+    assert "driven by" in eng
+    assert "[" in eng and "]" in eng
+    assert "Cloud Hosting" in eng
+    assert eng.index("driven by") < eng.index("[")
+    assert eng.index("Cloud Hosting") < eng.index("[")
+
+
+# --- m1-g5: sentence patterns (driven by / partly offset by / vendor brackets) ---
+def test_m1_g5_driven_by_and_vendor_brackets():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "cogs",
+            "period": "2026-07",
+            "materiality": 10000,
+            "parent": {
+                "label": "Cost of revenue",
+                "current": 1_500_000,
+                "comparison_amount": 1_418_750,
+                "variance": 81_250,
+            },
+            "lines": [
+                {
+                    "label": "Engineering",
+                    "department": "Engineering",
+                    "current": 1_500_000,
+                    "comparison_amount": 1_418_750,
+                    "variance": 81_250,
+                    "drivers": [{"label": "Cloud Hosting", "variance": 81_250}],
+                }
+            ],
+            "events": [
+                {
+                    "bucket": "Vendor",
+                    "customer": "AWS",
+                    "amount": 50_000,
+                    "department": "Engineering",
+                    "account_label": "Cloud Hosting",
+                    "event_kind": "vendor_spend",
+                    "prior_amount": 30_000,
+                    "current_amount": 80_000,
+                    "tx_count": 14,
+                    "prior_tx_count": 10,
+                    "tag": "hosting",
+                },
+                {
+                    "bucket": "Vendor",
+                    "customer": "Metro Fiber",
+                    "amount": 31_250,
+                    "department": "Engineering",
+                    "account_label": "Cloud Hosting",
+                    "event_kind": "vendor_spend",
+                    "prior_amount": 0,
+                    "current_amount": 31_250,
+                    "tx_count": 2,
+                    "prior_tx_count": 0,
+                },
+            ],
+        }
+    )
+    paragraph, evidence = _paragraph(section)
+    from app.services.commentary.standard_checks import prose_has_forbidden_markers
+
+    assert not prose_has_forbidden_markers(paragraph)
+    eng = next(ln for ln in paragraph.splitlines() if ln.startswith("Engineering"))
+    assert "driven by Cloud Hosting" in eng
+    assert "[AWS up" in eng or "[AWS up " in eng
+    assert "Metro Fiber new" in eng
+    assert "hosting" in eng.casefold()
+    # Findings stay inside one bracket group under the driver.
+    open_i = eng.index("[")
+    close_i = eng.index("]")
+    assert open_i < eng.index("AWS") < close_i
+    assert open_i < eng.index("Metro Fiber") < close_i
+    assert "?" not in paragraph
+
+
+def test_m1_g5_finalize_keeps_finding_brackets_strips_questions():
+    kept = finalize_standard_prose(
+        "Engineering increased $81.25k, driven by Cloud Hosting +$81.25k [AWS up $50.00k; Metro Fiber new $31.25k]."
+    )
+    assert "[AWS up $50.00k; Metro Fiber new $31.25k]" in kept
+    stripped = finalize_standard_prose(
+        "Engineering increased $81.25k. [What drove Cloud Hosting — usage growth?]"
+    )
+    assert "[" not in stripped and "?" not in stripped
