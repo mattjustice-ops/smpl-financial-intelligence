@@ -3673,7 +3673,7 @@
     }
     var key = "overview\n" + JSON.stringify(payload);
     if (!again && periodOverview.key === key && periodOverview.status === "loading") return;
-    var held = revenueHeld[key];
+    var held = dropStaleHeld(key, revenueHeld[key]);
     if (!again && held && (held.status === "ai" || held.status === "cleared")) {
       periodOverview = {
         key: key,
@@ -4600,6 +4600,24 @@
     saveRevenueHeld();
   }
 
+  function staleHeldParagraph(paragraph) {
+    // Held sessionStorage AI must not block redraft after engine fixes.
+    var text = String(paragraph || "");
+    if (/\bunexplained\b/i.test(text)) return true;
+    // Prompt-template dollars the model copied ($X in other accounts).
+    if (/\$[XYZN]\b/i.test(text)) return true;
+    return false;
+  }
+
+  function dropStaleHeld(key, held) {
+    if (!held || held.status !== "ai" || !staleHeldParagraph(held.paragraph)) return held;
+    try {
+      delete revenueHeld[key];
+      saveRevenueHeld();
+    } catch (err) {}
+    return null;
+  }
+
   function shownAnalysis(row) {
     if (!row || (row.depth || 0) || !ROLLUP_SECTIONS[row.id]) return "";
     var slot = sectionRollup[row.id];
@@ -4617,15 +4635,7 @@
     var key = sectionId + "\n" + JSON.stringify(payload);
     var current = sectionRollup[sectionId];
     if (!again && current && current.key === key && current.status === "loading") return;
-    var held = revenueHeld[key];
-    // Stale AI that still says "unexplained" for driver remainders must redraft.
-    if (held && held.status === "ai" && /\bunexplained\b/i.test(String(held.paragraph || ""))) {
-      try {
-        delete revenueHeld[key];
-        saveRevenueHeld();
-      } catch (err) {}
-      held = null;
-    }
+    var held = dropStaleHeld(key, revenueHeld[key]);
     // Ignore sticky fallbacks from earlier failed drafts so refresh can salvage.
     if (!again && held && (held.status === "ai" || held.status === "cleared")) {
       sectionRollup[sectionId] = {
