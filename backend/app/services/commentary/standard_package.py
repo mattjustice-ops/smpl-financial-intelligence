@@ -42,10 +42,19 @@ _DEPT_ONLY = re.compile(
 )
 
 
+UNCODED_COUNTERPARTY = "uncoded"
+
+
 def is_placeholder_counterparty(name: str, *, bucket: str = "") -> bool:
-    """True for fallback labels like 'Vendor Engineering' or dept-as-vendor."""
+    """True for fallback labels like 'Vendor Engineering' or dept-as-vendor.
+
+    Empty names are not placeholders here — use normalize_counterparty so blanks
+    become the explicit uncoded bucket instead of silent omission.
+    """
     text = (name or "").strip()
     if not text:
+        return False
+    if text.casefold() == UNCODED_COUNTERPARTY:
         return False
     if _PLACEHOLDER_VENDOR.match(text):
         return True
@@ -55,7 +64,27 @@ def is_placeholder_counterparty(name: str, *, bucket: str = "") -> bool:
     # Combined form already in the customer field.
     if _PLACEHOLDER_VENDOR.match(f"Vendor {text}"):
         return True
+    # Channel rollups as "vendors" are not real payees.
+    if bucket and bucket.strip().casefold() == "channel" and _DEPT_ONLY.match(text):
+        return True
     return False
+
+
+def normalize_counterparty(name: str, *, bucket: str = "") -> tuple[str, bool]:
+    """Real payee, or explicit uncoded — never invent a vendor from department/channel.
+
+    Returns (display_name, is_uncoded).
+    """
+    text = (name or "").strip()
+    if not text:
+        return UNCODED_COUNTERPARTY, True
+    if text.casefold() == UNCODED_COUNTERPARTY:
+        return UNCODED_COUNTERPARTY, True
+    if text.casefold() in {"unnamed vendor", "unknown", "unknown vendor", "n/a", "na"}:
+        return UNCODED_COUNTERPARTY, True
+    if is_placeholder_counterparty(text, bucket=bucket):
+        return UNCODED_COUNTERPARTY, True
+    return text, False
 
 
 def line_is_relevant(
@@ -180,32 +209,41 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
         )
         flags.append(flag)
 
-    # Placeholders stripped before prose events still need reviewer flags.
+    # Uncoded / former placeholders need reviewer flags; uncoded still may appear in prose.
     for raw in list(evidence.get("unmapped_placeholders") or []):
-        customer = str(raw.get("customer") or "").strip()
+        customer = str(raw.get("customer") or UNCODED_COUNTERPARTY).strip() or UNCODED_COUNTERPARTY
         amount = _num(raw.get("amount"))
-        bucket = str(raw.get("bucket") or "").strip()
-        label = f"{bucket} {customer}".strip() if bucket else customer
         flags.append(
             ReviewerFlag(
                 kind="unmapped_vendor",
                 line_change_id="",
-                message=f"Unmapped placeholder '{label}' ({_fmt_short(amount) if amount is not None else 'n/a'}); map before naming.",
+                message=(
+                    f"Uncoded counterparty ({_fmt_short(amount) if amount is not None else 'n/a'}); "
+                    "map to a real payee before naming."
+                ),
                 amount=amount,
             )
         )
 
-    # Pre-index events for story links / placeholders.
+    # Pre-index events for story links / uncoded tags.
     raw_events = list(evidence.get("events") or [])
     for idx, raw in enumerate(raw_events):
-        customer = str(raw.get("customer") or "").strip()
-        amount = _num(raw.get("amount"))
         bucket = str(raw.get("bucket") or "").strip()
-        placeholder = is_placeholder_counterparty(customer, bucket=bucket) or bool(raw.get("placeholder"))
+        customer, uncoded = normalize_counterparty(
+            str(raw.get("customer") or ""),
+            bucket=bucket,
+        )
+        if raw.get("uncoded"):
+            uncoded = True
+            customer = UNCODED_COUNTERPARTY
+        amount = _num(raw.get("amount"))
+        # Uncoded is board-stating missing mapping; not a silent placeholder omit.
+        placeholder = bool(raw.get("placeholder")) and not uncoded
         event_id = f"evt_{_slug(customer or str(idx), bucket, str(amount or 0))}"
         measure = str(raw.get("measure") or "")
         event_kind = str(raw.get("event_kind") or "").strip()
         entry_type = str(raw.get("entry_type") or "").strip()
+        tag = str(raw.get("tag") or "").strip()
         prior_amount = _num(raw.get("prior_amount"))
         current_amount = _num(raw.get("current_amount"))
         discovery = "customer_arr" if measure == MEASURE_ARR or not event_kind else event_kind
@@ -230,8 +268,8 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
             discovery=discovery,
             periods=[period] if period else [],
             recurrence=str(raw.get("recurrence") or "unknown"),
-            evidence=[str(raw.get("account_number") or ""), str(raw.get("tag") or "")],
-            status="waiting" if placeholder else "confirmed",
+            evidence=[str(raw.get("account_number") or ""), tag],
+            status="waiting" if (placeholder or uncoded) else "confirmed",
             amount=amount,
             bucket=bucket,
             counterparty=customer,
@@ -246,14 +284,18 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
             prior_tx_count=int(prior_tx_raw) if prior_tx_raw is not None else None,
             entry_type=entry_type,
             event_kind=event_kind,
+            tag=tag,
+            uncoded=uncoded,
         )
         events.append(evt)
-        if placeholder and amount is not None:
+        if uncoded and amount is not None and not any(
+            f.kind == "unmapped_vendor" and f.amount == amount for f in flags
+        ):
             flags.append(
                 ReviewerFlag(
                     kind="unmapped_vendor",
                     line_change_id="",
-                    message=f"Unmapped placeholder '{customer}' ({_fmt_short(amount)}); map before naming.",
+                    message=f"Uncoded counterparty ({_fmt_short(amount)}); map to a real payee before naming.",
                     amount=amount,
                 )
             )
@@ -272,16 +314,32 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
         named = list((line.get("ranked") or {}).get("named") or line.get("drivers") or [])
         has_link = bool(named) or bool(line.get("facts"))
         # Match scoped events onto this line for story relevance.
-        line_events = [
-            evt
-            for evt in events
-            if not evt.placeholder
-            and (
-                (evt.department and evt.department.casefold() in label.casefold())
-                or (evt.account_label and evt.account_label.casefold() in label.casefold())
-                or (evt.account_number and evt.account_number in label)
-            )
-        ]
+        label_cf = label.casefold()
+        is_subscription_line = "subscription" in label_cf
+        arr_buckets = {
+            "new business",
+            "expansion",
+            "churn",
+            "contraction",
+            "reactivation",
+        }
+
+        def _event_on_line(evt: Event) -> bool:
+            if evt.placeholder:
+                return False
+            if evt.department and evt.department.casefold() in label_cf:
+                return True
+            if evt.account_label and evt.account_label.casefold() in label_cf:
+                return True
+            if evt.account_number and evt.account_number in label:
+                return True
+            # Revenue ARR customers without account scoping sit on Subscription (m1-g4).
+            bucket_cf = (evt.bucket or "").casefold()
+            if is_subscription_line and bucket_cf in arr_buckets:
+                return True
+            return False
+
+        line_events = [evt for evt in events if _event_on_line(evt)]
         relevant = line_is_relevant(
             variance,
             parent_variance=parent_variance,

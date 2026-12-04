@@ -14,7 +14,10 @@ from app.services.commentary.standard_checks import (
     strip_record_id_suffix,
 )
 from app.services.commentary.standard_events import classify_txn_move, txn_comparison_bit
-from app.services.commentary.standard_package import is_placeholder_counterparty
+from app.services.commentary.standard_package import (
+    UNCODED_COUNTERPARTY,
+    is_placeholder_counterparty,
+)
 from app.services.commentary.why_rank import MEASURE_ARR
 
 
@@ -693,14 +696,26 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         if "subscription" in raw_account.casefold():
             arr_bits = _arr_context_bits(evidence)
             if arr_bits:
-                # ARR step later — publish What, queue ARR Why.
+                # ARR bridge footing is later — still name real customer counterparties (m1-g4).
                 _queue(
                     "sentence_tie",
                     str(lc.get("id") or ""),
                     label + ": ARR context does not yet foot the subscription change (ARR step)",
                     variance,
                 )
-                blocks.append(what)
+                why_bits, _refs = _why_bits_for_line(
+                    lc,
+                    links_by_line=links_by_line,
+                    drivers=drivers,
+                    events=events,
+                    shared_said=shared_said,
+                    evidence=evidence,
+                    line_variance=variance,
+                )
+                held = what.rstrip(".")
+                if why_bits:
+                    held += ", with " + _join(why_bits)
+                blocks.append(held + ".")
                 continue
 
         candidate = sentence.rstrip(".") + "."
@@ -860,31 +875,50 @@ def _why_bits_for_line(
             if evt.get("placeholder"):
                 continue
             bucket = str(evt.get("bucket") or "")
-            if bucket.casefold() in {"new business", "expansion", "churn", "contraction", "reactivation"}:
-                continue
             cust = strip_record_id_suffix(str(evt.get("counterparty") or evt.get("description") or ""))
-            if is_placeholder_counterparty(cust, bucket=bucket) or _PLACEHOLDER.match(cust):
+            # Uncoded is an explicit Campfire bucket — state it. Never invent a payee.
+            if cust.casefold() == UNCODED_COUNTERPARTY or evt.get("uncoded"):
+                cust = UNCODED_COUNTERPARTY
+            elif is_placeholder_counterparty(cust, bucket=bucket) or _PLACEHOLDER.match(cust):
                 continue
             if amt is None:
                 continue
-            move = str(evt.get("move_label") or "").strip()
-            if not move:
-                move = classify_txn_move(
-                    prior_amount=_num(evt.get("prior_amount")),
-                    current_amount=_num(evt.get("current_amount")),
-                    entry_type=str(evt.get("entry_type") or ""),
-                    event_kind=str(evt.get("event_kind") or ""),
-                    amount=amt,
+            arr_bucket = bucket.casefold() in {
+                "new business",
+                "expansion",
+                "churn",
+                "contraction",
+                "reactivation",
+            }
+            if arr_bucket:
+                # Real customer counterparty + ARR class (tag/bucket), not a vendor txn chip.
+                class_bit = bucket.strip()
+                tag = str(evt.get("tag") or "").strip()
+                if tag and tag.casefold() != class_bit.casefold():
+                    class_bit = f"{class_bit}, {tag}" if class_bit else tag
+                bit = cust + " " + money(abs(amt))
+                if class_bit:
+                    bit += f", {class_bit}"
+            else:
+                move = str(evt.get("move_label") or "").strip()
+                if not move:
+                    move = classify_txn_move(
+                        prior_amount=_num(evt.get("prior_amount")),
+                        current_amount=_num(evt.get("current_amount")),
+                        entry_type=str(evt.get("entry_type") or ""),
+                        event_kind=str(evt.get("event_kind") or ""),
+                        amount=amt,
+                    )
+                bit = txn_comparison_bit(
+                    {
+                        "counterparty": cust,
+                        "kind": move,
+                        "amount": amt,
+                        "tx_count": evt.get("tx_count"),
+                        "prior_tx_count": evt.get("prior_tx_count"),
+                        "tag": evt.get("tag") or "",
+                    }
                 )
-            bit = txn_comparison_bit(
-                {
-                    "counterparty": cust,
-                    "kind": move,
-                    "amount": amt,
-                    "tx_count": evt.get("tx_count"),
-                    "prior_tx_count": evt.get("prior_tx_count"),
-                }
-            )
             if (amt >= 0) == (line_variance >= 0):
                 same.append(bit)
             else:

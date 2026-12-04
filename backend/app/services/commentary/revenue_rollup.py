@@ -25,6 +25,7 @@ from app.services.commentary.standard_package import (
     DRIVER_SHARE_OF_LINE,
     attach_standard_package,
     is_placeholder_counterparty,
+    normalize_counterparty,
 )
 from app.services.commentary.standard_writer import finalize_standard_prose, others_phrase, write_standard_paragraph
 from app.services.commentary.why_rank import (
@@ -499,18 +500,19 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
             )
 
     events_out = _events(section, allowed, plain)
-    # Placeholder vendor labels (e.g. "Vendor Engineering") never enter prose;
-    # keep amounts on a side list for reviewer mapping flags.
+    # m1-g4: blanks / dept-as-vendor → explicit uncoded (stated in prose, queued to map).
+    # Never invent a payee; never leave a department string as the vendor name.
     unmapped_placeholders: list[dict[str, Any]] = []
-    non_placeholder_events: list[dict[str, Any]] = []
+    normalized_events: list[dict[str, Any]] = []
     for event in events_out:
         customer = str(event.get("customer") or "").strip()
         bucket = str(event.get("bucket") or "").strip()
-        if is_placeholder_counterparty(customer, bucket=bucket):
-            unmapped_placeholders.append(event)
-            continue
-        non_placeholder_events.append(event)
-    events_out = non_placeholder_events
+        display, uncoded = normalize_counterparty(customer, bucket=bucket)
+        stamped = {**event, "customer": display, "uncoded": uncoded}
+        if uncoded:
+            unmapped_placeholders.append(stamped)
+        normalized_events.append(stamped)
+    events_out = normalized_events
     # Drop flux grain that dwarfs every candidate line — keeps must-name honest.
     kept_events: list[dict[str, Any]] = []
     for event in events_out:
@@ -595,8 +597,11 @@ def _events(section: RevenueSectionIn, allowed: set[float], plain: set[float]) -
     for event in section.events:
         amount = _number(event.amount)
         customer = (event.customer or "").strip()
-        if not customer or amount is None or abs(amount) < 1:
+        if amount is None or abs(amount) < 1:
             continue
+        # Blank payee stays in evidence as uncoded (normalized after _events).
+        if not customer:
+            customer = ""
         others = int(event.others or 0)
         others_amount = _number(event.others_amount) or 0.0
         if others > 0 and abs(others_amount) < 1:

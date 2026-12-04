@@ -381,17 +381,21 @@ def txn_comparison_bit(finding: dict[str, Any]) -> str:
         count_bit = f" ({int(prior_count)}→{int(count)} txns)"
     elif count is not None:
         count_bit = f" ({int(count)} txns)"
+    tag = str(finding.get("tag") or "").strip()
+    # Board prose: no brackets (g5 owns bracketed vendor names). Tag as plain class.
+    # Do not treat a tag that is merely a substring of the payee name as already stated.
+    tag_bit = f", {tag}" if tag and tag.casefold() != party.casefold() else ""
     if kind == TXN_NEW:
-        return f"{party} new {money}{count_bit}"
+        return f"{party} new {money}{count_bit}{tag_bit}"
     if kind == TXN_GONE:
-        return f"{party} gone {money}{count_bit}"
+        return f"{party} gone {money}{count_bit}{tag_bit}"
     if kind == TXN_CREDIT:
-        return f"{party} credit {money}{count_bit}"
+        return f"{party} credit {money}{count_bit}{tag_bit}"
     if kind == TXN_DOWN:
-        return f"{party} down {money}{count_bit}"
+        return f"{party} down {money}{count_bit}{tag_bit}"
     if kind == TXN_OTHER:
         return f"other counterparties {money}"
-    return f"{party} up {money}{count_bit}"
+    return f"{party} up {money}{count_bit}{tag_bit}"
 
 
 def pl_label(row: dict[str, Any]) -> str:

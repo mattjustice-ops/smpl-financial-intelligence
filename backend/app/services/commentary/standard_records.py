@@ -98,6 +98,8 @@ class Event(BaseModel):
     prior_tx_count: int | None = None
     entry_type: str = ""
     event_kind: str = ""
+    tag: str = ""
+    uncoded: bool = False
 
 
 class Link(BaseModel):

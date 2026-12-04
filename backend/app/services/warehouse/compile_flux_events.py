@@ -273,7 +273,8 @@ def _brief_event(
     if not counterparty and kind == "payroll_batch":
         counterparty = str(named.get("department") or "Activity").strip() or "Activity"
     if not counterparty:
-        counterparty = "Unnamed vendor"
+        # m1-g4: blanks are an explicit uncoded bucket, never a guessed payee name.
+        counterparty = "uncoded"
     return {
         "bucket": _flux_bucket(kind),
         "customer": counterparty,
