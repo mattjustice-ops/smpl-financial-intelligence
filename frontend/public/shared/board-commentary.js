@@ -1684,14 +1684,41 @@
     return parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1];
   }
 
+  function moneySignedCampfire(amount) {
+    var n = Number(amount);
+    if (!isFinite(n)) return "—";
+    if (Math.abs(n) < 1e-9) return moneyPhrase(0);
+    return (n >= 0 ? "+" : "−") + moneyPhrase(Math.abs(n)).replace(/^[−-]/, "");
+  }
+
+  function endingBalanceBit(variance, current, prior) {
+    // m1-g6/g7: only state to $Y when ending agrees with the verb and prior.
+    if (current == null || prior == null) return "";
+    var cur = Number(current);
+    var base = Number(prior);
+    var ch = Number(variance);
+    if (!isFinite(cur) || !isFinite(base) || !isFinite(ch)) return "";
+    if (Math.abs(cur) < 1e-9) return "";
+    if (Math.abs((base + ch) - cur) >= 1) return "";
+    if (ch >= 0 && cur + 0.005 < base) return "";
+    if (ch < 0 && cur - 0.005 > base) return "";
+    if ((base < 0 && cur >= 0) || (cur < 0 && base >= 0)) return "";
+    if (cur < 0) return "";
+    return " to " + moneyPhrase(cur);
+  }
+
   function reportParagraph(row, period) {
     var label = sentenceLabel(row && row.label, true);
     if (!row || row.variance == null) return label + " has no comparison amount.";
-    var shown = Math.round(Number(row.variance));
-    if (!shown) return label + " was unchanged." + factSuffix(row);
-    var verb = shown > 0 ? "rose" : "fell";
+    var shown = Number(row.variance);
+    if (!isFinite(shown) || !Math.round(shown)) return label + " was unchanged." + factSuffix(row);
+    var verb = shown > 0 ? "increased" : "decreased";
     var pct = percentAbs(row);
-    var lead = label + " " + verb + " " + Math.abs(shown).toLocaleString("en-US") + (pct ? " (" + pct + ")" : "") + (period ? " vs " + period : "");
+    var ending = endingBalanceBit(shown, row.current, row.comparison_amount);
+    var lead = label + " " + verb + " " + moneyPhrase(Math.abs(shown));
+    if (pct) lead += " (" + pct + ")";
+    lead += ending;
+    if (!ending && period) lead += " vs " + period;
     // Prefer server-ranked Why drivers when the evidence package stamped them.
     var ranked = (row.ranked && row.ranked.named) || row.ranked_drivers || null;
     var drivers = (ranked || row.drivers || []).filter(function (driver) {
@@ -1713,10 +1740,7 @@
     }
     if (!drivers.length) return lead + (row.vendor ? ", on " + row.vendor : "") + "." + factSuffix(row);
     function bit(driver) {
-      var raw = Math.round(driverRaw(driver));
-      var effect = Math.round(driverEffect(driver));
-      var word = raw > 0 ? "higher" : raw < 0 ? "lower" : effect >= 0 ? "higher" : "lower";
-      return word + " " + sentenceLabel(driver.label, false) + " (" + signedWhole(effect) + ")";
+      return sentenceLabel(driver.label, false) + " " + moneySignedCampfire(driverEffect(driver));
     }
     var text = lead;
     var sameBits = drivers.filter(function (driver) {
@@ -1725,13 +1749,18 @@
     var oppositeBits = drivers.filter(function (driver) {
       return (driverEffect(driver) > 0) !== (shown > 0);
     });
-    if (sameBits.length) text += ": " + joinAnd(sameBits.map(bit));
-    if (oppositeBits.length) text += (sameBits.length ? ", partly offset by " : ": ") + joinAnd(oppositeBits.map(bit));
+    if (sameBits.length && oppositeBits.length) {
+      text += ", driven by " + joinAnd(sameBits.map(bit)) + ", partly offset by " + joinAnd(oppositeBits.map(bit));
+    } else if (sameBits.length) {
+      text += ", driven by " + joinAnd(sameBits.map(bit));
+    } else if (oppositeBits.length) {
+      text += ", partly offset by " + joinAnd(oppositeBits.map(bit));
+    }
     var cited = drivers.reduce(function (total, driver) { return total + driverEffect(driver); }, 0);
     var rest = Math.round(Number(row.variance) - cited);
     if (Math.round(rest) !== 0) {
-      if ((rest > 0) !== (shown > 0)) text += "; partly offset by " + Math.abs(rest).toLocaleString("en-US") + " in other accounts";
-      else text += "; with " + Math.abs(rest).toLocaleString("en-US") + " in other accounts";
+      if ((rest > 0) !== (shown > 0)) text += ", partly offset by " + moneyPhrase(Math.abs(rest)) + " in other accounts";
+      else text += " and " + moneyPhrase(Math.abs(rest)) + " in other accounts";
     }
     text += "." + factSuffix(row);
     return text;

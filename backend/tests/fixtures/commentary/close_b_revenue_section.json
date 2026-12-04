@@ -1,0 +1,53 @@
+{
+  "comparison": "Aug 2026 vs Jul 2026",
+  "comparison_kind": "mom",
+  "section_id": "revenue",
+  "period": "2026-08",
+  "materiality": 10000,
+  "parent": {
+    "label": "Revenue",
+    "current": 8099000,
+    "comparison_amount": 7860000,
+    "variance": 239000
+  },
+  "lines": [
+    {
+      "label": "4000 Subscription Revenue",
+      "current": 7300000,
+      "comparison_amount": 7109000,
+      "variance": 191000,
+      "drivers": []
+    },
+    {
+      "label": "4200 Recurring Services",
+      "current": 750000,
+      "comparison_amount": 710900,
+      "variance": 39100,
+      "drivers": []
+    },
+    {
+      "label": "4100 Implementation & Onboarding",
+      "current": 50900,
+      "comparison_amount": 42000,
+      "variance": 8900,
+      "facts": [
+        {"label": "Implementations", "current": 14, "base": 12},
+        {"label": "Average fee", "current": 3571, "base": 3500}
+      ]
+    }
+  ],
+  "events": [
+    {
+      "bucket": "New Business",
+      "customer": "Northwind Analytics",
+      "amount": 220000,
+      "event_kind": "arr_movement"
+    },
+    {
+      "bucket": "Expansion",
+      "customer": "Brightpath Health",
+      "amount": 45000,
+      "event_kind": "arr_movement"
+    }
+  ]
+}
