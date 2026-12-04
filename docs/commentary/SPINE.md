@@ -11,6 +11,8 @@ Variance commentary in the reporting engine that is Why-outcome driven and found
 
 **Active rung:** see [CURRENT.md](CURRENT.md).
 
+**Context layers (vocabulary, not a shortcut):** [CONTEXT_LAYERS.md](CONTEXT_LAYERS.md) — ledger honesty (M1) vs volume/contract/policy layers when feeds exist (M2); account families, chains, link keys. Honesty first; do not jump rungs to use that vocabulary in code.
+
 ```mermaid
 flowchart TD
   subgraph m1 [Milestone1_CampfireFloor]
@@ -78,8 +80,8 @@ Do **not** copy Campfire’s “may reflect…” / “Confirm whether…” hed
 | `spine/m1-g1-coverage-materiality` | Coverage `$10k or 10%` | Shared flag; other-accounts = sum of sub-threshold parts; comment XOR silence. **Done — #707.** |
 | `spine/m1-g2-gl-working-level` | GL working level | Author at GL (or account×dept); rollups sum upward. **Done — #708.** |
 | `spine/m1-g3-txn-comparison` | Transaction comparison | new/gone/up/down/credit + counts; foots by construction. **Done — #709.** |
-| `spine/m1-g4-counterparty-tags` | Counterparty + tags | Real payees; blanks→uncoded; tags on flux. **Active.** |
-| `spine/m1-g5-sentence-patterns` | Sentence patterns | Finding patterns; driven by / partially offset by; vendors in brackets when named. |
+| `spine/m1-g4-counterparty-tags` | Counterparty + tags | Real payees; blanks→uncoded; tags on flux. **Done — #714.** |
+| `spine/m1-g5-sentence-patterns` | Sentence patterns | Finding patterns; driven by / partially offset by; vendors in brackets when named. **Next.** |
 | `spine/m1-g6-direction-honesty` | Direction honesty | No false `increased $X to $Y`. |
 | `spine/m1-g7-campfire-gate` | Campfire gate | Fixture + two-close regression; **M1 cannot close without this**. |
 
