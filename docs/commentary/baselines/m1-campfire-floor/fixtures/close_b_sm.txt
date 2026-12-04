@@ -1,0 +1,4 @@
+Sales and marketing increased $59.41k to $2.20m, driven by Customer Success +$59.64k and Marketing +$10.10k, partly offset by Sales −$10.33k.
+Customer Success rose $59.64k, driven by Stock-Based Compensation +$33.50k and Sales Commissions - Expensed +$26.14k.
+Sales fell $10.33k, driven by Base Salaries −$10.33k.
+Marketing rose $10.10k, driven by Paid Search +$13.78k [Google up $13.78k (4→6 txns), paid search], partly offset by Events and Webinars −$3.68k.

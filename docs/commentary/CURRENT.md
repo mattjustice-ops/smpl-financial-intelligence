@@ -1,15 +1,15 @@
 # Active commentary spine rung
 
-**Current branch to build:** `spine/m1-g7-campfire-gate`
+**Current branch to build:** `spine/m2-g0-evidence-webs`
 
-**Status:** Milestone 1, goal 7 (Campfire gate) — **Active**. Closes M1 / Campfire-floor MVP.
+**Status:** Milestone 2, goal 0 (evidence webs) — **Active**. Milestone 1 / Campfire floor is closed.
 
-**Done-when:** Automated Campfire gate green on two closes (July + Close B). Every published commentary line (section detail **and** identity bridges) shares Campfire-floor voice/honesty — not CoR-depth on every IS row. Board prose stays question-free; owner questions on the review queue only.
+**M1 baseline (compare here as M2 progresses):** [baselines/m1-campfire-floor/](baselines/m1-campfire-floor/README.md) — July live Why + gate fixture paragraphs frozen at [#720](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/720).
 
-**Prior rung:** `spine/m1-g6-direction-honesty` merged as [#719](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/719).
+**Done-when (this rung):** Evidence-web registry maps feeds → driver kinds; commentary cites only attached webs, else a precise review-queue item with the missing feed id — never invention.
 
-**Context layers:** [CONTEXT_LAYERS.md](CONTEXT_LAYERS.md) (vocabulary for deeper Why — do not jump to M2 until this gate is green).
+**Prior rung:** `spine/m1-g7-campfire-gate` merged as [#720](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/720).
 
-**After green:** climb to `spine/m2-g0-evidence-webs`.
+**Context layers:** [CONTEXT_LAYERS.md](CONTEXT_LAYERS.md).
 
-Full spine: [SPINE.md](SPINE.md). Gate: [gates/M1_CAMPFIRE_GATE.md](gates/M1_CAMPFIRE_GATE.md).
+Full spine: [SPINE.md](SPINE.md). Gates: [gates/M1_CAMPFIRE_GATE.md](gates/M1_CAMPFIRE_GATE.md), [gates/M2_PRODUCT_GATE.md](gates/M2_PRODUCT_GATE.md).
