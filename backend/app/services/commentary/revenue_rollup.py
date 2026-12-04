@@ -47,7 +47,7 @@ ROLLUP_SYSTEM = """You write one paragraph of analysis for the section named by 
 Use only the JSON evidence. Name every line and its variance. When there is more than one line, write one sentence for each line and put a line break between those sentences. Begin each of those sentences with the line's label and a colon, then that line's dollar change (What), then facts, drivers, and events (Why). Do not join the lines into one sentence.
 - with_total: state that line's own dollar change and its facts. Do not say it moved with revenue or with the total. Do not write the word with_total.
 - offset: say that line was lower or higher against the section change, and cite its facts. When partly is true, say the offset is partial. Do not call that offset large, and do not call the section flat, unless largely is true. Do not write "offsetting the total" or treat the total increase as a cause.
-- other_accounts: this is the remainder of the line's variance after the named drivers. Name that amount as "with $X in other accounts". Do not call it unexplained. Do not invent a reason for it.
+- other_accounts: this is the remainder of the line's variance after the named drivers. Write the exact dollar amount from evidence (for example "with $12.40k in other accounts") and name the accounts listed in other_accounts_parts when present. Never write the characters $X or any other placeholder. Do not call it unexplained. Do not invent a reason for it.
 - unexplained: only when the evidence marks a true plug or unresolved gap (not a truncated driver list). Name that amount, say it is unexplained, and keep the resolve hint so the reader can investigate. Do not invent a reason.
 - drivers / events: after the dollar change, name the top drivers and the events already on that line. Put each event only on its matching department or account line. Do not dump another department's vendors or payroll onto Sales, Marketing, or any other line.
 
@@ -1654,6 +1654,8 @@ def check_revenue_paragraph(paragraph: str, evidence: dict[str, Any]) -> tuple[b
     text = (paragraph or "").strip()
     if not text:
         return False, "The analysis did not return a paragraph."
+    if _MONEY_PLACEHOLDER.search(text):
+        return False, "The analysis left a dollar placeholder ($X) instead of an evidence amount."
     allowed = {float(item) for item in evidence.get("allowed_numbers") or []}
     plain = {float(item) for item in evidence.get("plain_numbers") or []}
     for match in _CURRENCY_RE.finditer(text):
@@ -1943,6 +1945,76 @@ def _direction_word(
         return "favorable" if variance <= 0 else "unfavorable"
     # Revenue under budget is unfavorable.
     return "favorable" if variance >= 0 else "unfavorable"
+
+
+_MONEY_PLACEHOLDER = re.compile(
+    r"\$X\b|\$Y\b|\$Z\b|\$N\b|\bTBD\b|\bTODO\b",
+    re.IGNORECASE,
+)
+
+
+def _without_money_placeholders(paragraph: str, evidence: dict[str, Any]) -> str:
+    """Strip prompt-template dollars like $X; fill other-accounts from evidence when possible."""
+    text = (paragraph or "").strip()
+    if not text or not _MONEY_PLACEHOLDER.search(text):
+        return ""
+    # Prefer replacing "with $X in other accounts" using the line's remainder.
+    blocks = [block.strip() for block in text.split("\n") if block.strip()]
+    needed = {
+        str(item.get("label") or "").strip().casefold(): item
+        for item in evidence.get("relationships") or []
+        if item.get("kind") == "other_accounts"
+        and item.get("must_name")
+        and _number(item.get("amount")) is not None
+    }
+    for index, block in enumerate(blocks):
+        if not _MONEY_PLACEHOLDER.search(block):
+            continue
+        match_item = None
+        for line in evidence.get("lines") or []:
+            label = str(line.get("label") or "").strip()
+            if label and _line_starts_with_label(block, label):
+                match_item = needed.get(label.casefold())
+                if match_item is None:
+                    other = _number(line.get("other_accounts"))
+                    if other is not None and abs(other) >= 1e-9:
+                        match_item = {
+                            "amount": other,
+                            "parts": list(line.get("other_accounts_parts") or []),
+                            "offsets": bool((line.get("ranked") or {}).get("remainder_offsets")),
+                        }
+                break
+        if match_item is not None:
+            amount = _number(match_item.get("amount")) or 0.0
+            clause = _other_accounts_clause(
+                amount,
+                offsets=bool(match_item.get("offsets")),
+                parts=list(match_item.get("parts") or []),
+            )
+            cleaned = re.sub(
+                r"(?:,\s*)?(?:with\s+)?\$[XYZN]\b\s+in other accounts?",
+                "",
+                block,
+                flags=re.IGNORECASE,
+            ).rstrip(" ,.")
+            prefix = ", " if clause.startswith("partly offset") else ", with "
+            blocks[index] = cleaned + f"{prefix}{clause}."
+        else:
+            # Unknown placeholder — drop the clause rather than publish $X.
+            blocks[index] = re.sub(
+                r"(?:,\s*)?(?:with\s+)?\$[XYZN]\b\s+in other accounts?",
+                "",
+                block,
+                flags=re.IGNORECASE,
+            )
+            blocks[index] = re.sub(_MONEY_PLACEHOLDER, "", blocks[index])
+            blocks[index] = re.sub(r"\s{2,}", " ", blocks[index]).strip(" ,.")
+            if blocks[index] and not blocks[index].endswith("."):
+                blocks[index] += "."
+    cleaned = "\n".join(b for b in blocks if b.strip())
+    if cleaned == text:
+        return ""
+    return cleaned
 
 
 def _rewrite_unexplained_as_other_accounts(paragraph: str, evidence: dict[str, Any]) -> str:
@@ -2637,6 +2709,7 @@ def _repair_paragraph(paragraph: str, evidence: dict[str, Any]) -> str:
     """Strip unsupported wording/numbers, then place missing named events on the right line."""
     text = paragraph
     for step in (
+        _without_money_placeholders,
         _without_unearned_largely,
         _without_unknown_customers,
         _without_unknown_amounts,
@@ -2680,6 +2753,13 @@ def analyze_revenue_rollup(section: RevenueSectionIn, client: Any | None) -> Rev
             final_shown["review_queue"] = evidence["review_queue"]
         return RevenueRollupResult(status=status, paragraph=paragraph, reason=reason, evidence=final_shown)
 
+    # When the StandardPackage is stamped, board prose comes from evidence only —
+    # never an LLM draft that can leave "$X" placeholders or prompt-template voice.
+    if evidence.get("standard_package"):
+        salvaged = _deterministic_rollup_paragraph(evidence)
+        if salvaged:
+            return _result("ai", salvaged)
+
     if client is None:
         salvaged = _deterministic_rollup_paragraph(evidence)
         if salvaged:
@@ -2693,6 +2773,7 @@ def analyze_revenue_rollup(section: RevenueSectionIn, client: Any | None) -> Rev
             return _result("ai", salvaged)
         return _result("fallback", reason="The analysis is unavailable. Showing the calculated sentence.")
     paragraph = str(raw.get("paragraph") or "").strip() if isinstance(raw, dict) else ""
+    paragraph = _without_money_placeholders(paragraph, evidence) or paragraph
     polish_evidence = {**evidence, "require_named_drivers": True}
     ok, reason = check_revenue_paragraph(paragraph, polish_evidence)
     if not ok and paragraph:
@@ -2706,6 +2787,7 @@ def analyze_revenue_rollup(section: RevenueSectionIn, client: Any | None) -> Rev
             "Rejected paragraph:\n"
             f"{paragraph}\n"
             "Rewrite it from the evidence below. Keep every number and every cause inside that evidence.\n"
+            "Never write $X or any placeholder for a dollar amount.\n"
             + json.dumps(shown, default=str)
         )
         try:
@@ -2714,6 +2796,7 @@ def analyze_revenue_rollup(section: RevenueSectionIn, client: Any | None) -> Rev
             rewritten = None
         if isinstance(rewritten, dict):
             second = str(rewritten.get("paragraph") or "").strip()
+            second = _without_money_placeholders(second, evidence) or second
             second_ok, second_reason = check_revenue_paragraph(second, polish_evidence)
             if second_ok:
                 return _result("ai", _finalize_paragraph(second, evidence))
