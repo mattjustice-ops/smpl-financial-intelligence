@@ -45,7 +45,12 @@ from app.services.commentary.standard_records import (
     OwnerQuestion,
     StandardPackage,
 )
-from app.services.commentary.standard_writer import finalize_standard_prose, others_phrase, write_standard_paragraph
+from app.services.commentary.standard_writer import (
+    board_line_label,
+    finalize_standard_prose,
+    others_phrase,
+    write_standard_paragraph,
+)
 from app.services.commentary.why_rank import rank_why
 
 FIXTURES = Path(__file__).parent / "fixtures" / "commentary"
@@ -732,6 +737,17 @@ def test_case_35_other_accounts_detects_mapping_error():
     assert ranked.named
     assert ranked.tie_gap is not None
     assert abs(abs(ranked.tie_gap) - 10000) < 1
+
+
+def test_board_line_label_disambiguates_same_gl_across_depts():
+    assert board_line_label(
+        {"account": "6140 Stock-Based Compensation", "department": "Sales"}
+    ) == "6140 Stock-Based Compensation (Sales)"
+    assert board_line_label(
+        {"account": "6140 Stock-Based Compensation", "department": "Marketing"}
+    ) == "6140 Stock-Based Compensation (Marketing)"
+    # Department-only lines stay bare.
+    assert board_line_label({"account": "Sales", "department": "Sales"}) == "Sales"
 
 
 # --- m1-g3: transaction comparison labels foot by construction ---

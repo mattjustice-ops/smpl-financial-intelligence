@@ -280,6 +280,17 @@ _PLACEHOLDER = re.compile(
 )
 
 
+def board_line_label(lc: dict[str, Any]) -> str:
+    """GL label plus department when account×dept grain would otherwise collide."""
+    account = str(lc.get("account") or "").strip()
+    dept = str(lc.get("department") or "").strip()
+    if not account:
+        return dept
+    if dept and dept.casefold() != account.casefold() and dept.casefold() not in account.casefold():
+        return f"{account} ({dept})"
+    return account
+
+
 def write_standard_paragraph(evidence: dict[str, Any]) -> str:
     """Section lede → linked stories → relevant detail; questions stay on the queue."""
     package = evidence.get("standard_package") or {}
@@ -299,6 +310,11 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         if lid:
             links_by_line.setdefault(lid, []).append(link)
 
+    evidence_by_id = {
+        str(l.get("line_change_id") or ""): l
+        for l in evidence.get("lines") or []
+        if str(l.get("line_change_id") or "").strip()
+    }
     evidence_lines = {str(l.get("label") or ""): l for l in evidence.get("lines") or []}
 
     parent_label = str(parent.get("label") or "").strip()
@@ -363,8 +379,14 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             text += " to " + money(current)
         return text + "."
 
+    def _evidence_for_line(lc: dict[str, Any]) -> dict[str, Any]:
+        by_id = evidence_by_id.get(str(lc.get("id") or ""))
+        if by_id:
+            return by_id
+        return evidence_lines.get(str(lc.get("account") or "")) or {}
+
     def _effect(lc: dict[str, Any]) -> float:
-        ev = evidence_lines.get(str(lc.get("account") or "")) or {}
+        ev = _evidence_for_line(lc)
         contrib = _num(ev.get("contribution"))
         if contrib is not None:
             return contrib
@@ -464,7 +486,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             if amt is None or abs(amt) < 1e-9:
                 continue
             lc = by_line.get(str(row.get("line_change_id") or ""))
-            label = str((lc or {}).get("account") or "").strip()
+            label = board_line_label(lc) if lc else ""
             if not label:
                 continue
             named_parts.append({"label": label, "amount": amt})
@@ -517,15 +539,16 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         shared_said.add(key)
 
     for lc in detail_lines:
-        label = str(lc.get("account") or "")
+        raw_account = str(lc.get("account") or "")
+        label = board_line_label(lc)
         variance = _num(lc.get("amount"))
         current = _num(lc.get("current"))
         if variance is None:
             continue
-        if "bad debt" in label.casefold():
+        if "bad debt" in raw_account.casefold():
             continue
         what = _what_only(label, variance, current)
-        ev_line = evidence_lines.get(label) or {}
+        ev_line = _evidence_for_line(lc)
         ranked = ev_line.get("ranked") or {}
         named_drivers = list(ranked.get("named") or [])
         prose_drivers = list(named_drivers)
@@ -667,7 +690,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                     sentence += ". " + " ".join(bit.rstrip(".") + "." for bit in event_only)
                     sentence = sentence.rstrip(".")
 
-        if "subscription" in label.casefold():
+        if "subscription" in raw_account.casefold():
             arr_bits = _arr_context_bits(evidence)
             if arr_bits:
                 # ARR step later — publish What, queue ARR Why.
