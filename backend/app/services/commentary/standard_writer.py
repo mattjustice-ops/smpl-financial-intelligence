@@ -297,6 +297,37 @@ def board_line_label(lc: dict[str, Any]) -> str:
     return account
 
 
+def ending_balance_bit(
+    variance: float,
+    current: float | None,
+    prior: float | None,
+) -> str:
+    """m1-g6: ' to $Y' only when ending agrees with the verb and the prior.
+
+    Omits the ending when prior is missing, the identity prior+change≠current,
+    the verb disagrees with current vs prior, the balance crosses zero, or the
+    ending is negative (unsigned $Y would mislead).
+    """
+    if current is None or prior is None:
+        return ""
+    if abs(current) < 1e-9:
+        return ""
+    if abs((prior + variance) - current) >= 1.0:
+        return ""
+    if variance >= 0 and current + _CENT < prior:
+        return ""
+    if variance < 0 and current - _CENT > prior:
+        return ""
+    # Credit→debit (or reverse) "increased to $6.50k" misreads the path.
+    if (prior < 0 <= current) or (current < 0 <= prior):
+        return ""
+    if current < 0:
+        return ""
+    if _dir(variance) not in {"increased", "decreased"}:
+        return ""
+    return " to " + money(current)
+
+
 def _gl_driver_label(account: str) -> str:
     """Account title for department sentences — drop leading CoA number when present."""
     label = (account or "").strip()
@@ -333,6 +364,9 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
     parent_label = str(parent.get("label") or "").strip()
     parent_var = _num(parent.get("variance"))
     parent_cur = _num(parent.get("current"))
+    parent_prior = _num(parent.get("comparison_amount"))
+    if parent_prior is None and parent_var is not None and parent_cur is not None:
+        parent_prior = parent_cur - parent_var
 
     # Parent names department rollups when lines are account×dept; otherwise each child.
     # Never fold children into "other accounts" on the parent lede.
@@ -403,11 +437,15 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             }
         )
 
-    def _what_only(label: str, variance: float, current: float | None) -> str:
+    def _what_only(
+        label: str,
+        variance: float,
+        current: float | None,
+        prior: float | None = None,
+    ) -> str:
         direction = _dir(variance)
         text = label + " " + direction + " " + money(abs(variance))
-        if current is not None and direction in {"increased", "decreased"}:
-            text += " to " + money(current)
+        text += ending_balance_bit(variance, current, prior)
         return text + "."
 
     def _evidence_for_line(lc: dict[str, Any]) -> dict[str, Any]:
@@ -435,12 +473,11 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                 parent_label + ": departments miss the parent by " + money(abs(parent_gap)),
                 parent_gap,
             )
-            blocks.append(_what_only(parent_label, parent_var, parent_cur))
+            blocks.append(_what_only(parent_label, parent_var, parent_cur, parent_prior))
         else:
             direction = _dir(parent_var)
             lede = parent_label + " " + direction + " " + money(abs(parent_var))
-            if parent_cur is not None and direction in {"increased", "decreased"}:
-                lede += " to " + money(parent_cur)
+            lede += ending_balance_bit(parent_var, parent_cur, parent_prior)
             same = [lc for lc in all_amount_lines if (_effect(lc) >= 0) == (parent_var >= 0)]
             opp = [lc for lc in all_amount_lines if (_effect(lc) >= 0) != (parent_var >= 0)]
             same.sort(key=lambda lc: abs(_effect(lc)), reverse=True)
@@ -478,13 +515,14 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                 for lc in all_amount_lines
                 if str(lc.get("account") or "").strip()
             ]
+            parent_ending = ending_balance_bit(parent_var, parent_cur, parent_prior)
             ok, missing = sentence_matches_record(
                 candidate,
                 change=parent_var,
                 named=named_parts,
                 other_amount=0.0,
                 other_parts=[],
-                current=parent_cur,
+                current=parent_cur if parent_ending else None,
             )
             if ok:
                 blocks.append(candidate)
@@ -495,7 +533,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                     parent_label + ": sentence missing " + ", ".join(missing),
                     parent_gap,
                 )
-                blocks.append(_what_only(parent_label, parent_var, parent_cur))
+                blocks.append(_what_only(parent_label, parent_var, parent_cur, parent_prior))
 
     # Shared driver/event once — every department part with its amount (same tie rule).
     # If parts do not foot, publish What-only and queue the gap.
@@ -707,11 +745,15 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         label = board_line_label(lc)
         variance = _num(lc.get("amount"))
         current = _num(lc.get("current"))
+        prior = _num(lc.get("comparison_amount"))
+        if prior is None and variance is not None and current is not None:
+            prior = current - variance
         if variance is None:
             continue
         if "bad debt" in raw_account.casefold():
             continue
-        what = _what_only(label, variance, current)
+        ending_bit = ending_balance_bit(variance, current, prior)
+        what = _what_only(label, variance, current, prior)
         ev_line = _evidence_for_line(lc)
         ranked = ev_line.get("ranked") or {}
         named_drivers = list(ranked.get("named") or [])
@@ -782,8 +824,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
 
         direction = _dir(variance)
         sentence = label + " " + direction + " " + money(abs(variance))
-        if current is not None and direction in {"increased", "decreased"}:
-            sentence += " to " + money(current)
+        sentence += ending_bit
 
         vol_rate = _volume_rate_clause(ev_line.get("facts") or [])
         named_for_check: list[dict[str, Any]] = []
@@ -890,7 +931,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             named=list(named_for_check),
             other_amount=remainder if named_drivers else 0.0,
             other_parts=other_parts if named_drivers and abs(remainder) >= 1e-9 else [],
-            current=current,
+            current=current if ending_bit else None,
         )
         missing = [m for m in missing if not m.startswith("extra amount ")]
         if missing:

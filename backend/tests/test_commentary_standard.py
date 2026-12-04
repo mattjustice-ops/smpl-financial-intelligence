@@ -53,6 +53,7 @@ from app.services.commentary.standard_records import (
 )
 from app.services.commentary.standard_writer import (
     board_line_label,
+    ending_balance_bit,
     finalize_standard_prose,
     others_phrase,
     write_standard_paragraph,
@@ -1293,3 +1294,65 @@ def test_m1_g5_finalize_keeps_finding_brackets_strips_questions():
         "Engineering increased $81.25k. [What drove Cloud Hosting — usage growth?]"
     )
     assert "[" not in stripped and "?" not in stripped
+
+
+# --- m1-g6: direction honesty (no false increased $X to $Y) ---
+def test_m1_g6_ending_balance_bit_rules():
+    # Honest path: 1.42m → 1.50m on +81.25k.
+    assert ending_balance_bit(81_250, 1_500_000, 1_418_750) == " to $1.50m"
+    # Verb disagrees with current vs prior.
+    assert ending_balance_bit(50_000, 80_000, 100_000) == ""
+    # Identity fails (prior + change ≠ current).
+    assert ending_balance_bit(50_000, 90_000, 100_000) == ""
+    # Zero-cross (credit balance → small debit) — the SBC false-read case.
+    assert ending_balance_bit(318_990, 6_500, -312_490) == ""
+    # Negative ending would print unsigned $Y — omit.
+    assert ending_balance_bit(-20_000, -5_000, 15_000) == ""
+    # Missing prior — omit rather than guess.
+    assert ending_balance_bit(10_000, 50_000, None) == ""
+
+
+def test_m1_g6_prose_omits_misleading_to_ending():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "sm",
+            "period": "2026-07",
+            "materiality": 10000,
+            "parent": {
+                "label": "Sales and marketing",
+                "current": 500_000,
+                "comparison_amount": 181_010,
+                "variance": 318_990,
+            },
+            "lines": [
+                {
+                    "label": "6140 Stock-Based Compensation",
+                    "department": "Customer Success",
+                    "account_number": "6140",
+                    "current": 6_500,
+                    "comparison_amount": -312_490,
+                    "variance": 318_990,
+                    "drivers": [{"label": "SBC grant true-up", "variance": 318_990}],
+                }
+            ],
+        }
+    )
+    paragraph, _ = _paragraph(section)
+    # Department rollup has no "to $Y"; change still stated.
+    cs = next(ln for ln in paragraph.splitlines() if ln.startswith("Customer Success"))
+    assert "rose $318.99k" in cs or "increased $318.99k" in cs
+    assert " to $" not in cs
+    # Honest parent ending still allowed when prior and current agree with the verb.
+    parent = next(ln for ln in paragraph.splitlines() if ln.startswith("Sales and marketing"))
+    assert "to $500.00k" in parent or "to $500k" in parent or "increased $318.99k" in parent
+
+
+def test_m1_g6_honest_to_ending_still_stated():
+    paragraph, _ = _paragraph(_load_section("july_cogs_section.json"))
+    first = paragraph.splitlines()[0]
+    assert "Cost of revenue increased $94.19k to $1.90m" in first
+    eng = next(ln for ln in paragraph.splitlines() if ln.startswith("Engineering"))
+    assert "increased $81.25k to $1.50m" in eng
+    assert "driven by" in eng
