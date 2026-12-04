@@ -1,13 +1,15 @@
 # Active commentary spine rung
 
-**Current branch to build:** `spine/m1-g4-counterparty-tags`
+**Current branch to build:** `spine/m1-g5-sentence-patterns`
 
-**Status:** Milestone 1, goal 4 (counterparty + tags).
+**Status:** Milestone 1, goal 5 (sentence patterns) — next to cut. Not started until this branch exists.
 
-**Done-when:** Counterparties are real payees/customers, or an explicit **uncoded** bucket — never department/channel strings as vendors. Blank or unmapped payees become **uncoded** (stated, never guessed). Flux tags are nameable with amount (and count when present).
+**Done-when:** Finding patterns; driven by / partially offset by; vendors in brackets when named. Board prose stays question-free; owner questions on the review queue only.
 
-**Prior rung:** `spine/m1-g3-txn-comparison` merged as [#709](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/709).
+**Prior rung:** `spine/m1-g4-counterparty-tags` merged as [#714](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/714).
 
-**Do not** start M2 implementation until `spine/m1-g7-campfire-gate` is green. Narrative sentence patterns remain **m1-g5**.
+**Context layers:** [CONTEXT_LAYERS.md](CONTEXT_LAYERS.md) (vocabulary for deeper Why — do not jump to M2).
+
+**Do not** start M2 implementation until `spine/m1-g7-campfire-gate` is green.
 
 Full spine: [SPINE.md](SPINE.md).
