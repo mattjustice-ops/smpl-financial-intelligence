@@ -773,11 +773,11 @@ def test_deterministic_what_then_why_names_drivers_and_other_accounts():
     assert evidence["lines"][0].get("contribution") is None or "contribution" in evidence["lines"][0]
     salvage = _deterministic_rollup_paragraph(evidence)
     assert salvage
-    assert "Cloud Hosting" in salvage and "rising" in salvage
-    assert "Support increased" in salvage or "Support decreased" in salvage
-    # Support has no drivers/events — What only, no invented Why.
-    support = next(block for block in salvage.split("\n") if block.startswith("Support"))
-    assert "with" not in support or "other accounts" in support
+    assert "Cloud Hosting" in salvage and ("+$81.25k" in salvage or "rising" in salvage)
+    # Support $5k is under Campfire $10k/10% — comment XOR silence (What-only if relevant).
+    if "Support" in salvage:
+        support = next(block for block in salvage.split("\n") if block.startswith("Support"))
+        assert "with" not in support or "other accounts" in support
 
 
 def test_facts_do_not_suppress_driver_other_accounts_remainder():
@@ -923,3 +923,59 @@ def test_budget_comparison_keeps_driver_why_without_events():
     assert any(f.get("kind") == "unmapped_vendor" for f in (evidence.get("reviewer_flags") or []))
     # Placeholder stripped from named drivers → may surface as queue/tie rather than other accounts.
     assert "Engineering" in salvage
+
+
+def test_check_rejects_dollar_x_placeholder():
+    evidence = build_revenue_evidence(SUPPORTED)
+    ok, reason = check_revenue_paragraph(
+        "Subscription increased $350.00k with $X in other accounts.",
+        evidence,
+    )
+    assert ok is False
+    assert "$X" in reason or "placeholder" in reason.casefold()
+
+
+def test_standard_package_skips_llm_that_emits_dollar_x():
+    """Board path must not publish prompt-template $X when StandardPackage is stamped."""
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "cogs",
+            "period": "2026-07",
+            "materiality": 10000,
+            "parent": {
+                "label": "Cost of revenue",
+                "current": 1_900_000,
+                "comparison_amount": 1_805_813.21,
+                "variance": 94_186.79,
+            },
+            "lines": [
+                {
+                    "label": "Engineering",
+                    "current": 1_500_000,
+                    "comparison_amount": 1_418_750,
+                    "variance": 81_250,
+                    "drivers": [{"label": "Cloud Hosting", "variance": 81_250}],
+                },
+                {
+                    "label": "Customer Success",
+                    "current": 182_230,
+                    "comparison_amount": 169_830,
+                    "variance": 12_400,
+                    "drivers": [{"label": "Compensation", "variance": 12_400}],
+                },
+            ],
+        }
+    )
+    client = FakeClient(
+        "Cost of revenue increased $94.19k.\n"
+        "Engineering increased $81.25k with $X in other accounts.\n"
+        "Customer Success increased $12.40k with $X in other accounts."
+    )
+    result = analyze_revenue_rollup(section, client=client)
+    assert result.evidence.get("standard_package")
+    assert "$X" not in (result.paragraph or "")
+    assert "other accounts" not in (result.paragraph or "").casefold() or "$" in (result.paragraph or "")
+    # Deterministic writer: department-style What, not LLM "with $X".
+    assert "Cost of revenue" in (result.paragraph or "")
