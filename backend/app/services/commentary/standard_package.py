@@ -336,7 +336,8 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
             id=line_id,
             account=label,
             account_number=str(line.get("account_number") or ""),
-            department=label,
+            # account×dept grain stamps department separately; dept lines use own label.
+            department=str(line.get("department") or label),
             period=period,
             comparison=comparison,
             comparison_kind=comparison_kind,
