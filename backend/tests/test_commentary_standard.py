@@ -34,10 +34,14 @@ from app.services.commentary.standard_events import (
 from app.services.commentary.standard_package import (
     DRIVER_SHARE_OF_LINE,
     UNCODED_COUNTERPARTY,
+    assign_events_to_lines,
     is_placeholder_counterparty,
+    line_change_id_for,
     line_is_relevant,
     normalize_counterparty,
+    score_event_for_line,
 )
+from app.services.commentary.standard_records import Event
 from app.services.commentary.why_rank import trips_materiality
 from app.services.commentary.standard_records import (
     Driver,
@@ -134,6 +138,108 @@ def test_case_03_placeholder_vendor_stripped_and_flagged():
     assert "Vendor Engineering" not in paragraph
     flags = evidence.get("reviewer_flags") or []
     assert any(f.get("kind") == "unmapped_vendor" for f in flags)
+
+
+def test_flux_event_attaches_to_one_account_line_not_every_dept_gl():
+    """Metro-style bug: dept 'G&A' must not land on every label containing G&A."""
+    rent = {
+        "label": "6510 Rent and Facilities",
+        "department": "G&A",
+        "account_number": "6510",
+        "variance": -20_720,
+    }
+    other = {
+        "label": "6530 Other G&A",
+        "department": "G&A",
+        "account_number": "6530",
+        "variance": 2_400,
+    }
+    evt = Event(
+        id="evt_metro",
+        counterparty="Metro Facility Services",
+        department="G&A",
+        account_label="6510 Rent and Facilities",
+        account_number="6510",
+        amount=-14_440,
+        bucket="Vendor",
+        event_kind="vendor_spend",
+    )
+    assert score_event_for_line(evt, rent) > score_event_for_line(evt, other)
+    assigned = assign_events_to_lines(
+        [evt],
+        [
+            (line_change_id_for("ga", rent["label"], rent["department"]), rent),
+            (line_change_id_for("ga", other["label"], other["department"]), other),
+        ],
+    )
+    rent_id = line_change_id_for("ga", rent["label"], rent["department"])
+    other_id = line_change_id_for("ga", other["label"], other["department"])
+    assert [e.counterparty for e in assigned[rent_id]] == ["Metro Facility Services"]
+    assert assigned[other_id] == []
+
+
+def test_metro_gone_only_on_rent_not_other_ga_prose():
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jun 2026",
+            "comparison_kind": "mom",
+            "section_id": "ga",
+            "period": "2026-07",
+            "materiality": 10000,
+            "parent": {
+                "label": "General and administrative",
+                "current": 903_480,
+                "comparison_amount": 999_220,
+                "variance": -95_740,
+            },
+            "lines": [
+                {
+                    "label": "6510 Rent and Facilities",
+                    "department": "G&A",
+                    "account_number": "6510",
+                    "current": 82_870,
+                    "comparison_amount": 103_590,
+                    "variance": -20_720,
+                    "drivers": [{"label": "6510 Rent and Facilities", "variance": -20_720}],
+                },
+                {
+                    "label": "6530 Other G&A",
+                    "department": "G&A",
+                    "account_number": "6530",
+                    "current": 5_130,
+                    "comparison_amount": 2_730,
+                    "variance": 2_400,
+                    "drivers": [{"label": "6530 Other G&A", "variance": 2_400}],
+                },
+            ],
+            "events": [
+                {
+                    "bucket": "Vendor",
+                    "customer": "Metro Facility Services",
+                    "amount": -14_440,
+                    "department": "G&A",
+                    "account_number": "6510",
+                    "account_label": "6510 Rent and Facilities",
+                    "event_kind": "vendor_spend",
+                    "prior_amount": 14_440,
+                    "current_amount": 0,
+                    "tx_count": 0,
+                    "prior_tx_count": 1,
+                }
+            ],
+        }
+    )
+    paragraph, _evidence = _paragraph(section)
+    rent_line = next(ln for ln in paragraph.splitlines() if ln.startswith("6510 Rent"))
+    other_line = next(ln for ln in paragraph.splitlines() if ln.startswith("6530 Other"))
+    assert "Metro Facility Services" in rent_line
+    assert "Metro Facility Services" not in other_line
+
+
+def test_account_x_dept_line_ids_do_not_collide():
+    a = line_change_id_for("sm", "6140 Stock-Based Compensation", "Sales")
+    b = line_change_id_for("sm", "6140 Stock-Based Compensation", "Marketing")
+    assert a != b
 
 
 def test_m1_g4_normalize_counterparty_blanks_and_placeholders():
