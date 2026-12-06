@@ -1593,16 +1593,16 @@
     var amount = Number(value);
     if (!isFinite(amount)) return "—";
     var sign = amount < 0 ? "−" : "";
-    return sign + Math.abs(Math.round(amount)).toLocaleString("en-US");
+    return sign + "$" + Math.abs(Math.round(amount)).toLocaleString("en-US");
   }
 
   function signedWhole(value) {
     if (value == null || value === "") return "—";
     var amount = Number(value);
     if (!isFinite(amount)) return "—";
-    if (Math.round(amount) === 0) return "0";
+    if (Math.round(amount) === 0) return "$0";
     var sign = amount < 0 ? "−" : "+";
-    return sign + Math.abs(Math.round(amount)).toLocaleString("en-US");
+    return sign + "$" + Math.abs(Math.round(amount)).toLocaleString("en-US");
   }
 
   function driverRaw(driver) {
@@ -4965,7 +4965,7 @@
       ".search{width:220px;height:28px;border:1px solid var(--rpt-line,var(--border));border-radius:var(--radius,6px);padding:0 8px;font:400 13px/1 var(--font);background:var(--surface);color:var(--text)}" +
       ".about-pop{margin:0 0 8px;font-size:13px;font-weight:400;color:var(--text2);line-height:1.45}" +
       ".rpt-grid{--line:" + lineWidth + "px;background:var(--bg3);border:1px solid var(--rpt-line,var(--border));border-radius:10px;overflow:clip;box-shadow:var(--shadow)}" +
-      ".rpt-head,.rpt-row{display:grid;grid-template-columns:var(--line) 118px 118px 104px 64px 92px minmax(360px,1.6fr) 56px 72px 120px;align-items:stretch}" +
+      ".rpt-head,.rpt-row{display:grid;grid-template-columns:var(--line) 132px 132px 120px 84px 92px minmax(360px,1.6fr) 56px 72px 120px;align-items:stretch}" +
       ".rpt-head{position:sticky;top:184px;z-index:5;background:var(--bg3);font-size:12px;font-weight:500;color:var(--rpt-muted,var(--text3));border-bottom:1px solid var(--rpt-line,var(--border))}" +
       ".rpt-head > div{padding:8px 10px;white-space:nowrap}" +
       ".rpt-row{border-bottom:1px solid var(--rpt-line,var(--border))}" +
