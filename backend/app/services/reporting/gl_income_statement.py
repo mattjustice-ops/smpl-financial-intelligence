@@ -348,43 +348,6 @@ def _fetch_gl_pl_rows(db: Session, organization_id: uuid.UUID, version: str) -> 
     return rows
 
 
-def _overlay_pack_tax_expense(
-    db: Session,
-    organization_id: uuid.UUID,
-    by_period: dict[str, dict[str, float]],
-) -> None:
-    """When Actual GL tax is zeroed, fill from ``actual_income_statement.tax_expense``.
-
-    Historical Demo Model loads left account 7200 at $0 while the income-statement
-    pack carried the provision. Prefer the pack so the reporting engine shows tax.
-    """
-    if not by_period or not table_exists(db, "actual_income_statement"):
-        return
-    rows = db.execute(
-        text(
-            """
-            select period, tax_expense::float as tax_expense
-            from actual_income_statement
-            where organization_id = :org
-              and tax_expense is not null
-            """
-        ),
-        {"org": str(organization_id)},
-    ).mappings()
-    pack = {str(r["period"])[:7]: float(r["tax_expense"]) for r in rows}
-    for period, row in by_period.items():
-        pack_tax = pack.get(period)
-        if pack_tax is None or abs(pack_tax) < 0.005:
-            continue
-        current = float(row.get("tax") or 0.0)
-        if abs(current) >= 0.005:
-            continue
-        row["tax"] = pack_tax
-        pretax = row.get("pretax")
-        if pretax is not None:
-            row["net_income"] = float(pretax) - pack_tax
-
-
 def gl_income_statement_by_period(
     db: Session,
     organization_id: uuid.UUID,
@@ -392,10 +355,7 @@ def gl_income_statement_by_period(
 ) -> dict[str, dict[str, float]]:
     """Monthly income statement for ``actual`` / ``budget`` / ``forecast`` from the GL."""
     version = GL_VERSION_BY_SCENARIO[scenario.lower()]
-    by_period = build_income_statement_rows(fetch_gl_pl_rows(db, organization_id, version))
-    if scenario.lower() == "actual":
-        _overlay_pack_tax_expense(db, organization_id, by_period)
-    return by_period
+    return build_income_statement_rows(fetch_gl_pl_rows(db, organization_id, version))
 
 
 def gl_opex_detail_by_period(
