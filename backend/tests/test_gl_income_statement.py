@@ -280,6 +280,34 @@ def test_financial_statements_income_rows_come_from_gl(monkeypatch: pytest.Monke
     assert jan["ebitda"] == Decimal("500.00")
 
 
+def test_tax_expense_does_not_fall_into_ga_when_category_blank() -> None:
+    """Income tax must land on tax even if booked under Finance without Taxes category."""
+    row = _row(
+        279_500.53,
+        category="Operating Expense",
+        group="Taxes",
+        dept="Finance",
+        name="Tax Expense",
+    )
+    row["expense_type"] = "Tax Expense"
+    assert classify_gl_line(row) == "tax"
+    is_row = build_income_statement_rows([row])["2026-01"]
+    assert is_row["tax"] == pytest.approx(279_500.53)
+    assert is_row.get("ga", 0.0) == 0.0
+
+
+def test_payroll_tax_stays_out_of_income_tax_line() -> None:
+    row = _row(1_000.0, dept="Sales", name="Payroll Taxes", group="Labor")
+    row["expense_type"] = "Payroll Taxes"
+    assert classify_gl_line(row) == "sm"
+
+
+def test_mapped_tax_line_wins() -> None:
+    row = dict(_row(50.0, dept="Finance", name="Misc"))
+    row["mapped_line"] = "tax"
+    assert classify_gl_line(row) == "tax"
+
+
 def test_readiness_source_can_name_a_gl_version() -> None:
     from app.services.readiness.evidence import _split_source
     from app.services.readiness.registry import OBJECTS

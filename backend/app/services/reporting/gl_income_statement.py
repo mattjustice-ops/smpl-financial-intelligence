@@ -36,6 +36,8 @@ LINE_BY_CATEGORY: dict[str, str] = {
     "tax": "tax",
     "taxes": "tax",
     "income tax": "tax",
+    "tax expense": "tax",
+    "provision for income tax": "tax",
     "other": "other",
     "other income": "other",
     "other expense": "other",
@@ -102,6 +104,25 @@ def _norm(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def _is_income_tax_label(row: dict[str, Any]) -> bool:
+    """True for income-tax GL rows (not payroll tax / sales tax in opex)."""
+    group = _norm(row.get("account_group"))
+    expense = _norm(row.get("expense_type"))
+    name = _norm(row.get("account_name"))
+    if group in {"tax", "taxes"}:
+        return True
+    if expense in {"tax", "taxes", "tax expense", "income tax", "provision for income tax"}:
+        return True
+    if name in {"tax expense", "income tax", "income tax expense", "provision for income tax"}:
+        return True
+    # Avoid payroll tax (6110) and similar opex tax names.
+    if "payroll" in name or "payroll" in expense:
+        return False
+    if "income tax" in name or name.endswith(" tax expense"):
+        return True
+    return False
+
+
 def classify_gl_line(row: dict[str, Any]) -> str | None:
     """Return the P&L line for one GL row, ``None`` for balance sheet rows."""
     statement = _norm(row.get("statement"))
@@ -110,13 +131,16 @@ def classify_gl_line(row: dict[str, Any]) -> str | None:
     mapped = _norm(row.get("mapped_line"))
     if mapped == "exclude":
         return None
-    if mapped in ("revenue", "cogs", "sm", "rd", "ga"):
+    if mapped in ("revenue", "cogs", "sm", "rd", "ga", "tax", "da", "interest"):
         return mapped
     category = _norm(row.get("statement_category")) or _norm(row.get("category")) or statement
     line = LINE_BY_CATEGORY.get(category)
     group = _norm(row.get("account_group"))
     if line == "other" and OPEX_LINE_BY_ACCOUNT_GROUP.get(group) == "interest":
         return "interest"
+    # Income tax must not fall through opex→Finance→G&A when category is blank.
+    if line in (None, "opex", "unmapped") and _is_income_tax_label(row):
+        return "tax"
     if line != "opex":
         return line or "unmapped"
     if group in OPEX_LINE_BY_ACCOUNT_GROUP:
@@ -324,6 +348,43 @@ def _fetch_gl_pl_rows(db: Session, organization_id: uuid.UUID, version: str) -> 
     return rows
 
 
+def _overlay_pack_tax_expense(
+    db: Session,
+    organization_id: uuid.UUID,
+    by_period: dict[str, dict[str, float]],
+) -> None:
+    """When Actual GL tax is zeroed, fill from ``actual_income_statement.tax_expense``.
+
+    Historical Demo Model loads left account 7200 at $0 while the income-statement
+    pack carried the provision. Prefer the pack so the reporting engine shows tax.
+    """
+    if not by_period or not table_exists(db, "actual_income_statement"):
+        return
+    rows = db.execute(
+        text(
+            """
+            select period, tax_expense::float as tax_expense
+            from actual_income_statement
+            where organization_id = :org
+              and tax_expense is not null
+            """
+        ),
+        {"org": str(organization_id)},
+    ).mappings()
+    pack = {str(r["period"])[:7]: float(r["tax_expense"]) for r in rows}
+    for period, row in by_period.items():
+        pack_tax = pack.get(period)
+        if pack_tax is None or abs(pack_tax) < 0.005:
+            continue
+        current = float(row.get("tax") or 0.0)
+        if abs(current) >= 0.005:
+            continue
+        row["tax"] = pack_tax
+        pretax = row.get("pretax")
+        if pretax is not None:
+            row["net_income"] = float(pretax) - pack_tax
+
+
 def gl_income_statement_by_period(
     db: Session,
     organization_id: uuid.UUID,
@@ -331,7 +392,10 @@ def gl_income_statement_by_period(
 ) -> dict[str, dict[str, float]]:
     """Monthly income statement for ``actual`` / ``budget`` / ``forecast`` from the GL."""
     version = GL_VERSION_BY_SCENARIO[scenario.lower()]
-    return build_income_statement_rows(fetch_gl_pl_rows(db, organization_id, version))
+    by_period = build_income_statement_rows(fetch_gl_pl_rows(db, organization_id, version))
+    if scenario.lower() == "actual":
+        _overlay_pack_tax_expense(db, organization_id, by_period)
+    return by_period
 
 
 def gl_opex_detail_by_period(

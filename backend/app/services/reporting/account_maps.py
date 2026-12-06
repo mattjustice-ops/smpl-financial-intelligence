@@ -12,7 +12,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-PL_MAP_LINES = frozenset({"revenue", "cogs", "sm", "rd", "ga"})
+PL_MAP_LINES = frozenset({"revenue", "cogs", "sm", "rd", "ga", "tax", "da", "interest"})
 BS_MAP_LINES = {
     "cash": "cash",
     "ar": "accounts_receivable",
