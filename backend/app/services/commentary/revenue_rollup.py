@@ -168,6 +168,9 @@ class RevenueSectionIn(BaseModel):
     feed_gaps: list[FeedGapIn] = Field(default_factory=list)
     # m2-g1: stamped when a labor bridge ships so evidence webs mark the feed attached.
     labor_cost_bridge: dict[str, Any] | None = None
+    # m2-g2: top software/vendor counterparties (+ usage meters when loaded).
+    vendor_counterparties: dict[str, Any] | None = None
+    vendor_usage: dict[str, Any] | None = None
 
 
 class RevenueRollupResult(BaseModel):
@@ -609,6 +612,10 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
     }
     if isinstance(section.labor_cost_bridge, dict) and section.labor_cost_bridge:
         package["labor_cost_bridge"] = section.labor_cost_bridge
+    if isinstance(section.vendor_counterparties, dict) and section.vendor_counterparties:
+        package["vendor_counterparties"] = section.vendor_counterparties
+    if isinstance(section.vendor_usage, dict) and section.vendor_usage:
+        package["vendor_usage"] = section.vendor_usage
     return attach_standard_package(package)
 
 
@@ -909,6 +916,11 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
         pass
     try:
         updated = _attach_prior_unusual_events(updated, db, org, materiality)
+    except Exception:
+        pass
+    try:
+        updated, vendor_gaps = _attach_vendor_opex_why(updated, db, org, materiality)
+        feed_gaps.extend(vendor_gaps)
     except Exception:
         pass
     if feed_gaps:
@@ -1524,6 +1536,57 @@ def _filter_flux_rows_for_section(
     if account_numbers:
         return filtered
     return []
+
+
+def _attach_vendor_opex_why(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> tuple[RevenueSectionIn, list[FeedGapIn]]:
+    """m2-g2: stamp top software/vendor counterparties (and usage), or queue the flux feed."""
+    from app.services.commentary.vendor_opex_why import (
+        counterparties_for_targets,
+        feed_gaps_for_missing_vendor_why,
+        material_vendor_targets,
+        stamp_vendor_counterparties,
+        vendor_usage_for_period,
+    )
+
+    kind = (section.comparison_kind or "").strip().lower()
+    section_id = (section.section_id or "").strip().lower()
+    gaps: list[FeedGapIn] = []
+    if kind not in {"mom", "budget", "forecast", "qtd", "ytd", "qoq"}:
+        return section, gaps
+    if section_id not in FLUX_SECTION_IDS | {"total_opex"}:
+        return section, gaps
+
+    targets = material_vendor_targets(section.lines, materiality=materiality)
+    parties = counterparties_for_targets(list(section.events or []), targets)
+    usage = None
+    try:
+        usage = vendor_usage_for_period(db, org, section.period or "")
+    except Exception:
+        usage = None
+
+    updates: dict[str, Any] = {}
+    stamp = stamp_vendor_counterparties(parties)
+    if stamp:
+        updates["vendor_counterparties"] = stamp
+    if usage:
+        updates["vendor_usage"] = usage
+
+    for raw in feed_gaps_for_missing_vendor_why(targets, parties=parties, usage=usage):
+        gaps.append(
+            FeedGapIn(
+                source=str(raw.get("source") or "gl_flux_events"),
+                amount=_number(raw.get("amount")),
+                reason=str(raw.get("reason") or ""),
+            )
+        )
+    if not updates:
+        return section, gaps
+    return section.model_copy(update=updates), gaps
 
 
 def _attach_flux_events(
