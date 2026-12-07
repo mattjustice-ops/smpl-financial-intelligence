@@ -827,6 +827,13 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         sentence += ending_bit
 
         vol_rate = _volume_rate_clause(ev_line.get("facts") or [])
+        hc_bit = ""
+        try:
+            from app.services.commentary.operational_facts import headcount_clause
+
+            hc_bit = headcount_clause(list(ev_line.get("facts") or []))
+        except Exception:
+            hc_bit = ""
         named_for_check: list[dict[str, Any]] = []
         if vol_rate:
             sentence += ": " + vol_rate
@@ -896,6 +903,15 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             # Orphan findings (offsets-only driver list) still publish in brackets.
             if finding_bits:
                 sentence += _bracket_findings(finding_bits)
+
+        # m2-g4 / F7: append loaded HC after volume×rate or dollar drivers.
+        if hc_bit and hc_bit not in sentence:
+            if vol_rate:
+                sentence += "; " + hc_bit
+            elif "driven by" in sentence or "partly offset by" in sentence:
+                sentence += " (" + hc_bit + ")"
+            else:
+                sentence += ": " + hc_bit
 
         if "subscription" in raw_account.casefold():
             arr_bits = _arr_context_bits(evidence)
@@ -1213,18 +1229,18 @@ def finalize_standard_prose(text: str) -> str:
 
 
 def _volume_rate_clause(facts: list[dict[str, Any]]) -> str:
+    """Volume × rate when both count and rate facts are loaded (m2-g4 ops web)."""
+    from app.services.commentary.operational_facts import is_count_fact, is_rate_fact
+
     count_fact = None
     rate_fact = None
     for fact in facts:
         label = str(fact.get("label") or "").casefold()
         if not label:
             continue
-        if count_fact is None and (
-            label in {"implementations", "customers", "users"}
-            or ("implementation" in label and "fee" not in label and "average" not in label)
-        ):
+        if count_fact is None and is_count_fact(label):
             count_fact = fact
-        if rate_fact is None and ("average" in label or "fee" in label or "rate" in label):
+        if rate_fact is None and is_rate_fact(label):
             rate_fact = fact
     if not count_fact or not rate_fact:
         return ""
@@ -1234,19 +1250,32 @@ def _volume_rate_clause(facts: list[dict[str, Any]]) -> str:
     base_r = _num(rate_fact.get("base"))
     if cur_n is None or cur_r is None:
         return ""
+    count_label = str(count_fact.get("label") or "units")
     if base_n is not None and abs(base_n - cur_n) < 0.5:
-        vol = "the same " + str(int(round(cur_n))) + " " + str(count_fact.get("label") or "units")
+        vol = "the same " + str(int(round(cur_n))) + " " + count_label
     elif base_n is not None:
-        vol = str(int(round(base_n))) + " to " + str(int(round(cur_n))) + " " + str(count_fact.get("label") or "units")
+        vol = str(int(round(base_n))) + " to " + str(int(round(cur_n))) + " " + count_label
     else:
-        vol = str(int(round(cur_n))) + " " + str(count_fact.get("label") or "units")
+        vol = str(int(round(cur_n))) + " " + count_label
+    rate_label = str(rate_fact.get("label") or "average fee")
     if base_r is not None and cur_r is not None:
-        if cur_r >= base_r:
+        if "unit cost" in rate_label.casefold() or "price" in rate_label.casefold():
+            direction = "higher" if cur_r >= base_r else "lower"
+            rate = (
+                f"at a {direction} {rate_label} ("
+                + money(cur_r)
+                + ", "
+                + ("up" if cur_r >= base_r else "down")
+                + " from "
+                + money(base_r)
+                + ")"
+            )
+        elif cur_r >= base_r:
             rate = "at a higher average fee (" + money(cur_r) + ", up from " + money(base_r) + ")"
         else:
             rate = "at a lower average fee (" + money(cur_r) + ", down from " + money(base_r) + ")"
     else:
-        rate = "at " + str(rate_fact.get("label") or "average fee") + " " + money(cur_r)
+        rate = "at " + rate_label + " " + money(cur_r)
     return vol + ", " + rate
 
 

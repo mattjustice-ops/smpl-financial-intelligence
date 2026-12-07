@@ -174,6 +174,9 @@ class RevenueSectionIn(BaseModel):
     # m2-g3: customer ARR history + waterfall when they ship (else feed queue).
     customer_arr_history: dict[str, Any] | None = None
     arr_waterfall: dict[str, Any] | None = None
+    # m2-g4: counts/rates/usage/HC when loaded and supporting dollars.
+    operational_volumes: dict[str, Any] | None = None
+    headcount_roster: dict[str, Any] | None = None
 
 
 class RevenueRollupResult(BaseModel):
@@ -623,6 +626,10 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         package["customer_arr_history"] = section.customer_arr_history
     if isinstance(section.arr_waterfall, dict) and section.arr_waterfall:
         package["arr_waterfall"] = section.arr_waterfall
+    if isinstance(section.operational_volumes, dict) and section.operational_volumes:
+        package["operational_volumes"] = section.operational_volumes
+    if isinstance(section.headcount_roster, dict) and section.headcount_roster:
+        package["headcount_roster"] = section.headcount_roster
     return attach_standard_package(package)
 
 
@@ -933,6 +940,11 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
     try:
         updated, vendor_gaps = _attach_vendor_opex_why(updated, db, org, materiality)
         feed_gaps.extend(vendor_gaps)
+    except Exception:
+        pass
+    try:
+        updated, ops_gaps = _attach_operational_facts(updated, db, org, materiality)
+        feed_gaps.extend(ops_gaps)
     except Exception:
         pass
     if feed_gaps:
@@ -1548,6 +1560,49 @@ def _filter_flux_rows_for_section(
     if account_numbers:
         return filtered
     return []
+
+
+def _attach_operational_facts(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> tuple[RevenueSectionIn, list[FeedGapIn]]:
+    """m2-g4: stamp loaded counts/rates/HC, or queue ops/roster feeds — never invent."""
+    from app.services.commentary.operational_facts import (
+        collect_ops_fact_rows,
+        feed_gaps_for_missing_ops,
+        material_ops_targets,
+        stamp_headcount_roster,
+        stamp_operational_volumes,
+    )
+
+    del db, org  # Facts already attached on lines (HC / implementations / usage).
+    gaps: list[FeedGapIn] = []
+    kind = (section.comparison_kind or "").strip().lower()
+    if kind not in {"mom", "budget", "forecast", "qtd", "ytd", "qoq", "yoy"}:
+        return section, gaps
+
+    targets = material_ops_targets(section.lines, materiality=materiality)
+    rows = collect_ops_fact_rows(targets)
+    ops_stamp = stamp_operational_volumes(rows)
+    hc_stamp = stamp_headcount_roster(targets)
+    for raw in feed_gaps_for_missing_ops(targets):
+        gaps.append(
+            FeedGapIn(
+                source=str(raw.get("source") or ""),
+                amount=_number(raw.get("amount")),
+                reason=str(raw.get("reason") or ""),
+            )
+        )
+    updates: dict[str, Any] = {}
+    if ops_stamp:
+        updates["operational_volumes"] = ops_stamp
+    if hc_stamp:
+        updates["headcount_roster"] = hc_stamp
+    if not updates:
+        return section, gaps
+    return section.model_copy(update=updates), gaps
 
 
 def _attach_arr_revenue_why(
