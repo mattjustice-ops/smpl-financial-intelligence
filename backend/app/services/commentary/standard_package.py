@@ -14,6 +14,10 @@ from app.services.commentary.standard_records import (
     ReviewerFlag,
     StandardPackage,
 )
+from app.services.commentary.evidence_webs import (
+    enrich_evidence_webs,
+    queue_missing_m2_webs_for_line,
+)
 from app.services.commentary.standard_checks import classify_account_kind, checks_for_kind
 from app.services.commentary.standard_events import classify_txn_move, txn_comparison
 from app.services.commentary.why_rank import (
@@ -282,6 +286,7 @@ def _slug(*parts: str) -> str:
 
 def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any] | None = None) -> StandardPackage:
     """Map rollup evidence into LineChange / Driver / Event / Link / OwnerQuestion."""
+    enrich_evidence_webs(evidence)
     cfg = {
         "line_share_of_parent": LINE_SHARE_OF_PARENT,
         "driver_share_of_line": DRIVER_SHARE_OF_LINE,
@@ -805,10 +810,25 @@ def attach_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any
     evidence["coverage"] = coverage
     evidence["reviewer_flags"] = [f.model_dump() for f in package.reviewer_flags]
     evidence["owner_questions"] = [q.model_dump() for q in package.owner_questions]
-    # Review queue = flags + open owner questions; never rendered in board prose.
+    # M2-g0: material/relevant lines queue precise missing-feed ids (never invent M2 Why).
+    attached = list(evidence.get("attached_feeds") or [])
+    missing_feed_items: list[dict[str, Any]] = []
+    for lc in package.line_changes:
+        if not (lc.relevant or lc.ready) or lc.blocked or lc.held:
+            continue
+        missing_feed_items.extend(
+            queue_missing_m2_webs_for_line(
+                label=lc.account,
+                line_change_id=lc.id,
+                attached=attached,
+                amount=lc.amount,
+            )
+        )
+    evidence["missing_feed_queue"] = missing_feed_items
+    # Review queue = flags + open owner questions + missing feeds; never rendered in board prose.
     evidence["review_queue"] = list(evidence["reviewer_flags"]) + [
         {**q, "kind": "owner_question"} for q in evidence["owner_questions"] if q.get("status") == "open"
-    ]
+    ] + missing_feed_items
     by_id = {lc.id: lc for lc in package.line_changes}
     for line in evidence.get("lines") or []:
         lid = str(line.get("line_change_id") or "")
