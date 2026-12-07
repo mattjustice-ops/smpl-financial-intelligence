@@ -2,6 +2,21 @@
 
 Product and domain documentation for the SaaS Financial Intelligence platform.
 
+## Principles layer (start here)
+
+Operating foundation for agents and humans — DW-traced reporting, no Actual formula fallbacks, open holes listed.
+
+| Document | Description |
+|----------|-------------|
+| [PRINCIPLES.md](./PRINCIPLES.md) | Non-negotiables + guardrails |
+| [DECISIONS.md](./DECISIONS.md) | Dated decisions |
+| [GLOSSARY.md](./GLOSSARY.md) | Internal terms |
+| [OPEN_ITEMS.md](./OPEN_ITEMS.md) | Data holes + deferred work |
+| [DOC_STATUS.md](./DOC_STATUS.md) | Current vs stale docs |
+| [data/DATA_MAP.md](./data/DATA_MAP.md) | Feed → DW → surface (starter) |
+| [data/FIELDS.md](./data/FIELDS.md) | Field conventions (starter) |
+| [commentary/CURRENT.md](./commentary/CURRENT.md) | Active commentary spine rung |
+
 ## Core product & domain
 
 | Document | Description |

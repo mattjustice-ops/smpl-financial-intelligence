@@ -1,0 +1,23 @@
+---
+description: Platform principles — DW-only Board, no formula Actuals, no plugs, open items
+alwaysApply: true
+---
+
+# Principles layer
+
+Canonical docs:
+- `docs/PRINCIPLES.md` — non-negotiables + guardrails
+- `docs/OPEN_ITEMS.md` — holes and deferred work
+- `docs/DECISIONS.md` — dated decisions
+- `docs/DOC_STATUS.md` — which older docs are stale
+- `docs/data/DATA_MAP.md` — feed → DW → surface (starter)
+
+## Required on every task that touches numbers, close, board, forecast, budget, or commentary
+
+1. **Board / Reporting / Commentary read the DW only.** Do not invent Actuals or patch GL/DW to make the UI look right.
+2. **Formulas only inside Forecast** (open forecast months) and **Budget** engines; they write DW. Actual months are loaded books.
+3. **Missing data → flag / open item**, never a formula fallback (including tax).
+4. **No platform plugs.** If something is a plug, say whether it is **DW** or **platform**. DW plugs can wait (document them); platform plugs are defects.
+5. Prefer `docs/PRINCIPLES.md` over stale `Data_Model.md` / `Forecasting_Assumptions.md` / old reporting docs until those are updated (`DOC_STATUS.md`).
+6. Commentary work still follows `docs/commentary/CURRENT.md` (one rung) **and** these principles.
+7. Do not start deferred Forecast-commission / DW audits unless the user asks — see `OPEN_ITEMS.md` F2–F3 (after M2).
