@@ -171,6 +171,9 @@ class RevenueSectionIn(BaseModel):
     # m2-g2: top software/vendor counterparties (+ usage meters when loaded).
     vendor_counterparties: dict[str, Any] | None = None
     vendor_usage: dict[str, Any] | None = None
+    # m2-g3: customer ARR history + waterfall when they ship (else feed queue).
+    customer_arr_history: dict[str, Any] | None = None
+    arr_waterfall: dict[str, Any] | None = None
 
 
 class RevenueRollupResult(BaseModel):
@@ -616,6 +619,10 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         package["vendor_counterparties"] = section.vendor_counterparties
     if isinstance(section.vendor_usage, dict) and section.vendor_usage:
         package["vendor_usage"] = section.vendor_usage
+    if isinstance(section.customer_arr_history, dict) and section.customer_arr_history:
+        package["customer_arr_history"] = section.customer_arr_history
+    if isinstance(section.arr_waterfall, dict) and section.arr_waterfall:
+        package["arr_waterfall"] = section.arr_waterfall
     return attach_standard_package(package)
 
 
@@ -893,6 +900,11 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
                 updated = _with_subscription_arr_facts(updated, _arr_mom_facts(db, org, section.period))
             except Exception:
                 pass
+        try:
+            updated, arr_gaps = _attach_arr_revenue_why(updated, db, org, materiality)
+            feed_gaps.extend(arr_gaps)
+        except Exception:
+            pass
     elif section_id in FLUX_SECTION_IDS and kind in {"mom", "qtd", "ytd", "qoq"}:
         updated = _attach_flux_events(updated, db, org, materiality)
         if kind != "mom":
@@ -1536,6 +1548,66 @@ def _filter_flux_rows_for_section(
     if account_numbers:
         return filtered
     return []
+
+
+def _attach_arr_revenue_why(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> tuple[RevenueSectionIn, list[FeedGapIn]]:
+    """m2-g3: stamp customer ARR + waterfall when present/footing; else queue missing feeds."""
+    from app.services.commentary.arr_revenue_why import (
+        arr_customer_events,
+        feed_gaps_for_missing_arr_why,
+        material_subscription_targets,
+        scope_arr_events_to_subscription,
+        stamp_arr_waterfall,
+        stamp_customer_arr_history,
+        subscription_has_arr_facts,
+    )
+
+    del db, org  # Bridge input from DW is optional; facts/events already on the section.
+    gaps: list[FeedGapIn] = []
+    if (section.section_id or "").strip().lower() != "revenue":
+        return section, gaps
+    if (section.comparison_kind or "").strip().lower() not in {"mom", "forecast", "qtd", "ytd", "qoq"}:
+        return section, gaps
+
+    sub_label = _subscription_line_label(section)
+    scoped_events = scope_arr_events_to_subscription(list(section.events or []), subscription_label=sub_label)
+    # Re-validate scoped dicts back into models when needed.
+    normalized: list[CustomerEventIn] = []
+    for item in scoped_events:
+        if isinstance(item, CustomerEventIn):
+            normalized.append(item)
+        else:
+            normalized.append(CustomerEventIn.model_validate(item))
+
+    customers = arr_customer_events(normalized)
+    history = stamp_customer_arr_history(customers)
+    existing_wf = section.arr_waterfall if isinstance(section.arr_waterfall, dict) else None
+    if existing_wf and existing_wf.get("source") == "net_new_arr_bridge":
+        waterfall = existing_wf
+    else:
+        waterfall = stamp_arr_waterfall(has_arr_facts=subscription_has_arr_facts(section.lines))
+
+    targets = material_subscription_targets(section.lines, materiality=materiality)
+    for raw in feed_gaps_for_missing_arr_why(targets, history_stamp=history, waterfall_stamp=waterfall):
+        gaps.append(
+            FeedGapIn(
+                source=str(raw.get("source") or ""),
+                amount=_number(raw.get("amount")),
+                reason=str(raw.get("reason") or ""),
+            )
+        )
+
+    updates: dict[str, Any] = {"events": normalized}
+    if history:
+        updates["customer_arr_history"] = history
+    if waterfall:
+        updates["arr_waterfall"] = waterfall
+    return section.model_copy(update=updates), gaps
 
 
 def _attach_vendor_opex_why(

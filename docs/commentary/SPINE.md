@@ -85,7 +85,7 @@ Do **not** copy Campfire’s “may reflect…” / “Confirm whether…” hed
 | `spine/m1-g6-direction-honesty` | Direction honesty | No false `increased $X to $Y`. **Done — #719.** |
 | `spine/m1-g7-campfire-gate` | Campfire gate | Fixture + two-close regression; identity bridges share floor voice. **Done — #720.** M1 floor snapshot: [baselines/m1-campfire-floor/](baselines/m1-campfire-floor/README.md). |
 
-M1 is closed. Active climb is **`spine/m2-g3-revenue-arr-why`** (`m2-g0` … `m2-g2` done). Diff M2 prose against the M1 baseline above.
+M1 is closed. Active climb is **`spine/m2-g4-operational-facts`** (`m2-g0` … `m2-g3` done). Diff M2 prose against the M1 baseline above.
 
 ## Milestone 2 branches
 
@@ -94,7 +94,7 @@ M1 is closed. Active climb is **`spine/m2-g3-revenue-arr-why`** (`m2-g0` … `m2
 | `spine/m2-g0-evidence-webs` | Evidence webs registry | Map feeds → driver kinds; cite only attached webs; else queue with feed id. **Done — registry + missing_feed queue.** |
 | `spine/m2-g1-labor-why` | Labor / compensation Why | Bridge bars that foot, or precise queue. **Done — attach from compensation bridges or queue `labor_cost_bridge`.** |
 | `spine/m2-g2-opex-vendor-why` | OpEx vendor / software Why | Top counterparties (+ usage when loaded). **Done — stamp CPs / usage or queue `gl_flux_events`.** |
-| `spine/m2-g3-revenue-arr-why` | Revenue / ARR / customer Why | ARR foots or clear queue; customers on right lines. |
+| `spine/m2-g3-revenue-arr-why` | Revenue / ARR / customer Why | ARR foots or clear queue; customers on right lines. **Done — stamp history/waterfall or queue; publish ARR context on subscription.** |
 | `spine/m2-g4-operational-facts` | Operational facts | Counts/rates/usage only when loaded and supporting dollars. |
 | `spine/m2-g5-integrity-continuity` | Integrity / continuity | Hist vs close mismatches disclosed honestly. |
 | `spine/m2-g6-material-escalation` | Material escalation | When Campfire txn comment is enough vs when M2 webs must fire. |
