@@ -38,6 +38,7 @@ FEED_COMMISSION_SCHEDULE = "commission_schedule"
 FEED_MARKETING_FUNNEL = "marketing_funnel"
 FEED_CONTRACT_TERMS = "contract_terms"
 FEED_OPS_VOLUMES = "operational_volumes"
+FEED_INTEGRITY_CONTINUITY = "integrity_continuity"
 
 # --- Driver kinds (what a Why claim is allowed to assert) ---
 
@@ -50,6 +51,7 @@ DRIVER_USAGE = "usage_meters"
 DRIVER_FUNNEL = "funnel_volumes"
 DRIVER_CONTRACT = "contract_terms"
 DRIVER_COMMISSION = "commission_schedule"
+DRIVER_CONTINUITY = "integrity_continuity"
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,11 @@ EVIDENCE_WEBS: tuple[EvidenceWeb, ...] = (
         "Operational volumes (seats, tokens, tickets, …)",
         (DRIVER_VOLUME_RATE, DRIVER_USAGE),
     ),
+    EvidenceWeb(
+        FEED_INTEGRITY_CONTINUITY,
+        "Integrity / continuity (hist vs close)",
+        (DRIVER_CONTINUITY, DRIVER_LEDGER),
+    ),
 )
 
 _WEBS_BY_FEED = {w.feed_id: w for w in EVIDENCE_WEBS}
@@ -117,6 +124,7 @@ _FEED_ATTACH_KEYS: dict[str, tuple[str, ...]] = {
     FEED_MARKETING_FUNNEL: ("marketing_funnel", "funnel", "mql_rows"),
     FEED_CONTRACT_TERMS: ("contract_terms", "rate_cards"),
     FEED_OPS_VOLUMES: ("operational_volumes", "ops_volumes", "volume_facts"),
+    FEED_INTEGRITY_CONTINUITY: ("integrity_continuity", "continuity", "hist_vs_close"),
 }
 
 

@@ -985,12 +985,34 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         else:
             blocks.append(candidate)
 
+    # m2-g5: honest hist vs close disclosure (never invent ops for the break).
+    try:
+        from app.services.commentary.integrity_continuity import continuity_disclosure_bit
+
+        continuity_bit = continuity_disclosure_bit(
+            evidence.get("integrity_continuity")
+            if isinstance(evidence.get("integrity_continuity"), dict)
+            else None
+        )
+    except Exception:
+        continuity_bit = ""
+    if continuity_bit:
+        blocks.append(continuity_bit[0].upper() + continuity_bit[1:] + ".")
+        _queue(
+            "integrity_continuity",
+            "",
+            continuity_bit,
+            None,
+        )
+
     package["review_queue"] = review_queue
     evidence["standard_package"] = package
     # Keep reviewer_flags in sync for callers that read that key.
     if isinstance(evidence.get("reviewer_flags"), list):
         evidence["reviewer_flags"] = list(evidence.get("reviewer_flags") or []) + [
-            item for item in review_queue if item.get("kind") in {"tie_gap", "sentence_tie", "held_line"}
+            item
+            for item in review_queue
+            if item.get("kind") in {"tie_gap", "sentence_tie", "held_line", "integrity_continuity"}
         ]
     evidence["review_queue"] = review_queue
 
