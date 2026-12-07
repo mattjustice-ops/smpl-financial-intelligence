@@ -13,4 +13,11 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - [x] `cite_or_queue` / attach path queues precise missing `feed_id`
 - [x] Tests in `backend/tests/test_evidence_webs.py`
 
-Next: `spine/m2-g1-labor-why` uses labor bridge / roster webs (or queues them).
+## m2-g1 labor attach
+
+**Code path:** `_attach_labor_bridge_drivers` in `revenue_rollup.py` loads `compensation_bridges_by_period`, adapts department rows via `department_bridge_as_labor_result`, and calls `apply_labor_bridge_to_section`.
+
+- Ships only when bars foot (`ties` + bar sum ≈ change) → volume/rate/timing drivers + `labor_cost_bridge` stamp on the evidence pack.
+- Otherwise queues `source=labor_cost_bridge` / `feed_id=labor_cost_bridge` — never invents HC narrative.
+
+Next: `spine/m2-g2-opex-vendor-why` uses vendor / usage webs (or queues them).
