@@ -29,6 +29,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 | ARR / MRR movements | Waterfall / customer ARR history tables | Board ARR, commentary, Forecast/Budget bridges | Foot waterfalls; no invented ARR |
 | Marketing volumes (funnel, MQLs, channels) | Marketing / funnel tables | GTM, commentary volumes | **Volumes only** — dollars from GL 6300–6340 |
 | Vendor usage meters | Vendor usage marts | CoR bottom-up where metered | Display when loaded; don’t invent usage |
+| Customer / product usage (usage-based revenue, overages) | **Grouped** period×customer×meter rollup (not raw events) | Commentary volume×rate, revenue Why | See OPEN_ITEMS **F8** — ingest aggregates only |
 | Workforce roster / HC plan | Roster / headcount plan tables | Board HC, Budget/Forecast HC | One HC source direction; overview uses loaded sources |
 | Commission plans / schedules / roll-forwards | `*_commission_plans`, `*_commission_schedule`, `*_deferred_commissions_rollforward` | Budget promote (strong); Forecast (**must generate** post-M2); Board via DW | Actual completeness = data item |
 | Cash bridge / CFS mapping | Compiled close schedules + GL classifications | Board cash, tie-outs | GL-led; **no** Other-operating auto-plug |

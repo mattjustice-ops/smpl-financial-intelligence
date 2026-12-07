@@ -40,4 +40,15 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - [x] Board prose names customers when feeds ship
 - [x] Tests in `backend/tests/test_m2_g3_arr_revenue_why.py`
 
-Next: `spine/m2-g4-operational-facts`.
+## m2-g4 operational facts
+
+**Code path:** `_attach_operational_facts` + `operational_facts.py` — stamp `operational_volumes` / `headcount_roster` from loaded line facts (volume×rate, HC/hires); queue `operational_volumes` or `headcount_roster` when material implementation/hosting/software/compensation lacks them. Writer names volume×rate and HC when present.
+
+**Ingest rule (F8):** customer/product usage for usage-based revenue must be **period × customer × meter aggregates** — never raw event grain.
+
+- [x] Stamp when facts support dollars
+- [x] Precise feed queue when missing
+- [x] HC mention in board prose when loaded (F7 thin path)
+- [x] Tests in `backend/tests/test_m2_g4_operational_facts.py`
+
+Next: `spine/m2-g5-integrity-continuity`.

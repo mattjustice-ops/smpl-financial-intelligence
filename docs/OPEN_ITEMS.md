@@ -40,7 +40,8 @@ Last updated: **2026-12-07**.
 | F4 | Update `COMMISSION_CAPITALIZATION_DESIGN.md` status header (stale “nothing built”) | With DOC_STATUS / Part 2 hygiene |
 | F5 | Refresh SOC2/controls data-source docs for Type I + Type II (~6 months to audit) | Compliance track |
 | F6 | PPTX/Excel MD&A commentary as quality surface | After M2 product gate |
-| F7 | HC +/− / labor Why **board prose** | `m2-g1` attach/queue is done (#727); board still does not say “+N hires” / HC +/− on Sales/Engineering. Follow up when labor drivers land in prose (or `m2-g4` counts) — do not invent. |
+| F7 | HC +/− / labor Why **board prose** | `m2-g1` attach/queue is done (#727); `m2-g4` surfaces headcount/hires facts in prose when loaded. Deeper volume×rate×mix labor bars still need footed bridge. |
+| F8 | **Customer usage feed = grouped aggregates** | DW ingest: period × customer (or cohort) × meter — units, unit cost, amount, overage bucket. **Never** raw event grain (can be billions of rows). Commentary reads the rollup only. |
 
 ---
 
