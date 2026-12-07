@@ -106,7 +106,7 @@ _M2_DRIVERS_BY_KIND: dict[AccountKind, tuple[str, ...]] = {
 
 # Evidence pack keys / truthy signals that mean a feed is attached.
 _FEED_ATTACH_KEYS: dict[str, tuple[str, ...]] = {
-    FEED_GL_FLUX: ("events", "flux_events", "standard_events"),
+    FEED_GL_FLUX: ("events", "flux_events", "standard_events", "vendor_counterparties"),
     FEED_GL_DETAIL: ("gl_rows", "gl_detail", "gl_actuals"),
     FEED_VENDOR_USAGE: ("vendor_usage", "usage_meters", "usage_facts"),
     FEED_HC_ROSTER: ("headcount_roster", "hc_roster", "roster"),

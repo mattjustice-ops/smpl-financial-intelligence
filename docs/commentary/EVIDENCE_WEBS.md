@@ -20,4 +20,15 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - Ships only when bars foot (`ties` + bar sum ≈ change) → volume/rate/timing drivers + `labor_cost_bridge` stamp on the evidence pack.
 - Otherwise queues `source=labor_cost_bridge` / `feed_id=labor_cost_bridge` — never invents HC narrative.
 
-Next: `spine/m2-g2-opex-vendor-why` uses vendor / usage webs (or queues them).
+**Follow-up (not this rung):** board prose still rarely names “+N hires” / HC +/− even when facts/bridge exist — see `OPEN_ITEMS` F7. Bring hire/HC counts into sentences when labor drivers are published (or under `m2-g4`).
+
+## m2-g2 vendor / software
+
+**Code path:** `_attach_vendor_opex_why` + `vendor_opex_why.py` — material software/hosting lines/drivers match flux `vendor_spend` events → `vendor_counterparties` stamp; `vendor_usage` stamped when usage tables have period rows; else queue `gl_flux_events`.
+
+- [x] Top counterparties stamp when flux payees match
+- [x] Usage stamp when loaded
+- [x] Precise feed queue when material software/hosting has neither
+- [x] Tests in `backend/tests/test_m2_g2_vendor_opex_why.py`
+
+Next: `spine/m2-g3-revenue-arr-why`.
