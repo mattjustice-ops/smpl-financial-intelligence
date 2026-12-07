@@ -1,0 +1,51 @@
+# Open items
+
+Living list of holes, deferred work, and known data debt.  
+**Rule:** Platform stays honest. Data fixes happen later unless Matt prioritizes them.  
+Last updated: **2026-12-07**.
+
+---
+
+## P0 — platform honesty (do not workaround)
+
+| ID | Item | Notes |
+|---|---|---|
+| O1 | **No Actual tax formula** anywhere that feeds Board/DW | Remove/quarantine `INCOME_TAX_RATE` paths in demo rebuild scripts (`rebuild_gl_to_summary.py`, related). Board shows GL as loaded. |
+| O2 | **No platform plugs** | If something looks plugged, state **DW vs platform**. Fix platform immediately; DW can wait. |
+| O3 | Stale docs that still teach the old path | Tracked in `DOC_STATUS.md`; refresh per owner (esp. Data_Model, Forecasting_Assumptions, SOC2 controls map). |
+
+---
+
+## Data holes (document now; fix later)
+
+| ID | Item | Location | Notes |
+|---|---|---|---|
+| D1 | Income tax **Jan–Jun** historical Actual **$0** in GL; July has tax | DW / GL 7200 | Rebuild miss — not a UI bug. Do not formula-fill. |
+| D2 | Cash / EquityAdj-style targeting residual | DW (demo data construction) | ~$30M was demo/year-end intent. Leave DW for now; list for future source update. |
+| D3 | Actual **Aug 2026–Feb 2027** not loaded | DW | Do not present as Actual. |
+| D4 | SBC sign / negative display issues | DW / display — **unconfirmed** fix state | Called out Dec 2026 session. |
+| D5 | Opening ARR **$52.0M** documentation | Data / docs | Still **unconfirmed** whether documented like $75M. |
+| D6 | Commission Actual ASC 340-40 completeness | DW | Budget path richer than Actual verification; no DW audit yet (deferred with Forecast work). |
+| D7 | Loan schedule / full asset register completeness | DW | **Unconfirmed** vs journal progress Oct 15. |
+
+---
+
+## Product / engine follow-ups
+
+| ID | Item | When |
+|---|---|---|
+| F1 | Commentary **M2** climb (`CURRENT.md`) | Active now |
+| F2 | **Forecast engine** must **generate** commission (and related) DW outputs from forecasted bookings / pipeline / quotas; simpler OK | **After M2** |
+| F3 | Inventory what a **new forecast version** exports/creates into DW | With F2 |
+| F4 | Update `COMMISSION_CAPITALIZATION_DESIGN.md` status header (stale “nothing built”) | With DOC_STATUS / Part 2 hygiene |
+| F5 | Refresh SOC2/controls data-source docs for Type I + Type II (~6 months to audit) | Compliance track |
+| F6 | PPTX/Excel MD&A commentary as quality surface | After M2 product gate |
+| F7 | HC +/− / labor Why depth | `spine/m2-g1-labor-why` (not an M1 gap) |
+
+---
+
+## How to add an item
+
+1. Give it an ID and say **platform vs DW**.
+2. One line on what “done” means.
+3. Do **not** add a platform formula fallback to clear it.
