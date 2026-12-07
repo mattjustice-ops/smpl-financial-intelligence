@@ -166,6 +166,8 @@ class RevenueSectionIn(BaseModel):
     lines: list[RevenueLineIn] = Field(default_factory=list)
     events: list[CustomerEventIn] = Field(default_factory=list)
     feed_gaps: list[FeedGapIn] = Field(default_factory=list)
+    # m2-g1: stamped when a labor bridge ships so evidence webs mark the feed attached.
+    labor_cost_bridge: dict[str, Any] | None = None
 
 
 class RevenueRollupResult(BaseModel):
@@ -605,6 +607,8 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         "section_id": (section.section_id or "revenue").strip().lower(),
         "organization_id": (section.organization_id or "").strip(),
     }
+    if isinstance(section.labor_cost_bridge, dict) and section.labor_cost_bridge:
+        package["labor_cost_bridge"] = section.labor_cost_bridge
     return attach_standard_package(package)
 
 
@@ -1077,6 +1081,91 @@ def labor_drivers_from_bridge(
     return drivers, None
 
 
+def _line_matches_labor_department(line: RevenueLineIn, department: str) -> bool:
+    """Match a commentary line to a labor-bridge department (label, department field, or comp+dept)."""
+    from app.services.commentary.standard_checks import KIND_COMPENSATION, classify_account_kind
+
+    target = (department or "").strip().casefold()
+    if not target:
+        return False
+    label = str(line.label or "").strip()
+    line_dept = str(line.department or "").strip()
+    if label.casefold() == target:
+        return True
+    if line_dept and line_dept.casefold() == target:
+        return True
+    if target in label.casefold() and classify_account_kind(label, driver_label=line_dept) == KIND_COMPENSATION:
+        return True
+    return False
+
+
+def department_bridge_as_labor_result(dept_row: dict[str, Any]) -> dict[str, Any]:
+    """Adapt workforce MoM department bridge rows into labor_cost_bridge ships shape."""
+    ties = bool(dept_row.get("ties"))
+    bars_in = list(dept_row.get("bars") or [])
+    printed = []
+    for bar in bars_in:
+        key = str(bar.get("key") or "").strip() or "reconciling"
+        amount = _number(bar.get("amount"))
+        if amount is None:
+            continue
+        printed.append(
+            {
+                "key": key,
+                "amount": amount,
+                "label": str(bar.get("label") or key),
+                "display": None,
+                "privacy": False,
+            }
+        )
+    begin = _number(dept_row.get("beginning"))
+    end = _number(dept_row.get("ending"))
+    change = _number(dept_row.get("change"))
+    if change is None and begin is not None and end is not None:
+        change = end - begin
+    bar_sum = sum(float(b["amount"]) for b in printed)
+    footed = change is None or abs(bar_sum - float(change)) <= 1.0
+    if not ties or not footed:
+        return {
+            "ships": False,
+            "status": "withheld",
+            "reason": (
+                "labor bridge does not tie to GL compensation"
+                if not ties or not footed
+                else "labor bridge withheld"
+            ),
+            "checks": [
+                {
+                    "check": "bars foot to the labor change",
+                    "bars": bar_sum,
+                    "change": change,
+                    "ok": bool(ties and footed),
+                }
+            ],
+            "printed_bars": [],
+        }
+    return {
+        "ships": True,
+        "status": "pass",
+        "printed_bars": printed,
+        "checks": [
+            {
+                "check": "bars foot to the labor change",
+                "bars": bar_sum,
+                "change": change,
+                "ok": True,
+            }
+        ],
+        "facts": {
+            "labor_cost": {
+                "prior": begin,
+                "current": end,
+                "change": change,
+            }
+        },
+    }
+
+
 def apply_labor_bridge_to_section(
     section: RevenueSectionIn,
     *,
@@ -1091,16 +1180,24 @@ def apply_labor_bridge_to_section(
     drivers, gap = labor_drivers_from_bridge(bridge_result, department=department, materiality=floor)
     feed_gaps = list(section.feed_gaps or [])
     if gap is not None:
-        feed_gaps.append(gap)
+        # Normalize source to the evidence-web feed id.
+        feed_gaps.append(
+            FeedGapIn(
+                source="labor_cost_bridge",
+                amount=gap.amount,
+                reason=gap.reason or "labor bridge withheld — labor detail was not used",
+            )
+        )
         return section.model_copy(update={"feed_gaps": feed_gaps})
     if not drivers:
         return section
-    target = department.strip().casefold()
     lines: list[RevenueLineIn] = []
+    matched = False
     for line in section.lines:
-        if str(line.label or "").strip().casefold() != target:
+        if not _line_matches_labor_department(line, department):
             lines.append(line)
             continue
+        matched = True
         existing = list(line.drivers)
         labels = {str(item.label or "").casefold() for item in existing}
         for driver in drivers:
@@ -1108,7 +1205,31 @@ def apply_labor_bridge_to_section(
                 continue
             existing.append(driver)
         lines.append(line.model_copy(update={"drivers": existing}))
-    return section.model_copy(update={"lines": lines, "feed_gaps": feed_gaps})
+    if not matched:
+        return section.model_copy(update={"feed_gaps": feed_gaps})
+    # Stamp feed so evidence webs mark labor_cost_bridge attached (m2-g1).
+    stamp = {
+        "ships": True,
+        "status": "pass",
+        "department": department,
+        "printed_bars": list(bridge_result.get("printed_bars") or []),
+    }
+    existing_stamp = section.labor_cost_bridge if isinstance(section.labor_cost_bridge, dict) else None
+    if existing_stamp and existing_stamp.get("ships"):
+        depts = list(existing_stamp.get("departments") or [])
+        if department and department not in depts:
+            depts.append(department)
+        stamp = {
+            **existing_stamp,
+            "ships": True,
+            "departments": depts or [department],
+            "printed_bars": existing_stamp.get("printed_bars") or stamp["printed_bars"],
+        }
+    else:
+        stamp = {**stamp, "departments": [department] if department else []}
+    return section.model_copy(
+        update={"lines": lines, "feed_gaps": feed_gaps, "labor_cost_bridge": stamp}
+    )
 
 
 def _attach_labor_bridge_drivers(
@@ -1117,16 +1238,80 @@ def _attach_labor_bridge_drivers(
     org: uuid.UUID,
     materiality: float,
 ) -> tuple[RevenueSectionIn, list[FeedGapIn]]:
-    """Budget/Forecast volume-rate-timing from labor bridge bars when loadable (read-only)."""
-    del db, org  # Loaded via apply_labor_bridge_to_section when bridge inputs are available.
+    """MoM/Budget/Forecast: attach labor-bridge bars when roster+GL payroll load and foot.
+
+    m2-g1: cite labor volume/rate/timing only from an attached bridge that ships; otherwise
+    queue a precise labor_cost_bridge feed gap — never invent HC narrative.
+    """
     kind = (section.comparison_kind or "").strip().lower()
     section_id = (section.section_id or "").strip().lower()
     gaps: list[FeedGapIn] = []
-    if kind not in {"budget", "forecast", "mom"} or section_id not in FLUX_SECTION_IDS | {"revenue"}:
+    if kind not in {"budget", "forecast", "mom"} or section_id not in FLUX_SECTION_IDS | {"revenue", "total_opex"}:
         return section, gaps
-    # Pre-attached labor_bridge_bar drivers stay; feed_gaps already on the section pass through.
     gaps.extend(section.feed_gaps or [])
-    return section, gaps
+
+    period = (section.period or "").strip()
+    if not period:
+        return section, gaps
+
+    try:
+        from app.services.reporting.account_activity import compensation_bridges_by_period
+
+        by_period = compensation_bridges_by_period(db, org, [period])
+        departments = list(by_period.get(period) or [])
+    except Exception:
+        departments = []
+
+    if not departments:
+        gaps.append(
+            FeedGapIn(
+                source="labor_cost_bridge",
+                amount=None,
+                reason=(
+                    "Need feed 'labor_cost_bridge' (Labor cost bridge) before citing "
+                    "driver 'labor_bridge_bars'. Do not invent the cause."
+                ),
+            )
+        )
+        return section.model_copy(update={"feed_gaps": gaps}), gaps
+
+    allowed_depts = OPEX_DEPARTMENTS_BY_SECTION.get(section_id)
+    updated = section
+    shipped: list[dict[str, Any]] = []
+    for row in departments:
+        name = str(row.get("department") or "").strip()
+        if not name:
+            continue
+        if allowed_depts is not None and name.casefold() not in allowed_depts:
+            # Allow exact labels that appear on section lines even when outside the map.
+            if not any(_line_matches_labor_department(line, name) for line in section.lines):
+                continue
+        bridge_result = department_bridge_as_labor_result(row)
+        if bridge_result.get("ships"):
+            shipped.append({"department": name, **bridge_result})
+        updated = apply_labor_bridge_to_section(
+            updated,
+            department=name,
+            bridge_result=bridge_result,
+            materiality=materiality,
+        )
+
+    if shipped:
+        # Company snapshot for evidence-web attachment (any shipping dept is enough).
+        stamp = {
+            "ships": True,
+            "status": "pass",
+            "departments": [s.get("department") for s in shipped],
+            "printed_bars": shipped[0].get("printed_bars") or [],
+        }
+        updated = updated.model_copy(update={"labor_cost_bridge": stamp, "feed_gaps": list(updated.feed_gaps or [])})
+    else:
+        # Bridges loaded but none tied — already queued per-dept via apply_labor_bridge.
+        updated = updated.model_copy(update={"feed_gaps": list(updated.feed_gaps or [])})
+
+    # Refresh gaps from section after applies.
+    gaps = list(updated.feed_gaps or [])
+    return updated, gaps
 
 
 def _attach_prior_unusual_events(
