@@ -117,11 +117,15 @@ def review_queue_item(
     line_change_id: str,
     message: str,
     amount: float | None = None,
+    feed_id: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    item: dict[str, Any] = {
         "kind": kind,
         "line_change_id": line_change_id,
         "message": message,
         "amount": amount,
         "status": "open",
     }
+    if feed_id:
+        item["feed_id"] = feed_id
+    return item

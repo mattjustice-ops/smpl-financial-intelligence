@@ -91,7 +91,7 @@ M1 is closed. Active climb starts at **`spine/m2-g0-evidence-webs`**. Diff M2 pr
 
 | Branch | Goal | Done-when (short) |
 |---|---|---|
-| `spine/m2-g0-evidence-webs` | Evidence webs registry | Map feeds → driver kinds; cite only attached webs; else queue with feed id. |
+| `spine/m2-g0-evidence-webs` | Evidence webs registry | Map feeds → driver kinds; cite only attached webs; else queue with feed id. **Done — registry + missing_feed queue.** |
 | `spine/m2-g1-labor-why` | Labor / compensation Why | Bridge bars that foot, or precise queue. |
 | `spine/m2-g2-opex-vendor-why` | OpEx vendor / software Why | Top counterparties (+ usage when loaded). |
 | `spine/m2-g3-revenue-arr-why` | Revenue / ARR / customer Why | ARR foots or clear queue; customers on right lines. |

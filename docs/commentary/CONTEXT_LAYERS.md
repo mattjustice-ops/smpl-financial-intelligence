@@ -96,7 +96,7 @@ Until an input is loaded and tied, board prose stays on the ledger floor (or que
 | Ledger grain, txn labels, uncoded, tags | m1-g2 … m1-g4 |
 | Sentence patterns / direction honesty | m1-g5, m1-g6 |
 | Campfire gate | m1-g7 |
-| Families → feeds (evidence webs) | **m2-g0** |
+| Families → feeds (evidence webs) | **m2-g0** — see [EVIDENCE_WEBS.md](EVIDENCE_WEBS.md) |
 | Labor / vendor / ARR Why paths | m2-g1 … m2-g3 |
 | Volumes/rates only when loaded | **m2-g4** |
 | When ledger comment is enough vs webs must fire | **m2-g6** |
