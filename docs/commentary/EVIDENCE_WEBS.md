@@ -31,4 +31,13 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - [x] Precise feed queue when material software/hosting has neither
 - [x] Tests in `backend/tests/test_m2_g2_vendor_opex_why.py`
 
-Next: `spine/m2-g3-revenue-arr-why`.
+## m2-g3 revenue / ARR
+
+**Code path:** `_attach_arr_revenue_why` + `arr_revenue_why.py` — scope ARR customers onto subscription; stamp `customer_arr_history` / `arr_waterfall` when present; else queue those feed ids. Writer publishes ARR customer context on subscription when feeds ship (ARR ≠ GAAP foot).
+
+- [x] Customers scoped to subscription `account_label`
+- [x] History + waterfall stamps (or precise queue)
+- [x] Board prose names customers when feeds ship
+- [x] Tests in `backend/tests/test_m2_g3_arr_revenue_why.py`
+
+Next: `spine/m2-g4-operational-facts`.

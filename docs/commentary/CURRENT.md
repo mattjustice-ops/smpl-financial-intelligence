@@ -1,17 +1,17 @@
 # Active commentary spine rung
 
-**Current branch to build:** `spine/m2-g3-revenue-arr-why`
+**Current branch to build:** `spine/m2-g4-operational-facts`
 
-**Status:** Milestone 2, goal 3 (Revenue / ARR / customer Why) — **Active**.  
-`spine/m2-g2-opex-vendor-why` is done (top software/vendor counterparties or `gl_flux_events` queue; usage stamped when loaded). Milestone 1 / Campfire floor is closed.
+**Status:** Milestone 2, goal 4 (operational facts) — **Active**.  
+`spine/m2-g3-revenue-arr-why` is done (customer ARR on subscription when feeds ship; else queue `customer_arr_history` / `arr_waterfall`). Milestone 1 / Campfire floor is closed.
 
 **M1 baseline (compare here as M2 progresses):** [baselines/m1-campfire-floor/](baselines/m1-campfire-floor/README.md) — July live Why + gate fixture paragraphs frozen at [#720](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/720).
 
-**Done-when (this rung):** Subscription / ARR Why foots or clear queue; customers land on the right lines — never invented ARR.
+**Done-when (this rung):** Counts / rates / usage appear only when loaded and supporting the dollars — never invented ops narrative.
 
-**Prior rung:** `spine/m2-g2-opex-vendor-why` — software/hosting material moves stamp `vendor_counterparties` from flux (and `vendor_usage` when loaded), else queue `feed_id=gl_flux_events`. See [EVIDENCE_WEBS.md](EVIDENCE_WEBS.md).
+**Prior rung:** `spine/m2-g3-revenue-arr-why` — stamp `customer_arr_history` + `arr_waterfall` (or queue); customers scoped to subscription; board publishes ARR context when feeds ship. See [EVIDENCE_WEBS.md](EVIDENCE_WEBS.md).
 
-**Follow-up parked:** `OPEN_ITEMS` F7 — hire/HC counts still thin in board prose after m2-g1 attach.
+**Follow-up parked:** `OPEN_ITEMS` F7 — hire/HC counts still thin in board prose after m2-g1 attach (good fit here or with labor-driver prose).
 
 **Context layers:** [CONTEXT_LAYERS.md](CONTEXT_LAYERS.md).
 

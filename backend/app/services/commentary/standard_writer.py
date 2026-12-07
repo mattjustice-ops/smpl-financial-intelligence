@@ -899,12 +899,36 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
 
         if "subscription" in raw_account.casefold():
             arr_bits = _arr_context_bits(evidence)
-            if arr_bits:
-                # ARR bridge footing is later — still name real customer counterparties (m1-g4).
+            history_ships = bool((evidence.get("customer_arr_history") or {}).get("ships"))
+            waterfall_ships = bool((evidence.get("arr_waterfall") or {}).get("ships"))
+            arr_ready = history_ships or waterfall_ships
+            if arr_bits and arr_ready:
+                # m2-g3: ARR/customer context on subscription when feeds ship.
+                # ARR does not foot GAAP subscription $ — publish as context, not named drivers.
+                why_bits, _refs, finding_bits = _why_bits_for_line(
+                    lc,
+                    links_by_line=links_by_line,
+                    drivers=drivers,
+                    events=events,
+                    shared_said=shared_said,
+                    evidence=evidence,
+                    line_variance=variance,
+                )
+                held = what.rstrip(".")
+                if finding_bits:
+                    held += ", driven by " + _bracket_findings(finding_bits).strip()
+                elif why_bits:
+                    held += ", driven by " + _join(why_bits)
+                for bit in arr_bits:
+                    held += " " + str(bit).strip()
+                blocks.append(held.rstrip(".") + ".")
+                continue
+            if arr_bits and not arr_ready:
+                # Feeds not stamped — queue; still name linked findings without inventing ARR.
                 _queue(
-                    "sentence_tie",
+                    "missing_feed",
                     str(lc.get("id") or ""),
-                    label + ": ARR context does not yet foot the subscription change (ARR step)",
+                    label + ": ARR/customer feeds not attached — do not invent ARR (m2-g3)",
                     variance,
                 )
                 why_bits, _refs, finding_bits = _why_bits_for_line(
