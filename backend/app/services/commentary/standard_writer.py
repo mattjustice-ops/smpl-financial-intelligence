@@ -1060,6 +1060,43 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             None,
         )
 
+    # m2-g7: same grouped meters on usage revenue and on cost of revenue.
+    usage_stamp = evidence.get("product_usage") if isinstance(evidence.get("product_usage"), dict) else None
+    section_id = str(evidence.get("section_id") or "").strip().lower()
+    if usage_stamp is not None and section_id in {"revenue", "cogs"}:
+        from app.services.commentary.product_usage import FEED_PRODUCT_USAGE, product_usage_clause
+
+        side = "cogs" if section_id == "cogs" else "revenue"
+        usage_bit = product_usage_clause(usage_stamp, side=side)
+        wants_feed = section_id == "cogs" or _section_has_usage_line(line_changes)
+        if usage_bit:
+            blocks.append(usage_bit if usage_bit.endswith(".") else usage_bit + ".")
+        elif wants_feed and usage_stamp.get("ships") and side == "cogs":
+            review_queue.append(
+                {
+                    "kind": "missing_feed",
+                    "line_change_id": "",
+                    "feed_id": FEED_PRODUCT_USAGE,
+                    "message": (
+                        "Product usage has no unit cost. Do not spread an average across labor or compute."
+                    ),
+                    "amount": None,
+                }
+            )
+        elif wants_feed and not usage_stamp.get("ships"):
+            review_queue.append(
+                {
+                    "kind": "missing_feed",
+                    "line_change_id": "",
+                    "feed_id": FEED_PRODUCT_USAGE,
+                    "message": (
+                        "Product usage is not loaded. Do not invent seats, commit, overage, "
+                        "or a compute or labor cost."
+                    ),
+                    "amount": None,
+                }
+            )
+
     package["review_queue"] = review_queue
     evidence["standard_package"] = package
     # Keep reviewer_flags in sync for callers that read that key.
@@ -1073,6 +1110,14 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
 
     text = "\n".join(blocks).strip()
     return finalize_standard_prose(text)
+
+
+def _section_has_usage_line(line_changes: list[dict[str, Any]]) -> bool:
+    for lc in line_changes:
+        label = str(lc.get("account") or "").casefold()
+        if "subscription" in label or "usage" in label:
+            return True
+    return False
 
 
 def _parent_named_lines(

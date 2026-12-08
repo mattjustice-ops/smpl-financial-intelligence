@@ -179,6 +179,8 @@ class RevenueSectionIn(BaseModel):
     headcount_roster: dict[str, Any] | None = None
     # m2-g5: hist vs close continuity (disclose rewritten history; never invent ops).
     integrity_continuity: dict[str, Any] | None = None
+    # m2-g7: grouped customer × product × meter. Empty until a customer loads it.
+    product_usage: dict[str, Any] | None = None
 
 
 class RevenueRollupResult(BaseModel):
@@ -634,6 +636,8 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         package["headcount_roster"] = section.headcount_roster
     if isinstance(section.integrity_continuity, dict) and section.integrity_continuity:
         package["integrity_continuity"] = section.integrity_continuity
+    if isinstance(section.product_usage, dict) and section.product_usage:
+        package["product_usage"] = section.product_usage
     return attach_standard_package(package)
 
 
@@ -956,9 +960,23 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
         feed_gaps.extend(continuity_gaps)
     except Exception:
         pass
+    try:
+        updated = _attach_product_usage(updated, db, org)
+    except Exception:
+        pass
     if feed_gaps:
         updated = updated.model_copy(update={"feed_gaps": feed_gaps})
     return updated
+
+
+def _attach_product_usage(section: RevenueSectionIn, db: Any, org: uuid.UUID) -> RevenueSectionIn:
+    """m2-g7: stamp grouped product meters on revenue and cost of revenue."""
+    from app.services.commentary.product_usage import product_usage_for_period, stamp_product_usage
+
+    if (section.section_id or "").strip().lower() not in {"revenue", "cogs"}:
+        return section
+    rows = product_usage_for_period(db, org, section.period or "")
+    return section.model_copy(update={"product_usage": stamp_product_usage(rows)})
 
 
 def _load_revenue_events(

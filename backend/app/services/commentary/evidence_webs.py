@@ -38,6 +38,7 @@ FEED_COMMISSION_SCHEDULE = "commission_schedule"
 FEED_MARKETING_FUNNEL = "marketing_funnel"
 FEED_CONTRACT_TERMS = "contract_terms"
 FEED_OPS_VOLUMES = "operational_volumes"
+FEED_PRODUCT_USAGE = "product_usage"
 FEED_INTEGRITY_CONTINUITY = "integrity_continuity"
 
 # --- Driver kinds (what a Why claim is allowed to assert) ---
@@ -52,6 +53,7 @@ DRIVER_FUNNEL = "funnel_volumes"
 DRIVER_CONTRACT = "contract_terms"
 DRIVER_COMMISSION = "commission_schedule"
 DRIVER_CONTINUITY = "integrity_continuity"
+DRIVER_PRODUCT_USAGE = "product_usage"
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,11 @@ EVIDENCE_WEBS: tuple[EvidenceWeb, ...] = (
         FEED_OPS_VOLUMES,
         "Operational volumes (seats, tokens, tickets, …)",
         (DRIVER_VOLUME_RATE, DRIVER_USAGE),
+    ),
+    EvidenceWeb(
+        FEED_PRODUCT_USAGE,
+        "Customer product usage (grouped meters)",
+        (DRIVER_PRODUCT_USAGE,),
     ),
     EvidenceWeb(
         FEED_INTEGRITY_CONTINUITY,
