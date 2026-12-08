@@ -5,10 +5,40 @@ from __future__ import annotations
 from app.services.commentary.operating_window import (
     closed_quarter_months,
     complete_quarters,
+    describe_seasonality,
     operating_clause,
+    seasonality_sentence,
 )
 from app.services.commentary.revenue_rollup import RevenueSectionIn, build_revenue_evidence
 from app.services.commentary.standard_writer import money, write_standard_paragraph
+
+
+def test_a_smooth_year_follows_last_years_seasonal_pattern() -> None:
+    # Each month is the same share. A one-point drift stays on the pattern.
+    current = [100, 110, 120, 130]
+    baseline = [90, 100, 110, 115]
+    stamp = describe_seasonality(current, baseline, ["January", "February", "March", "April"], compared_with="last year")
+    assert stamp is not None
+    assert stamp["similar"] is True
+    assert seasonality_sentence(stamp) == "Revenue is following last year's seasonal pattern"
+
+
+def test_a_month_off_the_historical_share_is_named() -> None:
+    current = [100, 100, 100, 250]
+    baseline = [100, 100, 100, 100]
+    stamp = describe_seasonality(current, baseline, ["January", "February", "March", "April"], compared_with="last year")
+    assert stamp is not None
+    assert stamp["similar"] is False
+    assert stamp["month"] == "April"
+    text = seasonality_sentence(stamp)
+    assert text.startswith("April is ")
+    assert "of year-to-date revenue, against" in text
+    assert text.endswith("last year")
+
+
+def test_budget_seasonality_uses_the_budget_pattern() -> None:
+    text = seasonality_sentence({"similar": True, "compared_with": "in the budget"})
+    assert text == "Revenue is following the budget's seasonal pattern"
 
 
 def test_july_is_not_a_closed_quarter() -> None:

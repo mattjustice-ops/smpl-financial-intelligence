@@ -89,6 +89,9 @@ def _budget_clause(stamp: dict[str, Any], money: Money) -> str:
         sentence = _line_versus_budget(item, money, materiality)
         if sentence:
             bits.append(sentence)
+    season = seasonality_sentence(stamp.get("seasonality"))
+    if season:
+        bits.append(season)
     if not bits:
         return ""
     return ". ".join(bits) + "."
@@ -128,6 +131,9 @@ def _trend_clause(stamp: dict[str, Any], money: Money) -> str:
         then = _num(pipeline.get("prior"))
         if month and now is not None and then is not None:
             bits.append(f"Ending pipeline in {month} is {money(now)}, against {money(then)} in {month} last year")
+    season = seasonality_sentence(stamp.get("seasonality"))
+    if season:
+        bits.append(season)
     if not bits:
         return ""
     return ". ".join(bits) + "."
@@ -216,6 +222,67 @@ def _conversion(part: Any, whole: Any) -> float | None:
     if numerator is None or denominator is None or denominator <= 0:
         return None
     return numerator / denominator * 100
+
+
+def describe_seasonality(
+    current: list[float],
+    baseline: list[float],
+    labels: list[str],
+    *,
+    compared_with: str,
+    point_limit: float = 3.0,
+) -> dict[str, Any] | None:
+    """Whether the monthly share of the window matches the comparison shape.
+
+    A month is named only when its share of the window is at least ``point_limit``
+    percentage points away from the comparison share. Fewer than three months is
+    not a seasonal pattern.
+    """
+    if len(current) < 3 or len(current) != len(baseline) or len(current) != len(labels):
+        return None
+    if any(value <= 0 for value in current + baseline):
+        return None
+    current_total = sum(current)
+    baseline_total = sum(baseline)
+    worst_index = 0
+    worst_gap = 0.0
+    shares: list[tuple[float, float]] = []
+    for index, (now, then) in enumerate(zip(current, baseline)):
+        current_share = now / current_total * 100
+        baseline_share = then / baseline_total * 100
+        shares.append((current_share, baseline_share))
+        gap = abs(current_share - baseline_share)
+        if gap > worst_gap:
+            worst_gap = gap
+            worst_index = index
+    current_share, baseline_share = shares[worst_index]
+    if worst_gap < point_limit:
+        return {"similar": True, "compared_with": compared_with}
+    return {
+        "similar": False,
+        "month": labels[worst_index],
+        "current_share": round(current_share, 1),
+        "baseline_share": round(baseline_share, 1),
+        "compared_with": compared_with,
+    }
+
+
+def seasonality_sentence(raw: Any) -> str:
+    if not isinstance(raw, dict):
+        return ""
+    compared = str(raw.get("compared_with") or "").strip()
+    if raw.get("similar"):
+        if compared == "in the budget":
+            return "Revenue is following the budget's seasonal pattern"
+        return "Revenue is following last year's seasonal pattern"
+    month = str(raw.get("month") or "").strip()
+    current = _num(raw.get("current_share"))
+    baseline = _num(raw.get("baseline_share"))
+    if not month or current is None or baseline is None or not compared:
+        return ""
+    return (
+        f"{month} is {current:.1f}% of year-to-date revenue, against {baseline:.1f}% {compared}"
+    )
 
 
 def _in_line(actual: float, plan: float, materiality: float) -> bool:

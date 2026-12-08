@@ -1049,7 +1049,8 @@ def _budget_operating_stamp(
                 ),
             }
         )
-    if not movements and retention is None and not lines and marketing is None:
+    season = _revenue_seasonality(db, org, period, baseline_version="Budget", compared_with="in the budget")
+    if not movements and retention is None and not lines and marketing is None and not season:
         return None
     stamp: dict[str, Any] = {"ships": True, "kind": "budget", "materiality": materiality}
     if movements:
@@ -1062,6 +1063,8 @@ def _budget_operating_stamp(
         stamp["marketing"] = marketing
     if missing:
         stamp["missing"] = missing
+    if season:
+        stamp["seasonality"] = season
     return stamp
 
 
@@ -1090,10 +1093,11 @@ def _ytd_operating_stamp(db: Any, org: uuid.UUID, period: str, materiality: floa
             }
         )
     pipeline = _pipeline_trend(db, org, period)
+    season = _revenue_seasonality(db, org, period, baseline_version="Actual", compared_with="last year", prior_year=True)
     if not current or not prior:
         current = current or {}
         prior = prior or {}
-    if not current and not prior and not quarters and not pipeline:
+    if not current and not prior and not quarters and not pipeline and not season:
         return None
     stamp: dict[str, Any] = {
         "ships": True,
@@ -1108,6 +1112,8 @@ def _ytd_operating_stamp(db: Any, org: uuid.UUID, period: str, materiality: floa
         stamp["quarters"] = quarters
     if pipeline:
         stamp["pipeline"] = pipeline
+    if season:
+        stamp["seasonality"] = season
     return stamp
 
 
@@ -1139,6 +1145,71 @@ def _qoq_operating_stamp(db: Any, org: uuid.UUID, period: str, materiality: floa
         "current": current,
         "prior": prior,
     }
+
+
+def _revenue_seasonality(
+    db: Any,
+    org: uuid.UUID,
+    period: str,
+    *,
+    baseline_version: str,
+    compared_with: str,
+    prior_year: bool = False,
+) -> dict[str, Any] | None:
+    import calendar
+
+    from app.services.commentary.operating_window import describe_seasonality, year_to_date_months
+
+    months = year_to_date_months(period)
+    if prior_year:
+        baseline_months = [_shift_year(month, -1) for month in months]
+    else:
+        baseline_months = list(months)
+    current = _monthly_revenue(db, org, months, "Actual")
+    baseline = _monthly_revenue(db, org, baseline_months, baseline_version)
+    if not current or not baseline:
+        return None
+    labels = [calendar.month_name[int(month[5:7])] for month in months]
+    return describe_seasonality(current, baseline, labels, compared_with=compared_with)
+
+
+def _monthly_revenue(db: Any, org: uuid.UUID, periods: list[str], version: str) -> list[float] | None:
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    periods = [period for period in periods if period]
+    if not periods:
+        return None
+    try:
+        if not table_exists(db, "gl_actuals"):
+            return None
+        rows = db.execute(
+            text(
+                """
+                select left(cast(period as text), 7) as period,
+                       abs(sum(amount)) as revenue
+                from gl_actuals
+                where organization_id = :org
+                  and lower(version) = :version
+                  and account_number like '4%'
+                  and left(cast(period as text), 7) = any(:periods)
+                group by 1
+                """
+            ),
+            {"org": str(org), "version": version.lower(), "periods": periods},
+        ).mappings()
+        found: dict[str, float] = {}
+        for row in rows:
+            key = str(row.get("period") or "")[:7]
+            value = _number(row.get("revenue"))
+            if key and value is not None:
+                found[key] = value
+        if any(month not in found for month in periods):
+            return None
+        return [found[month] for month in periods]
+    except Exception:
+        return None
 
 
 def _budget_revenue_lines(section: RevenueSectionIn) -> list[dict[str, float | str]]:
