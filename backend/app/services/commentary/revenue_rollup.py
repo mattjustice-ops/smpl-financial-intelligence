@@ -177,6 +177,8 @@ class RevenueSectionIn(BaseModel):
     # m2-g4: counts/rates/usage/HC when loaded and supporting dollars.
     operational_volumes: dict[str, Any] | None = None
     headcount_roster: dict[str, Any] | None = None
+    # m2-g5: hist vs close continuity (disclose rewritten history; never invent ops).
+    integrity_continuity: dict[str, Any] | None = None
 
 
 class RevenueRollupResult(BaseModel):
@@ -630,6 +632,8 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         package["operational_volumes"] = section.operational_volumes
     if isinstance(section.headcount_roster, dict) and section.headcount_roster:
         package["headcount_roster"] = section.headcount_roster
+    if isinstance(section.integrity_continuity, dict) and section.integrity_continuity:
+        package["integrity_continuity"] = section.integrity_continuity
     return attach_standard_package(package)
 
 
@@ -945,6 +949,11 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
     try:
         updated, ops_gaps = _attach_operational_facts(updated, db, org, materiality)
         feed_gaps.extend(ops_gaps)
+    except Exception:
+        pass
+    try:
+        updated, continuity_gaps = _attach_integrity_continuity(updated, db, org, materiality)
+        feed_gaps.extend(continuity_gaps)
     except Exception:
         pass
     if feed_gaps:
@@ -1560,6 +1569,73 @@ def _filter_flux_rows_for_section(
     if account_numbers:
         return filtered
     return []
+
+
+def _attach_integrity_continuity(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> tuple[RevenueSectionIn, list[FeedGapIn]]:
+    """m2-g5: disclose hist vs close / rewritten-history breaks; never invent ops for them."""
+    from app.services.commentary.integrity_continuity import (
+        feed_gaps_for_continuity,
+        load_arr_history_status,
+        mismatch_from_arr_history_status,
+        mismatch_from_waterfall_foot_fail,
+        stamp_integrity_continuity,
+    )
+
+    del materiality
+    gaps: list[FeedGapIn] = []
+    section_id = (section.section_id or "").strip().lower()
+    kind = (section.comparison_kind or "").strip().lower()
+    # Continuity matters most on MoM Actual close commentary (revenue + opex cards).
+    if kind not in {"mom", "qtd", "ytd", "qoq"}:
+        return section, gaps
+    if section_id not in FLUX_SECTION_IDS | {"revenue", "total_opex"}:
+        return section, gaps
+
+    mismatches: list[dict[str, Any]] = []
+    checked = False
+    # Prefer an explicit stamp already on the section (tests / upstream).
+    existing = section.integrity_continuity if isinstance(section.integrity_continuity, dict) else None
+    if existing and existing.get("ships") and existing.get("mismatches") is not None:
+        stamp = existing
+        checked = True
+    else:
+        if section_id == "revenue" and (section.period or "").strip():
+            status = load_arr_history_status(db, org, section.period or "")
+            # Only mark checked when DB answered (or period empty skipped).
+            if db is not None and org is not None:
+                checked = True
+                mismatch = mismatch_from_arr_history_status(period=section.period or "", status=status)
+                if mismatch:
+                    mismatches.append(mismatch)
+            elif status is not None:
+                checked = True
+                mismatch = mismatch_from_arr_history_status(period=section.period or "", status=status)
+                if mismatch:
+                    mismatches.append(mismatch)
+        foot = mismatch_from_waterfall_foot_fail(
+            section.arr_waterfall if isinstance(section.arr_waterfall, dict) else None
+        )
+        if foot:
+            checked = True
+            mismatches.append(foot)
+        stamp = stamp_integrity_continuity(mismatches, checked=checked)
+
+    if not stamp:
+        return section, gaps
+    for raw in feed_gaps_for_continuity(stamp):
+        gaps.append(
+            FeedGapIn(
+                source=str(raw.get("source") or "integrity_continuity"),
+                amount=_number(raw.get("amount")),
+                reason=str(raw.get("reason") or ""),
+            )
+        )
+    return section.model_copy(update={"integrity_continuity": stamp}), gaps
 
 
 def _attach_operational_facts(

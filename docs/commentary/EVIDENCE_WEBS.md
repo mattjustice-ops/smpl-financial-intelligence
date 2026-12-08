@@ -51,4 +51,13 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - [x] HC mention in board prose when loaded (F7 thin path)
 - [x] Tests in `backend/tests/test_m2_g4_operational_facts.py`
 
-Next: `spine/m2-g5-integrity-continuity`.
+## m2-g5 integrity / continuity
+
+**Code path:** `_attach_integrity_continuity` + `integrity_continuity.py` — check ARR history source (customer vs compiled/rewritten) and failed waterfall feet; stamp `integrity_continuity`; board publishes a continuity note and queues `integrity_continuity` — never invent ops to paper over the break.
+
+- [x] Compiled/missing ARR history → disclosed mismatch
+- [x] Waterfall foot fail → disclosed mismatch
+- [x] Board continuity note + review queue
+- [x] Tests in `backend/tests/test_m2_g5_integrity_continuity.py`
+
+Next: `spine/m2-g6-material-escalation`.
