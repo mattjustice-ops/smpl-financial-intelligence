@@ -89,9 +89,7 @@ def _budget_clause(stamp: dict[str, Any], money: Money) -> str:
         sentence = _line_versus_budget(item, money, materiality)
         if sentence:
             bits.append(sentence)
-    season = seasonality_sentence(stamp.get("seasonality"))
-    if season:
-        bits.append(season)
+    _append_paths(bits, stamp.get("seasonality"), money)
     if not bits:
         return ""
     return ". ".join(bits) + "."
@@ -131,9 +129,7 @@ def _trend_clause(stamp: dict[str, Any], money: Money) -> str:
         then = _num(pipeline.get("prior"))
         if month and now is not None and then is not None:
             bits.append(f"Ending pipeline in {month} is {money(now)}, against {money(then)} in {month} last year")
-    season = seasonality_sentence(stamp.get("seasonality"))
-    if season:
-        bits.append(season)
+    _append_paths(bits, stamp.get("seasonality"), money)
     if not bits:
         return ""
     return ". ".join(bits) + "."
@@ -230,59 +226,143 @@ def describe_seasonality(
     labels: list[str],
     *,
     compared_with: str,
-    point_limit: float = 3.0,
+    subject: str = "Revenue",
+    point_limit: float = 5.0,
 ) -> dict[str, Any] | None:
-    """Whether the monthly share of the window matches the comparison shape.
+    """Whether the monthly path matches the comparison, measured from each series' start.
 
-    A month is named only when its share of the window is at least ``point_limit``
-    percentage points away from the comparison share. Fewer than three months is
-    not a seasonal pattern.
+    Each month is indexed to the first month. The path matches only when every
+    later month stays within ``point_limit`` index points. A steeper climb does
+    not match, even when each month is a similar share of the year-to-date total.
     """
     if len(current) < 3 or len(current) != len(baseline) or len(current) != len(labels):
         return None
-    if any(value <= 0 for value in current + baseline):
-        return None
-    current_total = sum(current)
-    baseline_total = sum(baseline)
-    worst_index = 0
-    worst_gap = 0.0
-    shares: list[tuple[float, float]] = []
-    for index, (now, then) in enumerate(zip(current, baseline)):
-        current_share = now / current_total * 100
-        baseline_share = then / baseline_total * 100
-        shares.append((current_share, baseline_share))
-        gap = abs(current_share - baseline_share)
-        if gap > worst_gap:
-            worst_gap = gap
-            worst_index = index
-    current_share, baseline_share = shares[worst_index]
-    if worst_gap < point_limit:
-        return {"similar": True, "compared_with": compared_with}
     return {
-        "similar": False,
-        "month": labels[worst_index],
-        "current_share": round(current_share, 1),
-        "baseline_share": round(baseline_share, 1),
+        "similar": _path_aligns(current, baseline, point_limit),
+        "subject": subject,
         "compared_with": compared_with,
+        "labels": list(labels),
+        "current": list(current),
+        "baseline": list(baseline),
     }
 
 
-def seasonality_sentence(raw: Any) -> str:
+def seasonality_sentence(raw: Any, money: Money) -> str:
     if not isinstance(raw, dict):
         return ""
-    compared = str(raw.get("compared_with") or "").strip()
+    subject = str(raw.get("subject") or "Revenue").strip() or "Revenue"
+    compared = str(raw.get("compared_with") or "last year").strip()
+    whose = "the budget's path" if compared == "in the budget" else "last year's path"
     if raw.get("similar"):
-        if compared == "in the budget":
-            return "Revenue is following the budget's seasonal pattern"
-        return "Revenue is following last year's seasonal pattern"
-    month = str(raw.get("month") or "").strip()
-    current = _num(raw.get("current_share"))
-    baseline = _num(raw.get("baseline_share"))
-    if not month or current is None or baseline is None or not compared:
+        return f"{subject} is following {whose}"
+    current = [_num(value) for value in raw.get("current") or []]
+    baseline = [_num(value) for value in raw.get("baseline") or []]
+    labels = [str(label) for label in raw.get("labels") or []]
+    if (
+        any(value is None for value in current + baseline)
+        or not labels
+        or len(current) != len(baseline)
+        or len(current) != len(labels)
+    ):
         return ""
+    amounts = [value for value in current if value is not None]
+    bases = [value for value in baseline if value is not None]
+    names = labels
+    peak = max(range(len(amounts)), key=lambda index: amounts[index])
+    if peak not in (0, len(amounts) - 1) and amounts[peak] > amounts[0] and amounts[peak] > amounts[-1]:
+        return _hump_sentence(subject, whose, compared, names, amounts, bases, peak, money)
+    verb = "rose" if amounts[-1] > amounts[0] else "fell" if amounts[-1] < amounts[0] else "moved"
+    if compared == "in the budget":
+        tail = f"against a budget of {money(bases[0])} to {money(bases[-1])}"
+    else:
+        tail = f"against {money(bases[0])} to {money(bases[-1])} last year"
     return (
-        f"{month} is {current:.1f}% of year-to-date revenue, against {baseline:.1f}% {compared}"
+        f"{subject} is not following {whose}. "
+        f"It {verb} from {money(amounts[0])} in {names[0]} to {money(amounts[-1])} in {names[-1]}, {tail}"
     )
+
+
+def _append_paths(bits: list[str], raw: Any, money: Money) -> None:
+    items = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict) else [])
+    for item in items:
+        sentence = seasonality_sentence(item, money)
+        if sentence:
+            bits.append(sentence)
+
+
+def _path_aligns(current: list[float], baseline: list[float], point_limit: float) -> bool:
+    if current[0] <= 0 or baseline[0] <= 0:
+        return False
+    if any(value <= 0 for value in current + baseline):
+        return False
+    gaps = [abs(now / current[0] - then / baseline[0]) * 100 for now, then in zip(current, baseline)]
+    return max(gaps) < point_limit
+
+
+def _side(now: float, then: float) -> str:
+    if abs(then) < 1:
+        if abs(now) < 1:
+            return "with"
+        return "above" if now > 0 else "below"
+    gap = (now - then) / abs(then)
+    if abs(gap) < 0.10:
+        return "with"
+    return "above" if now > then else "below"
+
+
+def _hump_sentence(
+    subject: str,
+    whose: str,
+    compared: str,
+    labels: list[str],
+    current: list[float],
+    baseline: list[float],
+    peak: int,
+    money: Money,
+) -> str:
+    sides = [_side(now, then) for now, then in zip(current, baseline)]
+    end_high = peak
+    while end_high + 1 < len(current) and sides[end_high + 1] != "below":
+        end_high += 1
+    high = list(range(peak, end_high + 1))
+    while len(high) > 1 and sides[high[-1]] != "above":
+        high.pop()
+    parts = [
+        f"{subject} is not following {whose}",
+        _month_against(labels[0], current[0], baseline[0], compared, money, opening=True),
+    ]
+    if len(high) == 1:
+        parts.append(_month_against(labels[high[0]], current[high[0]], baseline[high[0]], compared, money))
+    else:
+        names = _join([labels[index] for index in high])
+        now = _join([money(current[index]) for index in high])
+        then = _join([money(baseline[index]) for index in high])
+        parts.append(f"{names} are {now}, against {then} {_against_tail(compared)}")
+    if sides[-1] == "below":
+        parts.append(_month_against(labels[-1], current[-1], baseline[-1], compared, money))
+    return ". ".join(parts)
+
+
+def _month_against(
+    label: str,
+    now: float,
+    then: float,
+    compared: str,
+    money: Money,
+    *,
+    opening: bool = False,
+) -> str:
+    if compared == "in the budget":
+        return f"{label} is {money(now)} against a budget of {money(then)}"
+    if opening:
+        return f"{label} is {money(now)} against {money(then)} last {label}"
+    return f"{label} is {money(now)} against {money(then)} last {label}"
+
+
+def _against_tail(compared: str) -> str:
+    if compared == "in the budget":
+        return "in the budget"
+    return "last year"
 
 
 def _in_line(actual: float, plan: float, materiality: float) -> bool:

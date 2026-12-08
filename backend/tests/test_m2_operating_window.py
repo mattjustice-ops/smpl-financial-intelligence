@@ -13,32 +13,52 @@ from app.services.commentary.revenue_rollup import RevenueSectionIn, build_reven
 from app.services.commentary.standard_writer import money, write_standard_paragraph
 
 
-def test_a_smooth_year_follows_last_years_seasonal_pattern() -> None:
-    # Each month is the same share. A one-point drift stays on the pattern.
+def test_a_smooth_year_follows_last_years_path() -> None:
     current = [100, 110, 120, 130]
     baseline = [90, 100, 110, 115]
     stamp = describe_seasonality(current, baseline, ["January", "February", "March", "April"], compared_with="last year")
     assert stamp is not None
     assert stamp["similar"] is True
-    assert seasonality_sentence(stamp) == "Revenue is following last year's seasonal pattern"
+    assert seasonality_sentence(stamp, money) == "Revenue is following last year's path"
 
 
-def test_a_month_off_the_historical_share_is_named() -> None:
-    current = [100, 100, 100, 250]
-    baseline = [100, 100, 100, 100]
-    stamp = describe_seasonality(current, baseline, ["January", "February", "March", "April"], compared_with="last year")
+def test_a_steeper_climb_is_not_last_years_path() -> None:
+    current = [5_900_000, 6_400_000, 7_860_000]
+    baseline = [4_890_000, 5_030_000, 5_350_000]
+    stamp = describe_seasonality(current, baseline, ["January", "April", "July"], compared_with="last year")
     assert stamp is not None
     assert stamp["similar"] is False
-    assert stamp["month"] == "April"
-    text = seasonality_sentence(stamp)
-    assert text.startswith("April is ")
-    assert "of year-to-date revenue, against" in text
-    assert text.endswith("last year")
+    text = seasonality_sentence(stamp, money)
+    assert text == (
+        "Revenue is not following last year's path. "
+        "It rose from $5.90m in January to $7.86m in July, against $4.89m to $5.35m last year"
+    )
 
 
-def test_budget_seasonality_uses_the_budget_pattern() -> None:
-    text = seasonality_sentence({"similar": True, "compared_with": "in the budget"})
-    assert text == "Revenue is following the budget's seasonal pattern"
+def test_a_hump_names_january_the_step_up_and_july() -> None:
+    current = [1_310_000, 1_500_000, 2_060_000, 1_860_000, 390_000]
+    baseline = [735_000, 900_000, 884_000, 1_200_000, 1_030_000]
+    stamp = describe_seasonality(
+        current,
+        baseline,
+        ["January", "February", "May", "June", "July"],
+        compared_with="last year",
+        subject="Net new ARR",
+    )
+    assert stamp is not None
+    assert stamp["similar"] is False
+    text = seasonality_sentence(stamp, money)
+    assert text == (
+        "Net new ARR is not following last year's path. "
+        "January is $1.31m against $735.00k last January. "
+        "May and June are $2.06m and $1.86m, against $884.00k and $1.20m last year. "
+        "July is $390.00k against $1.03m last July"
+    )
+
+
+def test_budget_seasonality_uses_the_budget_path() -> None:
+    text = seasonality_sentence({"similar": True, "compared_with": "in the budget"}, money)
+    assert text == "Revenue is following the budget's path"
 
 
 def test_july_is_not_a_closed_quarter() -> None:
