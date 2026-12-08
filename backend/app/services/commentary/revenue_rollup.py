@@ -969,13 +969,33 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
     return updated
 
 
+def _year_ago(period: str) -> str:
+    text = (period or "").strip()[:7]
+    if len(text) != 7 or text[4] != "-":
+        return ""
+    year, month = text.split("-")
+    try:
+        return f"{int(year) - 1:04d}-{month}"
+    except ValueError:
+        return ""
+
+
 def _attach_product_usage(section: RevenueSectionIn, db: Any, org: uuid.UUID) -> RevenueSectionIn:
-    """m2-g7: stamp grouped product meters on revenue and cost of revenue."""
-    from app.services.commentary.product_usage import product_usage_for_period, stamp_product_usage
+    """m2-g7 / m2-g9: cite meters only when they match the comparison window."""
+    from app.services.commentary.product_usage import (
+        product_usage_for_period,
+        stamp_product_usage,
+        usage_rows_for_comparison,
+    )
 
     if (section.section_id or "").strip().lower() not in {"revenue", "cogs"}:
         return section
-    rows = product_usage_for_period(db, org, section.period or "")
+    kind = (section.comparison_kind or "").strip().lower()
+    current = product_usage_for_period(db, org, section.period or "")
+    prior: list[dict[str, Any]] = []
+    if kind == "yoy":
+        prior = product_usage_for_period(db, org, _year_ago(section.period or ""))
+    rows = usage_rows_for_comparison(kind, current, prior)
     return section.model_copy(update={"product_usage": stamp_product_usage(rows)})
 
 
