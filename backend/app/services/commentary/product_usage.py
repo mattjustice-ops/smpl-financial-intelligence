@@ -134,6 +134,101 @@ def stamp_product_usage(rows: list[dict[str, Any]] | None) -> dict[str, Any]:
     return {"ships": True, "status": "pass", "feed_id": FEED_PRODUCT_USAGE, "rows": loaded}
 
 
+# A monthly meter matches MoM, and YoY when the other side is the same month last year.
+# Budget, forecast, and a quarter or year-to-date window are a different comparison.
+_UNMATCHED_WINDOWS = {"qoq", "qtd", "ytd", "budget", "forecast"}
+
+
+def usage_rows_for_comparison(
+    kind: str,
+    current: list[dict[str, Any]] | None,
+    prior: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Rows this comparison may cite. An unmatched window cites nothing."""
+    name = (kind or "mom").strip().lower()
+    loaded = [row for row in (current or []) if isinstance(row, dict)]
+    if name in _UNMATCHED_WINDOWS:
+        return []
+    if name == "yoy":
+        return _against_prior_period(loaded, [row for row in (prior or []) if isinstance(row, dict)])
+    return loaded
+
+
+def _against_prior_period(
+    current: list[dict[str, Any]],
+    prior: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """This period's quantity against the comparison period. Drop the row's own prior month."""
+    current_groups = _usage_groups(current)
+    prior_groups = _usage_groups(prior)
+    rows: list[dict[str, Any]] = []
+    for key, slot in current_groups.items():
+        row: dict[str, Any] = {
+            "product_name": slot["product"],
+            "product_role": slot["role"],
+            "meter": slot["meter"],
+        }
+        if slot["qty"] is not None:
+            row["qty"] = slot["qty"]
+        prior_slot = prior_groups.get(key)
+        if prior_slot is not None and prior_slot["qty"] is not None:
+            row["qty_prior"] = prior_slot["qty"]
+        if slot["commit"] is not None:
+            row["commit_amount"] = slot["commit"]
+        if slot["overage"] is not None:
+            row["overage_amount"] = slot["overage"]
+        if len(slot["costs"]) == 1:
+            row["unit_cost"] = next(iter(slot["costs"]))
+            if slot["cost"] is not None:
+                row["cost_amount"] = slot["cost"]
+        if len(slot["rates"]) == 1:
+            row["price_rate"] = next(iter(slot["rates"]))
+        rows.append(row)
+    return rows
+
+
+def _usage_groups(rows: list[dict[str, Any]]) -> dict[tuple[str, str, str], dict[str, Any]]:
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for raw in rows:
+        product = _text(raw.get("product_name") or raw.get("product_code")) or "product"
+        meter = _text(raw.get("meter")) or "units"
+        role = _text(raw.get("product_role")).casefold()
+        key = (role, product.casefold(), meter.casefold())
+        slot = groups.setdefault(
+            key,
+            {
+                "product": product,
+                "meter": meter,
+                "role": role,
+                "qty": None,
+                "commit": None,
+                "overage": None,
+                "rates": set(),
+                "costs": set(),
+                "cost": None,
+            },
+        )
+        qty = _num(raw.get("qty"))
+        if qty is not None:
+            slot["qty"] = qty if slot["qty"] is None else slot["qty"] + qty
+        commit = _num(raw.get("commit_amount"))
+        if commit is not None:
+            slot["commit"] = commit if slot["commit"] is None else slot["commit"] + commit
+        overage = _num(raw.get("overage_amount"))
+        if overage is not None:
+            slot["overage"] = overage if slot["overage"] is None else slot["overage"] + overage
+        rate = _num(raw.get("price_rate"))
+        if rate is not None:
+            slot["rates"].add(round(rate, 6))
+        cost = _num(raw.get("unit_cost"))
+        amount = _num(raw.get("cost_amount"))
+        if cost is not None:
+            slot["costs"].add(round(cost, 6))
+            if amount is not None:
+                slot["cost"] = amount if slot["cost"] is None else slot["cost"] + amount
+    return groups
+
+
 def product_usage_clause(stamp: dict[str, Any] | None, *, side: str = "revenue") -> str:
     """Board sentence from loaded groups. Empty when the feed did not ship.
 

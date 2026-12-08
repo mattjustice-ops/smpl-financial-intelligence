@@ -1,17 +1,17 @@
 # Active commentary spine rung
 
-**Current branch to build:** `spine/m2-g8-review-queue`
+**Current branch to build:** `spine/m2-g9-multi-comparison`
 
-**Status:** Milestone 2, goal 8 (review queue) — **Active.**  
-`spine/m2-g7-revenue-facts` is done (merged). Grouped product usage cites on revenue and cost of revenue, or the feed is queued.
+**Status:** Milestone 2, goal 9 (multi-comparison) — **Active.**  
+`spine/m2-g8-review-queue` is done (merged). Missing feeds and tie breaks are on the reporting screen. The screen does not ask an owner.
 
 **M1 baseline (compare here as M2 progresses):** [baselines/m1-campfire-floor/](baselines/m1-campfire-floor/README.md) — July live Why + gate fixture paragraphs frozen at [#720](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/720).
 
-**Done-when (this rung):** Missing feeds and tie breaks are a list on the reporting screen. Each item names the line. Choosing one opens that line. None of that text is in the board paragraph. The screen does not ask an owner. The analyst updates the comment.
+**Done-when (this rung):** Month-over-month, budget, and quarter over quarter use the same escalation and the same webs. Forecast and year over year use that engine when that comparison is the one loaded. A monthly meter is not pasted onto a budget or a quarter. A quarter scales the dollar floor to three months. An empty or unmatched feed queues. The paragraph does not invent the Why.
 
-**Next rung, not this one:** `spine/m2-g9-multi-comparison`. The MD&A deck is G11, the variance workbook is G12, and the product gate is G13.
+**Next rung, not this one:** `spine/m2-g10-exec-tabs`. The MD&A deck is G11, the variance workbook is G12, and the product gate is G13.
 
-**Prior rung:** `spine/m2-g7-revenue-facts` — grouped product usage on revenue and cost of revenue. See [EVIDENCE_WEBS.md](EVIDENCE_WEBS.md).
+**Prior rung:** `spine/m2-g8-review-queue` — missing feeds and tie breaks on the reporting screen. See [EVIDENCE_WEBS.md](EVIDENCE_WEBS.md).
 
 **Context layers:** [CONTEXT_LAYERS.md](CONTEXT_LAYERS.md).
 

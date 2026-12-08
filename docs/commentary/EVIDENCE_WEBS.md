@@ -91,4 +91,13 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - [x] Queue text stays out of the board paragraph
 - [x] Tests in `backend/tests/test_m2_g8_review_queue.py` and `frontend/scripts/review-queue.selftest.mjs`
 
-Next: `spine/m2-g9-multi-comparison`.
+## m2-g9 multi-comparison
+
+**Code path:** `build_revenue_evidence` scales the dollar floor by the window, then the same package and writer run. Quarter over quarter uses three months, so the floor is $30,000 or 10% of the quarter. `usage_rows_for_comparison` keeps a monthly meter on month-over-month, pairs year-over-year with the same month last year, and cites nothing for budget, forecast, or a quarter.
+
+- [x] MoM, budget, forecast, and YoY share the family-line web rule
+- [x] A quarter scales the floor and still queues a material family line
+- [x] A monthly meter is not cited on budget or a quarter
+- [x] Tests in `backend/tests/test_m2_g9_multi_comparison.py`
+
+Next: `spine/m2-g10-exec-tabs`.
