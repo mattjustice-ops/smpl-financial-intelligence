@@ -1,8 +1,8 @@
 # Milestone 2 — Product acceptance gate (stub)
 
-**Branch that closes the spine:** `spine/m2-g10-product-gate`
+**Branch that closes the spine:** `spine/m2-g13-product-gate`
 
-This file is the acceptance stub. Fill checks as M2 rungs land. PPTX/XLSX commentary work starts only after this gate is green.
+This file is the acceptance stub. Fill checks as M2 rungs land. The MD&A deck is G11 and the variance workbook is G12; this gate checks them.
 
 ## Product done-when (two closes)
 
@@ -12,10 +12,12 @@ This file is the acceptance stub. Fill checks as M2 rungs land. PPTX/XLSX commen
 - [ ] Subscription / ARR Why foots or queues clearly; no invented ARR.
 - [ ] Operational facts only when loaded and supporting dollars.
 - [ ] Integrity / continuity disclosed when close disagrees with rewritten history.
-- [ ] Escalation rules fire M2 webs on material moves (not stuck at Campfire floor).
+- [x] Escalation rules fire M2 webs on material moves (not stuck at Campfire floor).
 - [ ] Board prose question-free; queue actionable in the reporting UI path.
 - [ ] MoM + budget use the same engine (forecast/YoY as follow-on).
 - [ ] Executive Discussion + Summary consume this commentary only.
+- [ ] MD&A slides quote this commentary only.
+- [ ] Variance workbook quotes this commentary only and feet.
 - [ ] CFO spot-check pack accepted (large labor explained or queued; software named; subscription/ARR honest).
 
 ## Exit
