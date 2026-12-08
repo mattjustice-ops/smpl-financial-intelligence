@@ -173,6 +173,8 @@ class RevenueSectionIn(BaseModel):
     vendor_usage: dict[str, Any] | None = None
     # m2-g3: customer ARR history + waterfall when they ship (else feed queue).
     customer_arr_history: dict[str, Any] | None = None
+    # m2-g9: ending ARR this period vs the same month last year (YoY and YTD).
+    customer_comparison: dict[str, Any] | None = None
     arr_waterfall: dict[str, Any] | None = None
     # m2-g4: counts/rates/usage/HC when loaded and supporting dollars.
     operational_volumes: dict[str, Any] | None = None
@@ -462,14 +464,15 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
 
     relationships: list[dict[str, Any]] = []
     for line in sorted(story, key=lambda item: abs(item["variance"]), reverse=True):
-        kind = "with_total" if _with_section(line) else "offset"
+        # Do not reuse `kind` — that name is the comparison window (mom, yoy, …).
+        relation = "with_total" if _with_section(line) else "offset"
         item = {
-            "kind": kind,
+            "kind": relation,
             "label": line["label"],
             "variance": line["variance"],
             "facts": line["facts"],
         }
-        if kind == "offset":
+        if relation == "offset":
             item["largely"] = largely
             item["partly"] = partly
         relationships.append(item)
@@ -628,6 +631,8 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         package["vendor_usage"] = section.vendor_usage
     if isinstance(section.customer_arr_history, dict) and section.customer_arr_history:
         package["customer_arr_history"] = section.customer_arr_history
+    if isinstance(section.customer_comparison, dict) and section.customer_comparison:
+        package["customer_comparison"] = section.customer_comparison
     if isinstance(section.arr_waterfall, dict) and section.arr_waterfall:
         package["arr_waterfall"] = section.arr_waterfall
     if isinstance(section.operational_volumes, dict) and section.operational_volumes:
@@ -925,9 +930,13 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
         if kind != "mom":
             updated = _aggregate_events_across_window(updated, db, org, materiality)
     else:
-        # Budget/YoY/other: no customer/vendor flux events.
+        # Budget keeps no customer events. YoY is a stock comparison, attached below.
         updated = updated.model_copy(update={"events": []})
 
+    try:
+        updated = _attach_customer_stock(updated, db, org, materiality)
+    except Exception:
+        pass
     try:
         updated = _attach_headcount_facts(updated, db, org)
     except Exception:
@@ -967,6 +976,137 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
     if feed_gaps:
         updated = updated.model_copy(update={"feed_gaps": feed_gaps})
     return updated
+
+
+def _attach_customer_stock(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> RevenueSectionIn:
+    """YoY and YTD: cite ending ARR by customer against the same month last year.
+
+    Monthly new/expansion/churn rows are not this comparison. A missing side
+    leaves the stamp empty so the sentence does not invent a customer count.
+    """
+    from app.services.commentary.customer_comparison import compare_customer_stocks
+
+    kind = (section.comparison_kind or "").strip().lower()
+    if (section.section_id or "").strip().lower() != "revenue" or kind not in {"yoy", "ytd"}:
+        return section
+    current = _load_customer_ending_rows(db, org, section.period or "")
+    prior = _load_customer_ending_rows(db, org, _year_ago(section.period or ""))
+    stamp = compare_customer_stocks(current, prior, materiality=materiality)
+    if not stamp:
+        return section
+    year_ago = _year_ago(section.period or "")
+    older_period = _year_ago(year_ago)
+    if older_period:
+        older_rows = _load_customer_ending_rows(db, org, older_period)
+        older = compare_customer_stocks(prior, older_rows, materiality=materiality)
+        if older and older.get("bridge_foots"):
+            stamp = {**stamp, "prior_growth": older.get("buckets") or {}}
+    retention = _retention_pair(db, org, section.period or "", year_ago)
+    if retention:
+        stamp = {**stamp, "retention": retention}
+    history = {
+        "ships": True,
+        "status": "pass",
+        "source": "ending_arr_stock",
+    }
+    return section.model_copy(update={"customer_comparison": stamp, "customer_arr_history": history})
+
+
+def _load_customer_ending_rows(db: Any, org: uuid.UUID, period: str) -> list[dict[str, Any]]:
+    """Ending ARR by customer (and product, when the column exists) for one month."""
+    period = (period or "").strip()[:7]
+    if not period or db is None or org is None:
+        return []
+    try:
+        from sqlalchemy import text
+
+        from app.services.dashboard.query_utils import table_exists
+
+        if not table_exists(db, "actual_customer_arr_history"):
+            return []
+        columns = {
+            str(name)
+            for (name,) in db.execute(
+                text(
+                    """
+                    select column_name
+                    from information_schema.columns
+                    where table_schema = 'public' and table_name = 'actual_customer_arr_history'
+                    """
+                )
+            ).all()
+        }
+        if "ending_arr" not in columns:
+            return []
+        name_sql = "customer_name" if "customer_name" in columns else "''"
+        id_sql = "customer_id" if "customer_id" in columns else "''"
+        product_sql = "product_name" if "product_name" in columns else "''"
+        qty_sql = "qty_this_month" if "qty_this_month" in columns else "null"
+        uom_sql = "uom" if "uom" in columns else "''"
+        rows = db.execute(
+            text(
+                f"""
+                select coalesce(nullif({name_sql}, ''), {id_sql}) as customer,
+                       {product_sql} as product,
+                       ending_arr,
+                       {qty_sql} as qty,
+                       {uom_sql} as uom
+                from actual_customer_arr_history
+                where organization_id = :org
+                  and left(cast(period as text), 7) = :period
+                """
+            ),
+            {"org": str(org), "period": period},
+        ).mappings()
+        return [dict(row) for row in rows]
+    except Exception:
+        return []
+
+
+def _retention_pair(db: Any, org: uuid.UUID, period: str, year_ago: str) -> dict[str, float] | None:
+    """Net dollar retention this close and the same month last year. Both sides required."""
+    current = _waterfall_rate(db, org, period, "net_dollar_retention_rate")
+    prior = _waterfall_rate(db, org, year_ago, "net_dollar_retention_rate")
+    if current is None or prior is None:
+        return None
+    return {"current": current, "prior": prior}
+
+
+def _waterfall_rate(db: Any, org: uuid.UUID, period: str, column: str) -> float | None:
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    period = (period or "").strip()[:7]
+    if not period:
+        return None
+    table = "actual_mrr_waterfall"
+    try:
+        if not table_exists(db, table):
+            table = "actual_arr_waterfall"
+            if not table_exists(db, table):
+                return None
+        found = db.execute(
+            text(
+                f"""
+                select {column}
+                from "{table}"
+                where organization_id = :org and left(cast(period as text), 7) = :period
+                limit 1
+                """
+            ),
+            {"org": str(org), "period": period},
+        ).first()
+    except Exception:
+        return None
+    if not found:
+        return None
+    return _number(found[0])
 
 
 def _year_ago(period: str) -> str:
@@ -1435,11 +1575,23 @@ def _attach_headcount_facts(section: RevenueSectionIn, db: Any, org: uuid.UUID) 
 
     period = to_period(section.period)
     kind = (section.comparison_kind or "").strip().lower()
+    # A single month's headcount is the MoM or budget comparison. YoY needs the
+    # same month last year. A quarter is not one month's roster.
+    if kind not in {"mom", "budget", "yoy"}:
+        return section
     scenario = "Budget" if kind == "budget" else "Actual"
-    start = prior_period(period) if kind == "mom" else period
+    if kind == "mom":
+        start = prior_period(period)
+    elif kind == "yoy":
+        start = _year_ago(period)
+    else:
+        start = period
+    loaded_rows = list(_load_headcount(db, org, start, start))
+    if start != period:
+        loaded_rows.extend(_load_headcount(db, org, period, period))
     rows = [
         row
-        for row in _load_headcount(db, org, start, period)
+        for row in loaded_rows
         if str(getattr(row, "scenario", "") or "") == scenario and getattr(row, "department", None)
     ]
     if not rows:
@@ -1455,8 +1607,9 @@ def _attach_headcount_facts(section: RevenueSectionIn, db: Any, org: uuid.UUID) 
         heads = _number(row.headcount)
         if row_period == period:
             bucket["current"] = heads
-            bucket["hires"] = _number(row.hires)
-        elif row_period == start and kind == "mom":
+            if kind == "mom":
+                bucket["hires"] = _number(row.hires)
+        elif row_period == start and kind in {"mom", "yoy"}:
             bucket["base"] = heads
     if not by_dept:
         return section
@@ -1470,6 +1623,9 @@ def _attach_headcount_facts(section: RevenueSectionIn, db: Any, org: uuid.UUID) 
                 match = bucket
                 break
         if match is None or match.get("current") is None:
+            lines.append(line)
+            continue
+        if kind == "yoy" and match.get("base") is None:
             lines.append(line)
             continue
         facts = list(line.facts)

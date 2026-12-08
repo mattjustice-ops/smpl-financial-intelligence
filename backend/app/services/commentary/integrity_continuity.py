@@ -1,8 +1,7 @@
-"""m2-g5: close vs rewritten-history mismatches — disclose honestly, never invent ops.
+"""m2-g5: close vs rewritten-history mismatches — never invent ops for the break.
 
-When ARR (or other) history for the close period is compiled/rewritten rather than
-customer-uploaded, commentary must say so (or queue) instead of narrating fake
-operational causes for the discontinuity.
+A compiled or missing customer history is a data-lineage flag. It is not the
+reason revenue changed, so it stays off the board paragraph.
 """
 
 from __future__ import annotations
@@ -118,7 +117,7 @@ def stamp_integrity_continuity(
 
 
 def continuity_disclosure_bit(stamp: dict[str, Any] | None) -> str:
-    """Short board-safe continuity clause (no invented ops)."""
+    """Internal lineage text. The board paragraph does not publish this."""
     if not isinstance(stamp, dict) or not stamp.get("ships"):
         return ""
     if str(stamp.get("status") or "").casefold() != "disclosed":

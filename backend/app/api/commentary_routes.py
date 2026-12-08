@@ -25,7 +25,6 @@ from app.services.commentary.revenue_rollup import (
     RevenueRollupResult,
     RevenueSectionIn,
     analyze_revenue_rollup,
-    attach_stored_events,
     attach_why_tree,
 )
 from app.services.commentary.schemas import CommentaryInputs, CommentaryOutput
@@ -97,20 +96,20 @@ def customer_events_for(organization_id: str, period: str, kind: str, db: Sessio
 
 
 def _customers_for_member(section: RevenueSectionIn, db: Session) -> RevenueSectionIn:
-    """Month/forecast customers (revenue) and MoM flux counterparties (OpEx/CoR) for members."""
-    from app.services.commentary.revenue_rollup import FLUX_SECTION_IDS
+    """Attach warehouse facts for the comparison that is actually on screen.
 
-    kind = (section.comparison_kind or "").strip().lower()
-    section_id = (section.section_id or "revenue").strip().lower()
-    allowed = (section_id == "revenue" and kind in {"mom", "forecast"}) or (
-        section_id in FLUX_SECTION_IDS and kind == "mom"
-    )
-    if not allowed:
-        return section.model_copy(update={"events": []})
+    Month-over-month and forecast are not the only windows. Year-over-year,
+    year-to-date, quarter, and budget still need their own feeds. Which events
+    are allowed is decided inside the attach, not by skipping it.
+    """
     try:
         org = uuid.UUID(str(section.organization_id or ""))
         get_organization_or_404(db, org)
     except Exception:
+        kind = (section.comparison_kind or "").strip().lower()
+        section_id = (section.section_id or "revenue").strip().lower()
+        if section_id == "revenue" and kind in {"mom", "forecast"}:
+            return section
         return section.model_copy(update={"events": []})
     return attach_why_tree(section, db)
 
