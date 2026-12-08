@@ -110,7 +110,7 @@ def test_attach_waterfall_fail_without_db() -> None:
     assert gaps
 
 
-def test_writer_publishes_continuity_disclosure() -> None:
+def test_writer_keeps_compiled_history_off_the_paragraph() -> None:
     mismatch = mismatch_from_arr_history_status(
         period="2026-07",
         status={"source": "compiled", "rows": 12},
@@ -142,5 +142,7 @@ def test_writer_publishes_continuity_disclosure() -> None:
     )
     evidence = build_revenue_evidence(section)
     prose = write_standard_paragraph(evidence)
-    assert "continuity note" in prose.casefold()
-    assert "compiled" in prose.casefold() or "rewritten" in prose.casefold()
+    assert "continuity note" not in prose.casefold()
+    assert "compiled" not in prose.casefold()
+    assert "rewritten" not in prose.casefold()
+    assert "Revenue increased" in prose

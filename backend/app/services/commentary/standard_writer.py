@@ -846,6 +846,20 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             _queue("held_line", str(lc.get("id") or ""), label + ": " + reason, variance)
             blocks.append(what)
             continue
+        stock_clause = ""
+        if "subscription" in raw_account.casefold():
+            from app.services.commentary.customer_comparison import customer_comparison_clause
+
+            stock_clause = customer_comparison_clause(
+                evidence.get("customer_comparison"),
+                revenue_current=current,
+                revenue_prior=prior,
+            )
+        comparison_kind = str(evidence.get("comparison_kind") or "").strip().lower()
+        if stock_clause and comparison_kind in {"yoy", "ytd"}:
+            # Drivers explain the year. The line's own dollar change stays so the sentence ties.
+            blocks.append(stock_clause + " " + what)
+            continue
         if named_drivers and abs(record_gap) >= _CENT:
             named_labels = {str(d.get("label") or "").strip() for d in named_drivers if str(d.get("label") or "").strip()}
             unnamed_labels = {str(p.get("label") or "").strip() for p in other_parts if str(p.get("label") or "").strip()}
@@ -1041,26 +1055,6 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             blocks.append(what)
         else:
             blocks.append(candidate)
-
-    # m2-g5: honest hist vs close disclosure (never invent ops for the break).
-    try:
-        from app.services.commentary.integrity_continuity import continuity_disclosure_bit
-
-        continuity_bit = continuity_disclosure_bit(
-            evidence.get("integrity_continuity")
-            if isinstance(evidence.get("integrity_continuity"), dict)
-            else None
-        )
-    except Exception:
-        continuity_bit = ""
-    if continuity_bit:
-        blocks.append(continuity_bit[0].upper() + continuity_bit[1:] + ".")
-        _queue(
-            "integrity_continuity",
-            "",
-            continuity_bit,
-            None,
-        )
 
     # m2-g7: same grouped meters on usage revenue and on cost of revenue.
     usage_stamp = evidence.get("product_usage") if isinstance(evidence.get("product_usage"), dict) else None

@@ -53,11 +53,11 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 
 ## m2-g5 integrity / continuity
 
-**Code path:** `_attach_integrity_continuity` + `integrity_continuity.py` — check ARR history source (customer vs compiled/rewritten) and failed waterfall feet; stamp `integrity_continuity`; board publishes a continuity note and queues `integrity_continuity` — never invent ops to paper over the break.
+**Code path:** `_attach_integrity_continuity` + `integrity_continuity.py` — check ARR history source (customer vs compiled/rewritten) and failed waterfall feet; stamp `integrity_continuity`. That flag stays off the board paragraph. Do not invent an operational cause for the rewrite.
 
 - [x] Compiled/missing ARR history → disclosed mismatch
 - [x] Waterfall foot fail → disclosed mismatch
-- [x] Board continuity note + review queue
+- [x] The mismatch is not a sentence in the board paragraph
 - [x] Tests in `backend/tests/test_m2_g5_integrity_continuity.py`
 
 ## m2-g6 material escalation
@@ -93,11 +93,12 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 
 ## m2-g9 multi-comparison
 
-**Code path:** `build_revenue_evidence` scales the dollar floor by the window, then the same package and writer run. Quarter over quarter uses three months, so the floor is $30,000 or 10% of the quarter. `usage_rows_for_comparison` keeps a monthly meter on month-over-month, pairs year-over-year with the same month last year, and cites nothing for budget, forecast, or a quarter.
+**Code path:** `build_revenue_evidence` scales the dollar floor by the window, then the same package and writer run. The reporting route attaches warehouse facts for every comparison, not only month-over-month and forecast. Quarter over quarter uses three months, so the floor is $30,000 or 10% of the quarter. `usage_rows_for_comparison` keeps a monthly meter on month-over-month, pairs year-over-year with the same month last year, and cites nothing for budget, forecast, or a quarter. Year-over-year and year-to-date subscription lines cite customer count, average revenue, the new-business versus expansion mix, and net dollar retention when both periods are loaded. Customer names stay on month-over-month and forecast.
 
 - [x] MoM, budget, forecast, and YoY share the family-line web rule
 - [x] A quarter scales the floor and still queues a material family line
 - [x] A monthly meter is not cited on budget or a quarter
-- [x] Tests in `backend/tests/test_m2_g9_multi_comparison.py`
+- [x] YoY and YTD cite ending ARR count, average, and mix when both months are loaded
+- [x] Tests in `backend/tests/test_m2_g9_multi_comparison.py` and `backend/tests/test_m2_g9_customer_comparison.py`
 
 Next: `spine/m2-g10-exec-tabs`.
