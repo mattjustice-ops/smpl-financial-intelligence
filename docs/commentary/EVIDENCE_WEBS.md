@@ -82,4 +82,13 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - [x] A customer is not named as the margin story
 - [x] Tests in `backend/tests/test_m2_g7_product_usage.py`
 
-Next: `spine/m2-g8-review-queue`.
+## m2-g8 review queue
+
+**Code path:** `review_queue.py` builds `reporting_queue` from missing feeds and tie breaks. The reporting screen lists those items beside the paragraph and opens the named line. The paragraph does not contain the queue text. Owner questions are not on the screen. How a customer fixes an edited comment, an engine foot, or a missing explanation table is F10, not this rung.
+
+- [x] Two kinds only: missing feed and tie break
+- [x] Each item carries the line label
+- [x] Queue text stays out of the board paragraph
+- [x] Tests in `backend/tests/test_m2_g8_review_queue.py` and `frontend/scripts/review-queue.selftest.mjs`
+
+Next: `spine/m2-g9-multi-comparison`.

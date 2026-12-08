@@ -423,7 +423,9 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
 
     blocks: list[str] = []
     shared_said: set[str] = set()
-    review_queue = list(package.get("review_queue") or [])
+    # Keep the feeds, ties, and owner items already stamped. The package dump
+    # does not carry that list, and replacing it dropped them from the screen.
+    review_queue = list(evidence.get("review_queue") or package.get("review_queue") or [])
     settings = package.get("settings") or {}
     materiality = float(
         settings.get("materiality")
@@ -1098,6 +1100,12 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             )
 
     package["review_queue"] = review_queue
+    from app.services.commentary.review_queue import reporting_queue
+
+    evidence["review_queue"] = review_queue
+    actionable = reporting_queue(evidence)
+    package["reporting_queue"] = actionable
+    evidence["reporting_queue"] = actionable
     evidence["standard_package"] = package
     # Keep reviewer_flags in sync for callers that read that key.
     if isinstance(evidence.get("reviewer_flags"), list):
@@ -1106,8 +1114,6 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             for item in review_queue
             if item.get("kind") in {"tie_gap", "sentence_tie", "held_line", "integrity_continuity"}
         ]
-    evidence["review_queue"] = review_queue
-
     text = "\n".join(blocks).strip()
     return finalize_standard_prose(text)
 

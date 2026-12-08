@@ -836,10 +836,11 @@ def attach_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any
             )
         )
     evidence["missing_feed_queue"] = missing_feed_items
-    # Review queue = flags + open owner questions + missing feeds; never rendered in board prose.
-    evidence["review_queue"] = list(evidence["reviewer_flags"]) + [
-        {**q, "kind": "owner_question"} for q in evidence["owner_questions"] if q.get("status") == "open"
-    ] + missing_feed_items
+    # Review queue = tie flags + missing feeds. Owner prompts stay off the screen.
+    evidence["review_queue"] = list(evidence["reviewer_flags"]) + missing_feed_items
+    from app.services.commentary.review_queue import reporting_queue
+
+    evidence["reporting_queue"] = reporting_queue(evidence)
     by_id = {lc.id: lc for lc in package.line_changes}
     for line in evidence.get("lines") or []:
         lid = str(line.get("line_change_id") or "")

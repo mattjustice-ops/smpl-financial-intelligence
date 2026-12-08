@@ -539,7 +539,7 @@ def test_case_11_recurrence_question_when_unknown():
         }
     )
     paragraph, evidence = _paragraph(section)
-    queue = evidence.get("review_queue") or evidence.get("owner_questions") or []
+    queue = evidence.get("owner_questions") or []
     assert any(
         "one-time" in str(q.get("question") or q.get("message") or "").casefold()
         or "run-rate" in str(q.get("question") or q.get("message") or "").casefold()
@@ -742,15 +742,12 @@ def test_case_28_unexplained_noise_what_only_bad_debt_not_in_dept():
         }
     )
     paragraph, evidence = _paragraph(section)
-    # Amount stays in the sentence; a review note may still be queued.
+    # The dollars stay in the sentence. The screen does not ask an owner.
     assert "Bad Debt" in paragraph
     assert "Finance" in paragraph
     assert "$16.11k" in paragraph
-    queue = evidence.get("review_queue") or evidence.get("standard_package", {}).get("review_queue") or []
-    assert any(
-        "Bad Debt" in str(item.get("message") or item.get("question") or "")
-        for item in queue
-    )
+    queue = evidence.get("review_queue") or []
+    assert not any(item.get("kind") == "owner_question" for item in queue)
 
 
 def test_case_29_shared_led_by_same_direction_only():
