@@ -1,16 +1,17 @@
 # Active commentary spine rung
 
-**Current branch:** `spine/m2-g6-material-escalation`
+**Current branch to build:** `spine/m2-g7-revenue-facts`
 
-**Status:** Milestone 2, goal 6 (material escalation) — **Done.** Cite the attached web, or queue when it is missing or not citeable. A counterparty comment is not the Why on a family line until that web is in the sentence. Ready to merge. Do not start G7 until this merges.
+**Status:** Milestone 2, goal 7 (revenue facts) — **Active.**  
+`spine/m2-g6-material-escalation` is done (merged). A material family line cites its web or queues the feed.
 
 **M1 baseline (compare here as M2 progresses):** [baselines/m1-campfire-floor/](baselines/m1-campfire-floor/README.md) — July live Why + gate fixture paragraphs frozen at [#720](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/720).
 
-**Done-when (met):** A line that trips `$10k or 10%` and sits in a family with an evidence web (labor, vendor/usage, ARR, funnel, implementation volume) cites that web or queues the feed. Every other material line keeps the Campfire txn comment. An immaterial line stays silent. G5 continuity notes still publish when a break exists.
+**Done-when (this rung):** `actual_product_usage` exists and a loader accepts grouped period × customer × product × meter rows. Revenue cites quantity, price, commit, and overage. Cost of revenue cites the same quantity and unit cost only when that cost is on the row (compute, storage, or a labor meter they loaded). An empty table queues `product_usage` and does not change the paragraph. No demo rows. ARR dollars stay on the waterfall.
 
-**Next rung:** `spine/m2-g7-revenue-facts`. Empty `actual_product_usage` in Neon, then commentary. Review queue, multi-comparison, and exec tabs are G8–G10. The MD&A deck is G11, the variance workbook is G12, and the product gate is G13.
+**Next rung, not this one:** `spine/m2-g8-review-queue`. The MD&A deck is G11, the variance workbook is G12, and the product gate is G13.
 
-**Prior rung:** `spine/m2-g5-integrity-continuity` — stamp `integrity_continuity` (ARR history compiled/missing, waterfall foot fails); board continuity note + queue. See [EVIDENCE_WEBS.md](EVIDENCE_WEBS.md).
+**Prior rung:** `spine/m2-g6-material-escalation` — cite the web or queue it. See [EVIDENCE_WEBS.md](EVIDENCE_WEBS.md).
 
 **Context layers:** [CONTEXT_LAYERS.md](CONTEXT_LAYERS.md).
 

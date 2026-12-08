@@ -72,4 +72,14 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - [x] A stamp with nothing citeable is queued
 - [x] Tests in `backend/tests/test_m2_g6_material_escalation.py`
 
-Next after this rung: `spine/m2-g7-revenue-facts`.
+## m2-g7 revenue facts
+
+**Code path:** `product_usage.py` plus `actual_product_usage`. The loader rejects a per-user event and a cost amount with no unit cost. Revenue cites quantity, price, commit, and overage. Cost of revenue cites the same quantity and unit cost only when that cost is on the row. An empty stamp queues `product_usage` and leaves the paragraph alone. ARR customers stay on the waterfall sentence.
+
+- [x] Grouped grain only
+- [x] Empty feed does not invent seats, commit, or overage
+- [x] Loaded rows cite quantity, commit versus overage, and unit cost
+- [x] A customer is not named as the margin story
+- [x] Tests in `backend/tests/test_m2_g7_product_usage.py`
+
+Next: `spine/m2-g8-review-queue`.
