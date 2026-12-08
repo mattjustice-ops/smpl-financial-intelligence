@@ -3243,6 +3243,8 @@ def analyze_revenue_rollup(section: RevenueSectionIn, client: Any | None) -> Rev
             final_shown["standard_package"] = evidence["standard_package"]
         if evidence.get("review_queue") is not None:
             final_shown["review_queue"] = evidence["review_queue"]
+        if evidence.get("reporting_queue") is not None:
+            final_shown["reporting_queue"] = evidence["reporting_queue"]
         return RevenueRollupResult(status=status, paragraph=paragraph, reason=reason, evidence=final_shown)
 
     # When the StandardPackage is stamped, board prose comes from evidence only —
