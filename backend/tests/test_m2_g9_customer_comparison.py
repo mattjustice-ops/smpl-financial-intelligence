@@ -1,4 +1,4 @@
-"""YoY and YTD name customers from ending ARR, not from monthly movements."""
+"""YoY describes the book. Customer names stay off year-to-date and budget."""
 
 from __future__ import annotations
 

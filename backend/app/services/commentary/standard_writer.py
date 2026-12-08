@@ -426,6 +426,22 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
     # Keep the feeds, ties, and owner items already stamped. The package dump
     # does not carry that list, and replacing it dropped them from the screen.
     review_queue = list(evidence.get("review_queue") or package.get("review_queue") or [])
+    operating = evidence.get("operating_window") if isinstance(evidence.get("operating_window"), dict) else {}
+    for missing in operating.get("missing") or []:
+        if not isinstance(missing, dict):
+            continue
+        message = str(missing.get("message") or "").strip()
+        if not message:
+            continue
+        review_queue.append(
+            {
+                "kind": "missing_feed",
+                "line_change_id": "",
+                "feed_id": str(missing.get("feed_id") or ""),
+                "message": message,
+                "amount": None,
+            }
+        )
     settings = package.get("settings") or {}
     materiality = float(
         settings.get("materiality")
@@ -856,10 +872,17 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                 revenue_prior=prior,
             )
         comparison_kind = str(evidence.get("comparison_kind") or "").strip().lower()
-        if stock_clause and comparison_kind in {"yoy", "ytd"}:
+        if stock_clause and comparison_kind == "yoy":
             # Drivers explain the year. The line's own dollar change stays so the sentence ties.
             blocks.append(stock_clause + " " + what)
             continue
+        if comparison_kind in {"budget", "ytd", "qoq"} and "subscription" in raw_account.casefold():
+            from app.services.commentary.operating_window import operating_clause
+
+            window_clause = operating_clause(evidence.get("operating_window"), money=money)
+            if window_clause:
+                blocks.append(window_clause + " " + what)
+                continue
         if named_drivers and abs(record_gap) >= _CENT:
             named_labels = {str(d.get("label") or "").strip() for d in named_drivers if str(d.get("label") or "").strip()}
             unnamed_labels = {str(p.get("label") or "").strip() for p in other_parts if str(p.get("label") or "").strip()}

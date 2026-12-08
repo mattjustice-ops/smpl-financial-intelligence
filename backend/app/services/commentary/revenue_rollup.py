@@ -175,6 +175,8 @@ class RevenueSectionIn(BaseModel):
     customer_arr_history: dict[str, Any] | None = None
     # m2-g9: ending ARR this period vs the same month last year (YoY and YTD).
     customer_comparison: dict[str, Any] | None = None
+    # Budget, year-to-date, and a closed quarter: operating facts, no customer names.
+    operating_window: dict[str, Any] | None = None
     arr_waterfall: dict[str, Any] | None = None
     # m2-g4: counts/rates/usage/HC when loaded and supporting dollars.
     operational_volumes: dict[str, Any] | None = None
@@ -534,8 +536,8 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
     # Drop flux grain that dwarfs every candidate line — keeps must-name honest.
     kept_events: list[dict[str, Any]] = []
     for event in events_out:
-        kind = str(event.get("event_kind") or "").strip()
-        if kind not in {"payroll_batch", "vendor_spend", "credit_reversal"}:
+        grain = str(event.get("event_kind") or "").strip()
+        if grain not in {"payroll_batch", "vendor_spend", "credit_reversal"}:
             kept_events.append(event)
             continue
         fits = False
@@ -633,6 +635,8 @@ def build_revenue_evidence(section: RevenueSectionIn) -> dict[str, Any]:
         package["customer_arr_history"] = section.customer_arr_history
     if isinstance(section.customer_comparison, dict) and section.customer_comparison:
         package["customer_comparison"] = section.customer_comparison
+    if isinstance(section.operating_window, dict) and section.operating_window:
+        package["operating_window"] = section.operating_window
     if isinstance(section.arr_waterfall, dict) and section.arr_waterfall:
         package["arr_waterfall"] = section.arr_waterfall
     if isinstance(section.operational_volumes, dict) and section.operational_volumes:
@@ -909,7 +913,7 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
     updated = stamped
     feed_gaps = list(section.feed_gaps or [])
 
-    if section_id == "revenue" and kind in {"mom", "forecast", "qtd", "ytd", "qoq"}:
+    if section_id == "revenue" and kind in {"mom", "forecast"}:
         try:
             loaded = _load_revenue_events(updated, db, org, materiality)
         except Exception:
@@ -930,11 +934,16 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
         if kind != "mom":
             updated = _aggregate_events_across_window(updated, db, org, materiality)
     else:
-        # Budget keeps no customer events. YoY is a stock comparison, attached below.
+        # Budget, year-to-date, and quarter are operating comparisons. Customer
+        # names stay on month-over-month and forecast.
         updated = updated.model_copy(update={"events": []})
 
     try:
         updated = _attach_customer_stock(updated, db, org, materiality)
+    except Exception:
+        pass
+    try:
+        updated = _attach_operating_window(updated, db, org, materiality)
     except Exception:
         pass
     try:
@@ -978,21 +987,414 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
     return updated
 
 
+def _attach_operating_window(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> RevenueSectionIn:
+    """Budget versus plan, year-to-date versus last year, or a closed quarter.
+
+    An open quarter is left untouched. A missing side is omitted, not estimated.
+    """
+    kind = (section.comparison_kind or "").strip().lower()
+    if (section.section_id or "").strip().lower() != "revenue" or kind not in {"budget", "ytd", "qoq"}:
+        return section
+    period = (section.period or "").strip()[:7]
+    if kind == "budget":
+        stamp = _budget_operating_stamp(db, org, period, section, materiality)
+    elif kind == "ytd":
+        stamp = _ytd_operating_stamp(db, org, period, materiality)
+    else:
+        stamp = _qoq_operating_stamp(db, org, period, materiality)
+    if not stamp:
+        return section
+    return section.model_copy(update={"operating_window": stamp})
+
+
+def _budget_operating_stamp(
+    db: Any,
+    org: uuid.UUID,
+    period: str,
+    section: RevenueSectionIn,
+    materiality: float,
+) -> dict[str, Any] | None:
+    actual = _movement_sum(db, org, "actual_mrr_waterfall", [period], "Actual")
+    budget = _movement_sum(db, org, "budget_mrr_waterfall", [period], "Budget")
+    movements = []
+    for key, label in (
+        ("new_business", "New business"),
+        ("expansion", "Expansion"),
+        ("contraction", "Contraction"),
+        ("churn", "Churn"),
+    ):
+        if not actual or not budget or key not in actual or key not in budget:
+            continue
+        movements.append({"label": label, "actual": actual[key], "budget": budget[key]})
+    retention = None
+    current_rate = _scenario_rate(db, org, "actual_mrr_waterfall", period, "Actual")
+    budget_rate = _scenario_rate(db, org, "budget_mrr_waterfall", period, "Budget")
+    if current_rate is not None and budget_rate is not None:
+        retention = {"current": current_rate, "budget": budget_rate}
+    lines = _budget_revenue_lines(section)
+    marketing = _marketing_versus(db, org, period)
+    missing = []
+    if marketing is None:
+        missing.append(
+            {
+                "feed_id": "marketing_funnel",
+                "message": (
+                    f"Marketing pipeline and MQL conversion are not loaded for {period}, "
+                    "so they are not compared with budget."
+                ),
+            }
+        )
+    if not movements and retention is None and not lines and marketing is None:
+        return None
+    stamp: dict[str, Any] = {"ships": True, "kind": "budget", "materiality": materiality}
+    if movements:
+        stamp["movements"] = movements
+    if retention:
+        stamp["retention"] = retention
+    if lines:
+        stamp["lines"] = lines
+    if marketing:
+        stamp["marketing"] = marketing
+    if missing:
+        stamp["missing"] = missing
+    return stamp
+
+
+def _ytd_operating_stamp(db: Any, org: uuid.UUID, period: str, materiality: float) -> dict[str, Any] | None:
+    from app.services.commentary.operating_window import complete_quarters, year_to_date_months
+    from app.services.commentary.why_rank import scaled_materiality
+
+    months = year_to_date_months(period)
+    prior_months = [_shift_year(month, -1) for month in months]
+    current = _movement_sum(db, org, "actual_mrr_waterfall", months, "Actual")
+    prior = _movement_sum(db, org, "actual_mrr_waterfall", prior_months, "Actual")
+    quarters = []
+    for quarter, quarter_months in complete_quarters(period):
+        now = _movement_sum(db, org, "actual_mrr_waterfall", quarter_months, "Actual")
+        then = _movement_sum(
+            db, org, "actual_mrr_waterfall", [_shift_year(month, -1) for month in quarter_months], "Actual"
+        )
+        if not now or not then or "net_new" not in now or "net_new" not in then:
+            continue
+        quarters.append(
+            {
+                "name": ("First", "Second", "Third", "Fourth")[quarter - 1] + "-quarter",
+                "net_new": now["net_new"],
+                "net_new_prior": then["net_new"],
+                "materiality": scaled_materiality(10_000, materiality_months=3),
+            }
+        )
+    pipeline = _pipeline_trend(db, org, period)
+    if not current or not prior:
+        current = current or {}
+        prior = prior or {}
+    if not current and not prior and not quarters and not pipeline:
+        return None
+    stamp: dict[str, Any] = {
+        "ships": True,
+        "kind": "ytd",
+        "lead": "Year to date",
+        "compared_with": "last year",
+        "materiality": materiality,
+        "current": current,
+        "prior": prior,
+    }
+    if quarters:
+        stamp["quarters"] = quarters
+    if pipeline:
+        stamp["pipeline"] = pipeline
+    return stamp
+
+
+def _qoq_operating_stamp(db: Any, org: uuid.UUID, period: str, materiality: float) -> dict[str, Any] | None:
+    from app.services.commentary.operating_window import closed_quarter_months
+    from app.services.reporting.period_utils import prior_period
+
+    months = closed_quarter_months(period)
+    if not months:
+        return None
+    cursor = prior_period(months[0])
+    prior_months: list[str] = []
+    for _ in range(3):
+        if not cursor:
+            return None
+        prior_months.append(cursor)
+        cursor = prior_period(cursor)
+    prior_months.reverse()
+    current = _movement_sum(db, org, "actual_mrr_waterfall", months, "Actual")
+    prior = _movement_sum(db, org, "actual_mrr_waterfall", prior_months, "Actual")
+    if not current or not prior:
+        return None
+    return {
+        "ships": True,
+        "kind": "qoq",
+        "lead": "This quarter",
+        "compared_with": "in the prior quarter",
+        "materiality": materiality,
+        "current": current,
+        "prior": prior,
+    }
+
+
+def _budget_revenue_lines(section: RevenueSectionIn) -> list[dict[str, float | str]]:
+    lines: list[dict[str, float | str]] = []
+    for line in section.lines or []:
+        label = str(line.label or "")
+        low = label.casefold()
+        if "implementation" in low or "onboarding" in low:
+            title = "Implementation revenue"
+        elif "recurring" in low and "service" in low:
+            title = "Recurring services revenue"
+        else:
+            continue
+        current = _number(line.current)
+        budget = _number(line.comparison_amount)
+        if current is None or budget is None:
+            continue
+        lines.append({"label": title, "actual": current, "budget": budget})
+    return lines
+
+
+def _movement_sum(
+    db: Any,
+    org: uuid.UUID,
+    table: str,
+    periods: list[str],
+    version: str,
+) -> dict[str, float] | None:
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    periods = [period for period in periods if period]
+    if not periods:
+        return None
+    try:
+        if not table_exists(db, table):
+            return None
+        columns = {
+            str(name)
+            for (name,) in db.execute(
+                text(
+                    """
+                    select column_name from information_schema.columns
+                    where table_schema = 'public' and table_name = :table
+                    """
+                ),
+                {"table": table},
+            ).all()
+        }
+        wanted = [
+            name
+            for name in ("new_business_arr", "expansion_arr", "contraction_arr", "churn_arr", "net_new_arr")
+            if name in columns
+        ]
+        if not wanted or "period" not in columns:
+            return None
+        version_sql = "and lower(version) = :version" if "version" in columns else ""
+        rows = db.execute(
+            text(
+                f"""
+                select left(cast(period as text), 7) as period, {", ".join(wanted)}
+                from "{table}"
+                where organization_id = :org
+                  and left(cast(period as text), 7) = any(:periods)
+                  {version_sql}
+                """
+            ),
+            {"org": str(org), "periods": periods, "version": version.lower()},
+        ).mappings()
+        by_period: dict[str, dict[str, float]] = {}
+        for row in rows:
+            key = str(row.get("period") or "")[:7]
+            if not key:
+                continue
+            slot = by_period.setdefault(key, {})
+            for name in wanted:
+                value = _number(row.get(name))
+                if value is None:
+                    continue
+                slot[name] = slot.get(name, 0.0) + abs(value)
+        if any(month not in by_period for month in periods):
+            return None
+        totals: dict[str, float] = {}
+        for name in wanted:
+            if any(name not in by_period[month] for month in periods):
+                continue
+            totals[name.removesuffix("_arr")] = round(sum(by_period[month][name] for month in periods), 2)
+        if "net_new" not in totals and {"new_business", "expansion", "contraction", "churn"} <= set(totals):
+            totals["net_new"] = round(
+                totals["new_business"] + totals["expansion"] - totals["contraction"] - totals["churn"],
+                2,
+            )
+        return totals or None
+    except Exception:
+        return None
+
+
+def _scenario_rate(db: Any, org: uuid.UUID, table: str, period: str, version: str) -> float | None:
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    period = (period or "").strip()[:7]
+    if not period:
+        return None
+    try:
+        if not table_exists(db, table):
+            return None
+        found = db.execute(
+            text(
+                f"""
+                select net_dollar_retention_rate
+                from "{table}"
+                where organization_id = :org
+                  and left(cast(period as text), 7) = :period
+                  and lower(version) = :version
+                limit 1
+                """
+            ),
+            {"org": str(org), "period": period, "version": version.lower()},
+        ).first()
+    except Exception:
+        return None
+    if not found:
+        return None
+    return _number(found[0])
+
+
+def _marketing_versus(db: Any, org: uuid.UUID, period: str) -> dict[str, float] | None:
+    actual = _marketing_month(db, org, "actual_marketing_pipeline", period, "Actual")
+    budget = _marketing_month(db, org, "budget_marketing_pipeline", period, "Budget")
+    if not actual or not budget:
+        return None
+    renamed: dict[str, float] = {}
+    if "pipeline" in actual and "pipeline" in budget:
+        renamed["pipeline_actual"] = actual["pipeline"]
+        renamed["pipeline_budget"] = budget["pipeline"]
+    if "mqls" in actual and "mqls" in budget:
+        renamed["mql_actual"] = actual["mqls"]
+        renamed["mql_budget"] = budget["mqls"]
+    if "sqls" in actual and "sqls" in budget:
+        renamed["sql_actual"] = actual["sqls"]
+        renamed["sql_budget"] = budget["sqls"]
+    return renamed or None
+
+
+def _marketing_month(db: Any, org: uuid.UUID, table: str, period: str, version: str) -> dict[str, float] | None:
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    period = (period or "").strip()[:7]
+    if not period:
+        return None
+    try:
+        if not table_exists(db, table):
+            return None
+        columns = {
+            str(name)
+            for (name,) in db.execute(
+                text(
+                    """
+                    select column_name from information_schema.columns
+                    where table_schema = 'public' and table_name = :table
+                    """
+                ),
+                {"table": table},
+            ).all()
+        }
+        wanted = [
+            name
+            for name in ("mqls", "sqls", "pipeline_arr_created", "ending_pipeline_arr")
+            if name in columns
+        ]
+        if not wanted:
+            return None
+        version_sql = "and lower(version) = :version" if "version" in columns else ""
+        rows = db.execute(
+            text(
+                f"""
+                select {", ".join(wanted)}
+                from "{table}"
+                where organization_id = :org
+                  and left(cast(period as text), 7) = :period
+                  {version_sql}
+                """
+            ),
+            {"org": str(org), "period": period, "version": version.lower()},
+        ).mappings()
+        totals: dict[str, float] = {}
+        found = False
+        for row in rows:
+            found = True
+            for name in wanted:
+                value = _number(row.get(name))
+                if value is None:
+                    continue
+                totals[name] = totals.get(name, 0.0) + value
+        if not found:
+            return None
+        out: dict[str, float] = {}
+        if "pipeline_arr_created" in totals:
+            out["pipeline"] = round(totals["pipeline_arr_created"], 2)
+        if "ending_pipeline_arr" in totals:
+            out["ending"] = round(totals["ending_pipeline_arr"], 2)
+        if "mqls" in totals:
+            out["mqls"] = round(totals["mqls"], 2)
+        if "sqls" in totals:
+            out["sqls"] = round(totals["sqls"], 2)
+        return out or None
+    except Exception:
+        return None
+
+
+def _pipeline_trend(db: Any, org: uuid.UUID, period: str) -> dict[str, float | str] | None:
+    import calendar
+
+    from app.services.reporting.period_utils import prior_period
+
+    cursor = (period or "").strip()[:7]
+    for _ in range(8):
+        if not cursor:
+            return None
+        current = _marketing_month(db, org, "actual_marketing_pipeline", cursor, "Actual")
+        prior = _marketing_month(db, org, "actual_marketing_pipeline", _shift_year(cursor, -1), "Actual")
+        if current and prior and "ending" in current and "ending" in prior:
+            month = int(cursor[5:7])
+            return {"month": calendar.month_name[month], "current": current["ending"], "prior": prior["ending"]}
+        cursor = prior_period(cursor)
+    return None
+
+
+def _shift_year(period: str, years: int) -> str:
+    text = (period or "").strip()[:7]
+    if len(text) != 7 or text[4] != "-":
+        return ""
+    year, month = text.split("-")
+    return f"{int(year) + years}-{month}"
+
+
 def _attach_customer_stock(
     section: RevenueSectionIn,
     db: Any,
     org: uuid.UUID,
     materiality: float,
 ) -> RevenueSectionIn:
-    """YoY and YTD: cite ending ARR by customer against the same month last year.
+    """YoY: cite ending ARR by customer against the same month last year.
 
-    Monthly new/expansion/churn rows are not this comparison. A missing side
-    leaves the stamp empty so the sentence does not invent a customer count.
+    Year to date uses the movement trend, not this month's stock. A missing
+    side leaves the stamp empty so the sentence does not invent a customer count.
     """
     from app.services.commentary.customer_comparison import compare_customer_stocks
 
     kind = (section.comparison_kind or "").strip().lower()
-    if (section.section_id or "").strip().lower() != "revenue" or kind not in {"yoy", "ytd"}:
+    if (section.section_id or "").strip().lower() != "revenue" or kind != "yoy":
         return section
     current = _load_customer_ending_rows(db, org, section.period or "")
     prior = _load_customer_ending_rows(db, org, _year_ago(section.period or ""))
