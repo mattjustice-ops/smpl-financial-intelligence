@@ -21,7 +21,12 @@ from app.services.commentary.standard_package import (
     UNCODED_COUNTERPARTY,
     is_placeholder_counterparty,
 )
-from app.services.commentary.why_rank import MEASURE_ARR, rank_why, trips_materiality
+from app.services.commentary.material_escalation import (
+    ESCALATION_WEB,
+    attached_web_clause,
+    withhold_counterparty_why,
+)
+from app.services.commentary.why_rank import MEASURE_ARR, MEASURE_LABOR_BRIDGE, rank_why, trips_materiality
 
 
 def money(amount: float, *, signed: bool = False) -> str:
@@ -651,7 +656,41 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             unnamed = list(ranked.unnamed)
             remainder = float(ranked.remainder) if ranked.remainder is not None else 0.0
             findings_by_account: dict[str, list[str]] = {}
+            clauses_by_account: dict[str, str] = {}
             for child in children:
+                child_ev = _evidence_for_line(child)
+                child_hc = ""
+                try:
+                    from app.services.commentary.operational_facts import headcount_clause
+
+                    child_hc = headcount_clause(list(child_ev.get("facts") or []))
+                except Exception:
+                    child_hc = ""
+                child_base = _web_cited(
+                    child,
+                    child_ev,
+                    vol_rate=_volume_rate_clause(child_ev.get("facts") or []),
+                    hc_bit=child_hc,
+                    evidence=evidence,
+                )
+                child_clause = ""
+                child_escalation = str(child.get("escalation") or "")
+                if child_escalation == ESCALATION_WEB and not child_base:
+                    child_clause = attached_web_clause(
+                        label=str(child.get("account") or ""),
+                        evidence=evidence,
+                    )
+                child_cited = child_base or bool(child_clause)
+                acct_key = _gl_driver_label(str(child.get("account") or "")).casefold()
+                if child_clause:
+                    clauses_by_account[acct_key] = child_clause
+                if child_escalation == ESCALATION_WEB and not child_cited:
+                    _queue_missing_web(evidence, child, review_queue=_queue)
+                if withhold_counterparty_why(
+                    escalation=child_escalation,
+                    web_cited=child_cited,
+                ):
+                    continue
                 _why, _refs, findings = _why_bits_for_line(
                     child,
                     links_by_line=links_by_line,
@@ -666,6 +705,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                 acct_key = _gl_driver_label(str(child.get("account") or "")).casefold()
                 findings_by_account.setdefault(acct_key, []).extend(findings)
             direction = "rose" if total >= 0 else "fell"
+            web_bits = [bit for bit in clauses_by_account.values() if bit]
             sentence = dept + " " + direction + " " + money(abs(total))
             same_bits: list[str] = []
             opp_bits: list[str] = []
@@ -677,6 +717,9 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                     continue
                 named_for_check.append({"label": d_label, "amount": d_amt})
                 bit = d_label + " " + money_signed(d_amt)
+                web_clause = clauses_by_account.pop(d_label.casefold(), "")
+                if web_clause:
+                    bit += " (" + web_clause + ")"
                 extras = findings_by_account.pop(d_label.casefold(), [])
                 if extras:
                     bit += _bracket_findings(extras)
@@ -711,9 +754,13 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                         sentence += (" and " if (same_bits or opp_bits) else ", driven by ") + bare
             if orphan_findings:
                 sentence += _bracket_findings(orphan_findings)
+            for bit in web_bits:
+                if bit not in sentence:
+                    sentence += " (" + bit + ")"
             candidate = sentence.rstrip(".") + "."
             has_why = "driven by" in candidate or "partly offset by" in candidate
-            if not has_why:
+            cites_web = any(bit in candidate for bit in web_bits)
+            if not has_why and not cites_web:
                 blocks.append(dept + " " + direction + " " + money(abs(total)) + ".")
                 continue
             if not named_for_check:
@@ -834,6 +881,19 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             hc_bit = headcount_clause(list(ev_line.get("facts") or []))
         except Exception:
             hc_bit = ""
+        base_cited = _web_cited(
+            lc,
+            ev_line,
+            vol_rate=vol_rate,
+            hc_bit=hc_bit,
+            evidence=evidence,
+        )
+        web_clause = ""
+        if str(lc.get("escalation") or "") == ESCALATION_WEB and not base_cited:
+            web_clause = attached_web_clause(label=raw_account or label, evidence=evidence)
+        web_cited = base_cited or bool(web_clause)
+        if str(lc.get("escalation") or "") == ESCALATION_WEB and not web_cited:
+            _queue_missing_web(evidence, lc, review_queue=_queue)
         named_for_check: list[dict[str, Any]] = []
         if vol_rate:
             sentence += ": " + vol_rate
@@ -862,6 +922,12 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                 evidence=evidence,
                 line_variance=variance,
             )
+            # m2-g6: counterparty chips are not the Why when the family web is missing.
+            if withhold_counterparty_why(
+                escalation=str(lc.get("escalation") or ""),
+                web_cited=web_cited,
+            ):
+                finding_bits = []
             # m1-g5: nest vendor findings in brackets under the lead same-direction driver.
             if finding_bits and same_bits:
                 same_bits[0] = same_bits[0] + _bracket_findings(finding_bits)
@@ -904,6 +970,9 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             if finding_bits:
                 sentence += _bracket_findings(finding_bits)
 
+        if web_clause and web_clause not in sentence:
+            sentence += " (" + web_clause + ")"
+
         # m2-g4 / F7: append loaded HC after volume×rate or dollar drivers.
         if hc_bit and hc_bit not in sentence:
             if vol_rate:
@@ -940,28 +1009,14 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
                 blocks.append(held.rstrip(".") + ".")
                 continue
             if arr_bits and not arr_ready:
-                # Feeds not stamped — queue; still name linked findings without inventing ARR.
+                # Feeds not stamped — queue. Do not let a customer chip stand in for ARR.
                 _queue(
                     "missing_feed",
                     str(lc.get("id") or ""),
                     label + ": ARR/customer feeds not attached — do not invent ARR (m2-g3)",
                     variance,
                 )
-                why_bits, _refs, finding_bits = _why_bits_for_line(
-                    lc,
-                    links_by_line=links_by_line,
-                    drivers=drivers,
-                    events=events,
-                    shared_said=shared_said,
-                    evidence=evidence,
-                    line_variance=variance,
-                )
-                held = what.rstrip(".")
-                if finding_bits:
-                    held += ", driven by " + _bracket_findings(finding_bits).strip()
-                elif why_bits:
-                    held += ", driven by " + _join(why_bits)
-                blocks.append(held + ".")
+                blocks.append(what)
                 continue
 
         candidate = sentence.rstrip(".") + "."
@@ -1299,6 +1354,59 @@ def _volume_rate_clause(facts: list[dict[str, Any]]) -> str:
     else:
         rate = "at " + rate_label + " " + money(cur_r)
     return vol + ", " + rate
+
+
+def _feed_queued(evidence: dict[str, Any], line_id: str) -> bool:
+    if not line_id:
+        return False
+    items = list(evidence.get("missing_feed_queue") or []) + list(evidence.get("review_queue") or [])
+    return any(
+        isinstance(item, dict)
+        and str(item.get("line_change_id") or "") == line_id
+        and str(item.get("kind") or "") == "missing_feed"
+        for item in items
+    )
+
+
+def _queue_missing_web(evidence: dict[str, Any], lc: dict[str, Any], *, review_queue) -> None:
+    """Queue when a family line neither cites a web nor already has a missing-feed item."""
+    line_id = str(lc.get("id") or "")
+    if _feed_queued(evidence, line_id):
+        return
+    label = str(lc.get("account") or "line")
+    amount = _num(lc.get("amount"))
+    review_queue(
+        "missing_feed",
+        line_id,
+        label + ": evidence web is not citeable. Do not invent the cause.",
+        amount,
+    )
+
+
+def _web_cited(
+    lc: dict[str, Any],
+    ev_line: dict[str, Any],
+    *,
+    vol_rate: str,
+    hc_bit: str,
+    evidence: dict[str, Any],
+) -> bool:
+    """True when this sentence already carries the family's evidence web."""
+    if vol_rate or hc_bit:
+        return True
+    pools = list(ev_line.get("drivers") or [])
+    pools.extend(list((ev_line.get("ranked") or {}).get("named") or []))
+    if any(str(d.get("measure") or "") == MEASURE_LABOR_BRIDGE for d in pools):
+        return True
+    account = str(lc.get("account") or "")
+    if "subscription" in account.casefold():
+        history = evidence.get("customer_arr_history")
+        waterfall = evidence.get("arr_waterfall")
+        if (isinstance(history, dict) and history.get("ships")) or (
+            isinstance(waterfall, dict) and waterfall.get("ships")
+        ):
+            return True
+    return False
 
 
 def _arr_context_bits(evidence: dict[str, Any]) -> list[str]:

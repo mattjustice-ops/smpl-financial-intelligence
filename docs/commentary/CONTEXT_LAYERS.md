@@ -98,8 +98,9 @@ Until an input is loaded and tied, board prose stays on the ledger floor (or que
 | Campfire gate | m1-g7 |
 | Families → feeds (evidence webs) | **m2-g0** — see [EVIDENCE_WEBS.md](EVIDENCE_WEBS.md) |
 | Labor / vendor / ARR Why paths | m2-g1 … m2-g3 |
-| Volumes/rates only when loaded | **m2-g4** |
+| Volumes/rates only when loaded | **m2-g4** (headcount and other ops) |
+| Product qty, commit vs overage, same qty for cost | **m2-g7** after G6. Neon table first. See F8. |
 | When ledger comment is enough vs webs must fire | **m2-g6** |
-| Missing feed → actionable queue | m2-g7 |
+| Missing feed → actionable queue | m2-g8 |
 
 **Rule:** enrich the spine’s *map* here; climb only the active rung in [CURRENT.md](CURRENT.md).

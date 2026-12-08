@@ -1,6 +1,6 @@
 # Commentary spine — Campfire floor → complete Why product
 
-Variance commentary in the reporting engine that is Why-outcome driven and founded in truth. It is the single source for **Executive Discussion** and **Executive Summary**. PowerPoint / Excel export stays out until Milestone 2’s product gate is green.
+Variance commentary in the reporting engine that is Why-outcome driven and founded in truth. It is the single source for **Executive Discussion**, **Executive Summary**, the MD&A deck, and the variance workbook.
 
 | Milestone | Meaning |
 |---|---|
@@ -34,11 +34,14 @@ flowchart TD
     b4[m2_g4_operational_facts]
     b5[m2_g5_integrity_continuity]
     b6[m2_g6_material_escalation]
-    b7[m2_g7_review_queue]
-    b8[m2_g8_multi_comparison]
-    b9[m2_g9_exec_tabs]
-    b10[m2_g10_product_gate]
-    b0 --> b1 --> b2 --> b3 --> b4 --> b5 --> b6 --> b7 --> b8 --> b9 --> b10
+    b7[m2_g7_revenue_facts]
+    b8[m2_g8_review_queue]
+    b9[m2_g9_multi_comparison]
+    b10[m2_g10_exec_tabs]
+    b11[m2_g11_mda_presentation]
+    b12[m2_g12_variance_workbook]
+    b13[m2_g13_product_gate]
+    b0 --> b1 --> b2 --> b3 --> b4 --> b5 --> b6 --> b7 --> b8 --> b9 --> b10 --> b11 --> b12 --> b13
   end
   m1 --> m2
 ```
@@ -85,7 +88,7 @@ Do **not** copy Campfire’s “may reflect…” / “Confirm whether…” hed
 | `spine/m1-g6-direction-honesty` | Direction honesty | No false `increased $X to $Y`. **Done — #719.** |
 | `spine/m1-g7-campfire-gate` | Campfire gate | Fixture + two-close regression; identity bridges share floor voice. **Done — #720.** M1 floor snapshot: [baselines/m1-campfire-floor/](baselines/m1-campfire-floor/README.md). |
 
-M1 is closed. Active climb is **`spine/m2-g6-material-escalation`** (`m2-g0` … `m2-g5` done). Diff M2 prose against the M1 baseline above.
+M1 is closed. **`spine/m2-g6-material-escalation`** is done (`m2-g0` … `m2-g6`). Next climb is `m2-g7` after G6 merges. Diff M2 prose against the M1 baseline above.
 
 ## Milestone 2 branches
 
@@ -95,17 +98,17 @@ M1 is closed. Active climb is **`spine/m2-g6-material-escalation`** (`m2-g0` …
 | `spine/m2-g1-labor-why` | Labor / compensation Why | Bridge bars that foot, or precise queue. **Done — attach from compensation bridges or queue `labor_cost_bridge`.** |
 | `spine/m2-g2-opex-vendor-why` | OpEx vendor / software Why | Top counterparties (+ usage when loaded). **Done — stamp CPs / usage or queue `gl_flux_events`.** |
 | `spine/m2-g3-revenue-arr-why` | Revenue / ARR / customer Why | ARR foots or clear queue; customers on right lines. **Done — stamp history/waterfall or queue; publish ARR context on subscription.** |
-| `spine/m2-g4-operational-facts` | Operational facts | Counts/rates/usage only when loaded and supporting dollars. **Done — stamp ops/HC or queue; grouped usage feed = F8.** |
+| `spine/m2-g4-operational-facts` | Operational facts | Counts/rates/HC only when loaded and supporting dollars. **Done — stamp ops/HC or queue.** Product usage is the next revenue rung, not a reopen of this one. |
 | `spine/m2-g5-integrity-continuity` | Integrity / continuity | Hist vs close mismatches disclosed honestly. **Done — disclose rewritten/compiled history + foot breaks.** |
-| `spine/m2-g6-material-escalation` | Material escalation | When Campfire txn comment is enough vs when M2 webs must fire. |
-| `spine/m2-g7-review-queue` | Review queue as product | Board prose question-free; queue actionable. |
-| `spine/m2-g8-multi-comparison` | Multi-comparison | Same rules on MoM + budget (then forecast/YoY). |
-| `spine/m2-g9-exec-tabs` | Exec Discussion + Summary | Tabs consume this engine only. |
-| `spine/m2-g10-product-gate` | Product acceptance gate | **Closes the spine** for variance commentary product. |
+| `spine/m2-g6-material-escalation` | Material escalation | Material family line cites its web or queues the feed. Every other material line keeps the Campfire txn comment. Immaterial stays silent. **Done — cite attached usage/labor/funnel/counts, else queue.** |
+| `spine/m2-g7-revenue-facts` | Revenue facts | Empty `actual_product_usage` plus loader. Commentary cites rows only when loaded. No demo rows. See F8. |
+| `spine/m2-g8-review-queue` | Review queue as product | Missing feeds, tie breaks, and owner items are actionable in the reporting UI. None of that text is in board prose. |
+| `spine/m2-g9-multi-comparison` | Multi-comparison | Same escalation and webs on MoM and budget. Forecast and YoY use that engine when those comparisons are in the pack. |
+| `spine/m2-g10-exec-tabs` | Exec Discussion + Summary | Those two tabs render this commentary only. |
+| `spine/m2-g11-mda-presentation` | MD&A presentation | Slides quote this engine. No second narrative. |
+| `spine/m2-g12-variance-workbook` | Variance commentary workbook | Excel leave-behind. Same engine, same feet, Campfire-style flux layout. |
+| `spine/m2-g13-product-gate` | Product acceptance gate | Checklist green on two closes, including the deck and the workbook. **Closes M2.** |
 
 ---
 
-## After M2 product gate
-
-- PPTX / Excel MD&A commentary as a quality surface
-- No wholesale “Claude Step 2” rewrite outside these rungs
+The board the customer sits in stays G10. The MD&A deck is G11. The variance workbook is G12. G13 checks all three against two closes.

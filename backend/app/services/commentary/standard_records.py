@@ -51,6 +51,8 @@ class LineChange(BaseModel):
     held: bool = False
     block_reason: str = ""
     ready: bool = True
+    # m2-g6: silence | ledger | web. Ledger = Campfire txn comment is enough.
+    escalation: str = ""
 
 
 class Driver(BaseModel):

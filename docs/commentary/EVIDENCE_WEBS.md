@@ -44,7 +44,7 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 
 **Code path:** `_attach_operational_facts` + `operational_facts.py` — stamp `operational_volumes` / `headcount_roster` from loaded line facts (volume×rate, HC/hires); queue `operational_volumes` or `headcount_roster` when material implementation/hosting/software/compensation lacks them. Writer names volume×rate and HC when present.
 
-**Ingest rule (F8):** customer/product usage for usage-based revenue must be **period × customer × meter aggregates** — never raw event grain.
+**Ingest rule (F8), read on `m2-g7-revenue-facts`:** one grouped table, period × customer × product × meter. It labels ARR expansion and contraction and splits usage revenue into commit versus overage. The same quantity times unit cost feeds cost of revenue only when unit cost is on the row. G4 stays headcount and other operational counts. See `OPEN_ITEMS` F8.
 
 - [x] Stamp when facts support dollars
 - [x] Precise feed queue when missing
@@ -60,4 +60,16 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - [x] Board continuity note + review queue
 - [x] Tests in `backend/tests/test_m2_g5_integrity_continuity.py`
 
-Next: `spine/m2-g6-material-escalation`.
+## m2-g6 material escalation
+
+**Code path:** `material_escalation.py` stamps each line `silence`, `ledger`, or `web`. `attach_standard_package` queues a missing feed only when the stamp is `web`.
+
+- [x] Immaterial family line does not ask for a web
+- [x] Material line with no web keeps the ledger path (no M2 queue)
+- [x] Material family line queues the missing feed
+- [x] Board sentence does not let a counterparty comment stand as the Why when the web is missing
+- [x] Loaded usage, labor bridge, funnel counts, or implementation counts are cited
+- [x] A stamp with nothing citeable is queued
+- [x] Tests in `backend/tests/test_m2_g6_material_escalation.py`
+
+Next after this rung: `spine/m2-g7-revenue-facts`.

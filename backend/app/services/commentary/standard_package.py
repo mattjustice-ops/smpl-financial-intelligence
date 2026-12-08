@@ -18,6 +18,7 @@ from app.services.commentary.evidence_webs import (
     enrich_evidence_webs,
     queue_missing_m2_webs_for_line,
 )
+from app.services.commentary.material_escalation import ESCALATION_WEB, escalation_for_line
 from app.services.commentary.standard_checks import classify_account_kind, checks_for_kind
 from app.services.commentary.standard_events import classify_txn_move, txn_comparison
 from app.services.commentary.why_rank import (
@@ -510,6 +511,12 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
                 )
 
         held = bool(blocked)
+        escalation = escalation_for_line(
+            label=label,
+            amount=variance,
+            base=prior,
+            floor=materiality,
+        )
         # Relevant for relative tests stays true so held lines remain in parent math (case 34).
         lc = LineChange(
             id=line_id,
@@ -530,6 +537,7 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
             held=held,
             block_reason=block_reason,
             ready=not held,
+            escalation=escalation,
         )
         line_changes.append(lc)
         line["line_change_id"] = line_id
@@ -537,6 +545,7 @@ def build_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any]
         line["blocked"] = blocked
         line["held"] = held
         line["ready"] = not held
+        line["escalation"] = escalation
 
         # m1-g3: counterparty moves labeled new/gone/up/down/credit; foots by construction.
         txn_rows = [
@@ -814,7 +823,9 @@ def attach_standard_package(evidence: dict[str, Any], *, settings: dict[str, Any
     attached = list(evidence.get("attached_feeds") or [])
     missing_feed_items: list[dict[str, Any]] = []
     for lc in package.line_changes:
-        if not (lc.relevant or lc.ready) or lc.blocked or lc.held:
+        # m2-g6: only a material family line requires an M2 web. Campfire txn
+        # comment is enough for every other material line. Immaterial stays silent.
+        if lc.escalation != ESCALATION_WEB or lc.blocked or lc.held:
             continue
         missing_feed_items.extend(
             queue_missing_m2_webs_for_line(

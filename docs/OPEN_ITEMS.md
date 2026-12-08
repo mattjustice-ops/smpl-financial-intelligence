@@ -2,7 +2,7 @@
 
 Living list of holes, deferred work, and known data debt.  
 **Rule:** Platform stays honest. Data fixes happen later unless Matt prioritizes them.  
-Last updated: **2026-12-07**.
+Last updated: **2026-12-08**.
 
 ---
 
@@ -39,9 +39,10 @@ Last updated: **2026-12-07**.
 | F3 | Inventory what a **new forecast version** exports/creates into DW | With F2 |
 | F4 | Update `COMMISSION_CAPITALIZATION_DESIGN.md` status header (stale “nothing built”) | With DOC_STATUS / Part 2 hygiene |
 | F5 | Refresh SOC2/controls data-source docs for Type I + Type II (~6 months to audit) | Compliance track |
-| F6 | PPTX/Excel MD&A commentary as quality surface | After M2 product gate |
+| F6 | **MD&A deck is `m2-g11`. Variance workbook is `m2-g12`.** Same sentences as the engine. Board tabs stay G10. No second Why writer. | On those rungs, before `m2-g13` |
 | F7 | HC +/− / labor Why **board prose** | `m2-g1` attach/queue is done (#727); `m2-g4` surfaces headcount/hires facts in prose when loaded. Deeper volume×rate×mix labor bars still need footed bridge. |
-| F8 | **Customer usage feed = grouped aggregates** | DW ingest: period × customer (or cohort) × meter — units, unit cost, amount, overage bucket. **Never** raw event grain (can be billions of rows). Commentary reads the rollup only. |
+| F8 | **Revenue facts in Neon before the next customer** | **Schema now. Commentary is `m2-g7-revenue-facts`, after G6.** One Actual table, `actual_product_usage`: period × customer × product × meter. Users are already grouped. Columns: product role (staple or new), qty, prior qty, included qty (contracted level), price rate, overage rate, commit amount, overage amount, and a nullable unit cost plus cost amount. ARR waterfall dollars stay the book. Expansion and contraction are labeled by joining this row (more users of a staple, or adoption of a new product). Usage revenue is commit versus overage. CoR uses the same qty × unit cost only when unit cost is filled in. An average cost spread across the company is not written back onto customers. No demo rows. Budget and Forecast twins only when those engines need them. |
+| F9 | **Watch compiled history and put dropped months back** | **Future.** Not this rung. A compiled schedule month can disappear while the source book is still loaded (2026-12-08: FY25 Nov–Dec ending ARR and net new were gone from `actual_mrr_waterfall`; Jan–Oct and the subscription book were intact, and the Dec book still ended at $75M). The Forecast/Budget “missing history” banner only shows after someone opens the page. **Done:** a check notices when a previously complete compiled series loses months, rebuilds those months from the still-loaded source (subscription book for ARR — same compile path, no invented amount), and raises an alert only when the source itself is gone. Do not formula-fill. Do not wait for the customer to report it. |
 
 ---
 

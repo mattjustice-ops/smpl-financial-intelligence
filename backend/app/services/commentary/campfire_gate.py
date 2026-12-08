@@ -161,6 +161,34 @@ def check_txn_findings_when_present(evidence: dict[str, Any], paragraph: str) ->
         and not e.get("placeholder")
         and str(e.get("counterparty") or "").strip()
     ]
+    # m2-g6: a family line whose web is missing does not print the txn chip.
+    web_lines = {
+        str(lc.get("id") or "")
+        for lc in (package.get("line_changes") or [])
+        if str(lc.get("escalation") or "") == "web"
+    }
+    queued_lines = {
+        str(item.get("line_change_id") or "")
+        for item in list(evidence.get("missing_feed_queue") or [])
+        + list(evidence.get("review_queue") or [])
+        if str(item.get("kind") or "") == "missing_feed"
+    }
+    held_lines = web_lines & queued_lines
+    if held_lines:
+        linked: dict[str, set[str]] = {}
+        for link in package.get("links") or []:
+            evt_id = str(link.get("event_id") or "")
+            line_id = str(link.get("line_change_id") or "")
+            if evt_id and line_id:
+                linked.setdefault(evt_id, set()).add(line_id)
+        labeled = [
+            e
+            for e in labeled
+            if not (
+                linked.get(str(e.get("id") or ""))
+                and linked[str(e.get("id") or "")] <= held_lines
+            )
+        ]
     if not labeled:
         return fails
     # At least one real counterparty or uncoded should appear.
