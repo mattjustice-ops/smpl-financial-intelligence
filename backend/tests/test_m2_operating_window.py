@@ -94,13 +94,12 @@ def test_budget_separates_in_line_from_a_real_gap() -> None:
         },
         money=money,
     )
-    assert "New business of $1.04m is below the budget of $1.79m" in text
+    assert "New business is short of the budget, $1.04m against $1.79m" in text
     assert "Expansion is in line with budget" in text
-    assert "Churn of $1.23m is above the budget of $630.94k" in text
-    assert "Net dollar retention of 99.2% is below the budget of 99.9%" in text
+    assert "Churn is higher than budget, $1.23m against $630.94k" in text
+    assert "That leaves net dollar retention at 99.2% against a budget of 99.9%" in text
     assert "Recurring services revenue is in line with budget" in text
-    assert "Pipeline created of $6.00m is above the budget of $4.00m" in text
-    assert "MQL conversion of 30% is below the budget of 50%" in text
+    assert "Pipeline created is $6.00m against a budget of $4.00m, while MQL conversion is 30% against 50%" in text
     assert "Clearwater" not in text
 
 
@@ -126,8 +125,8 @@ def test_ytd_trend_compares_last_year_the_quarter_and_pipeline() -> None:
         },
         money=money,
     )
-    assert "Year to date, new business is $10.22m and expansion is $5.41m" in text
-    assert "against new business of $5.24m and expansion of $3.35m last year" in text
+    assert "Year to date is ahead of last year. New business is $10.22m against $5.24m, and expansion is $5.41m against $3.35m" in text
+    assert "Net new ARR is $10.70m against $6.73m" in text
     assert "Second-quarter net new ARR is $5.80m, against $2.92m last year" in text
     assert "Ending pipeline in June is $8.36m, against $4.92m in June last year" in text
 
@@ -168,6 +167,6 @@ def test_the_budget_paragraph_uses_the_operating_clause() -> None:
     evidence = build_revenue_evidence(section)
     assert evidence["comparison_kind"] == "budget"
     prose = write_standard_paragraph(evidence)
-    assert "Churn of $1.23m is above the budget of $630.94k" in prose
+    assert "Churn is higher than budget, $1.23m against $630.94k" in prose
     assert "Clearwater" not in prose
     assert any(item.get("feed_id") == "marketing_funnel" for item in evidence["review_queue"])

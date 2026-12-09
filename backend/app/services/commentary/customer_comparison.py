@@ -179,20 +179,20 @@ def customer_comparison_clause(
 
     count = int(stamp.get("customers") or 0)
     count_prior = int(stamp.get("customers_prior") or 0)
-    if count < 1 or count_prior < 1:
-        return ""
     book = str(stamp.get("source") or "") == "subscription_book"
-    bits = [
-        _driver_sentence(
-            stamp,
-            count=count,
-            count_prior=count_prior,
-            revenue_current=_num(revenue_current),
-            revenue_prior=_num(revenue_prior),
-            money=money,
+    bits: list[str] = []
+    if count >= 1 and count_prior >= 1:
+        bits.append(
+            _driver_sentence(
+                stamp,
+                count=count,
+                count_prior=count_prior,
+                revenue_current=_num(revenue_current),
+                revenue_prior=_num(revenue_prior),
+                money=money,
+            )
         )
-    ]
-    if book and _num(revenue_current) is not None and _num(revenue_prior) is not None:
+    if book and count >= 1 and count_prior >= 1 and _num(revenue_current) is not None and _num(revenue_prior) is not None:
         arr_average = _arr_average_sentence(stamp, money)
         if arr_average:
             bits.append(arr_average)

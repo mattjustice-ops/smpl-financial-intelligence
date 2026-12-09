@@ -1544,16 +1544,20 @@ def _attach_customer_stock(
         prior = _load_customer_ending_rows(db, org, year_ago)
         source = "ending_arr_stock"
     stamp = compare_customer_stocks(current, prior, materiality=materiality)
-    if not stamp:
-        return section
-    stamp = {**stamp, "source": source}
-    if source != "subscription_book":
-        older_period = _year_ago(year_ago)
-        if older_period:
-            older_rows = _load_customer_ending_rows(db, org, older_period)
-            older = compare_customer_stocks(prior, older_rows, materiality=materiality)
-            if older and older.get("bridge_foots"):
-                stamp = {**stamp, "prior_growth": older.get("buckets") or {}}
+    if stamp and source != "subscription_book" and not _stock_foots_waterfall(db, org, period, year_ago, stamp):
+        # A movement extract that does not foot ending ARR is not a customer count.
+        stamp = None
+    if stamp:
+        stamp = {**stamp, "source": source}
+        if source != "subscription_book":
+            older_period = _year_ago(year_ago)
+            if older_period:
+                older_rows = _load_customer_ending_rows(db, org, older_period)
+                older = compare_customer_stocks(prior, older_rows, materiality=materiality)
+                if older and older.get("bridge_foots"):
+                    stamp = {**stamp, "prior_growth": older.get("buckets") or {}}
+    else:
+        stamp = {"ships": True, "customers": 0, "customers_prior": 0}
     compared = _new_business_compare(db, org, period, year_ago)
     if compared:
         stamp = {**stamp, "new_business_compare": compared}
@@ -1561,14 +1565,27 @@ def _attach_customer_stock(
     if cohort:
         stamp = {**stamp, "renewal_cohort": cohort}
     retention = _retention_pair(db, org, period, year_ago)
-    if retention:
+    if retention and stamp.get("customers"):
         stamp = {**stamp, "retention": retention}
-    history = {
-        "ships": True,
-        "status": "pass",
-        "source": source,
-    }
-    return section.model_copy(update={"customer_comparison": stamp, "customer_arr_history": history})
+    if not stamp.get("customers") and not compared and not cohort:
+        return section
+    update: dict[str, Any] = {"customer_comparison": stamp}
+    if stamp.get("customers"):
+        update["customer_arr_history"] = {"ships": True, "status": "pass", "source": source}
+    return section.model_copy(update=update)
+
+
+def _stock_foots_waterfall(db: Any, org: uuid.UUID, period: str, year_ago: str, stamp: dict[str, Any]) -> bool:
+    """True when both ending stocks match the waterfall, or the waterfall cannot be read."""
+    current = _waterfall_amount(db, org, period, "ending_arr")
+    prior = _waterfall_amount(db, org, year_ago, "ending_arr")
+    if current is None or prior is None:
+        return True
+    ending = _number(stamp.get("ending_arr"))
+    ending_prior = _number(stamp.get("ending_arr_prior"))
+    if ending is None or ending_prior is None:
+        return False
+    return abs(ending - current) < 1 and abs(ending_prior - prior) < 1
 
 
 def _month_end(period: str) -> str:
