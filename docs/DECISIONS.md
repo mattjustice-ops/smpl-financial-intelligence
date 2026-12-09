@@ -32,6 +32,8 @@ Source pack: principles-layer handoff Part 1 (2026-10-05→15) + Part 1B (throug
 | 2026-12-07 | **C1–C14** owner resolutions (see handoff / `PRINCIPLES.md`) | Align docs and practice | Conflicting stale docs |
 | 2026-12-07 | Forecast must **generate** commission (etc.) DW outputs from bookings/pipeline/quotas; inventory forecast-version exports; **after M2** | Board needs Forecast-written DW | Forecast-only-as-consumer of preloaded lines |
 | 2026-12-07 | SOC2/controls docs to be refreshed for Type I + Type II readiness (~6 months to audit) | Compliance | Stale “authoritative” June-era maps |
+| 2026-12-09 | Every surface shows a total only as the sum of the loaded detail (P22). Statements already sum the general ledger. ARR, and any other prepared schedule, follows the same test. | The stored waterfall and the old statement packs had been smoothed and plugged so the screens balanced | Prepared totals as a second set of books |
+| 2026-12-09 | Extra ledger batches are folded into the original month. The month total does not change. | Actual, budget, and forecast each had later edits sitting beside the original lines. The board was already adding them. | A second labeled copy of the same month |
 
 ## Owner conflict resolutions (2026-12-07) — index
 

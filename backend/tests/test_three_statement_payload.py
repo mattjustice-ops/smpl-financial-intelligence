@@ -13,6 +13,27 @@ from app.services.reporting.three_statement_payload import (
 )
 
 
+def test_actual_arr_keeps_an_unmapped_deal_off_the_named_lines() -> None:
+    from app.services.reporting.three_statement_payload import _assemble_actual_arr
+
+    rows = _assemble_actual_arr(
+        {"2026-06": {"arr_nb": 10.0}},
+        {"2026-06": 4.0},
+        {"2026-05": 100.0, "2026-06": 110.0},
+    )
+
+    june = rows["2026-06"]
+    assert june["arr_bop"] == 100.0
+    assert june["arr_nb"] == 10.0
+    assert june["arr_eop"] == 110.0
+    assert june["arr_unmapped"] == 4.0
+    assert "arr_tie_gap" not in june
+    short = _assemble_actual_arr({"2026-06": {"arr_nb": 10.0}}, {}, {"2026-05": 100.0, "2026-06": 105.0})
+    assert short["2026-06"]["arr_tie_gap"] == -5.0
+    opened = _assemble_actual_arr({}, {}, {"2023-12": 52_000_000.0, "2024-01": 52_746_076.99})
+    assert opened["2024-01"]["arr_bop"] == 52_000_000.0
+
+
 def test_normalize_mrr_metrics_derives_net_new_and_retention() -> None:
     metrics = _normalize_mrr_metrics(
         {
@@ -42,19 +63,6 @@ def test_build_arr_waterfall_table_uses_actual_through_close() -> None:
     db = MagicMock()
 
     def fake_read(_db, _org, table_name):
-        if table_name == "actual_mrr_waterfall":
-            return [
-                {
-                    "period": "2026-06",
-                    "beginning_arr": 83_445_000.0,
-                    "new_business_arr": 1_920_000.0,
-                    "expansion_arr": 980_000.0,
-                    "contraction_arr": 225_000.0,
-                    "churn_arr": 115_000.0,
-                    "reactivation_arr": 95_000.0,
-                    "ending_arr": 86_100_000.0,
-                }
-            ]
         if table_name == "forecast_mrr_waterfall":
             return [
                 {
@@ -73,7 +81,19 @@ def test_build_arr_waterfall_table_uses_actual_through_close() -> None:
     import app.services.reporting.three_statement_payload as payload_mod
 
     original = payload_mod._read_statement_table
+    original_actual = payload_mod.actual_arr_by_period
     payload_mod._read_statement_table = fake_read
+    payload_mod.actual_arr_by_period = lambda _db, _org: {
+        "2026-06": {
+            "arr_bop": 83_445_000.0,
+            "arr_nb": 1_920_000.0,
+            "arr_exp": 980_000.0,
+            "arr_cont": 225_000.0,
+            "arr_churn": 115_000.0,
+            "arr_react": 95_000.0,
+            "arr_eop": 86_100_000.0,
+        }
+    }
     try:
         table = build_arr_waterfall_table(
             db,
@@ -84,6 +104,7 @@ def test_build_arr_waterfall_table_uses_actual_through_close() -> None:
         )
     finally:
         payload_mod._read_statement_table = original
+        payload_mod.actual_arr_by_period = original_actual
 
     assert table["Ending"][5] == 86_100_000.0
     assert table["Ending"][6] == 88_076_000.0
@@ -146,13 +167,16 @@ def _budget_wf_table(budget_rows):
         return budget_rows if table_name == "budget_mrr_waterfall" else []
 
     original = payload_mod._read_statement_table
+    original_actual = payload_mod.actual_arr_by_period
     payload_mod._read_statement_table = fake_read
+    payload_mod.actual_arr_by_period = lambda _db, _org: {}
     try:
         return payload_mod.build_arr_waterfall_table(
             MagicMock(), uuid.uuid4(), as_of="2026-06", start_period="2026-01", end_period="2026-03"
         )
     finally:
         payload_mod._read_statement_table = original
+        payload_mod.actual_arr_by_period = original_actual
 
 
 def test_build_arr_waterfall_table_carries_loaded_budget_rows() -> None:
@@ -187,19 +211,25 @@ def test_retention_block_is_monthly_rates_by_scenario() -> None:
                 "ending_arr": base + exp - cont - churn}
 
     tables = {
-        "actual_mrr_waterfall": [movement("2026-05", 100.0, 3.0, 1.0, 2.0), movement("2026-06", 100.0, 1.0, 1.0, 1.0),
-                                 movement("2026-07", 100.0, 9.0, 0.0, 0.0)],
         "budget_mrr_waterfall": [movement("2026-06", 200.0, 4.0, 2.0, 0.0)],
         "forecast_mrr_waterfall": [movement("2026-06", 100.0, 9.0, 0.0, 0.0), movement("2026-07", 100.0, 0.0, 0.0, 5.0)],
     }
+    actual = {
+        "2026-05": {"arr_bop": 100.0, "arr_nb": 0.0, "arr_exp": 3.0, "arr_react": 0.0, "arr_cont": 1.0, "arr_churn": 2.0, "arr_eop": 100.0},
+        "2026-06": {"arr_bop": 100.0, "arr_nb": 0.0, "arr_exp": 1.0, "arr_react": 0.0, "arr_cont": 1.0, "arr_churn": 1.0, "arr_eop": 99.0},
+        "2026-07": {"arr_bop": 100.0, "arr_nb": 0.0, "arr_exp": 9.0, "arr_react": 0.0, "arr_cont": 0.0, "arr_churn": 0.0, "arr_eop": 109.0},
+    }
     original = payload_mod._read_statement_table
+    original_actual = payload_mod.actual_arr_by_period
     payload_mod._read_statement_table = lambda _db, _org, name: tables.get(name, [])
+    payload_mod.actual_arr_by_period = lambda _db, _org: actual
     try:
         block = payload_mod.build_retention_block(
             MagicMock(), uuid.uuid4(), as_of="2026-06", start_period="2026-05", end_period="2026-07"
         )
     finally:
         payload_mod._read_statement_table = original
+        payload_mod.actual_arr_by_period = original_actual
 
     assert block["Actual"] == {"2026-05": {"nrr": 1.0, "grr": 0.97}, "2026-06": {"nrr": 0.99, "grr": 0.98}}
     assert block["Budget"] == {"2026-06": {"nrr": 1.01, "grr": 0.99}}

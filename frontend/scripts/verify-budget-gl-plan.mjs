@@ -120,6 +120,12 @@ const SO = win.SMPLOutlook;
 check('getWarehouseGlExpenseTypes exported', typeof SO.getWarehouseGlExpenseTypes === 'function');
 check('getLoadedStatementRow exported', typeof SO.getLoadedStatementRow === 'function');
 win.SMPL_DEMO_TS_DATA = {
+  Actual: { gl_expense_types: { '2026-05': { 'ga|Finance|Software': 99 } }, bs: { '2026-05': { prepaids: 99 } } },
+  Forecast: { gl_expense_types: { '2026-11': { 'ga|Finance|Software': 99 } }, bs: { '2026-12': { prepaids: 99 } } },
+};
+check('embedded demo statement is not read', SO.getWarehouseGlExpenseTypes('2026-05', '2026-06') == null);
+win.SMPL_LIVE_OUTLOOK = true;
+win.SMPL_TS_DATA = {
   Actual: { gl_expense_types: { '2026-05': { 'ga|Finance|Software': 10 } }, bs: { '2026-05': { prepaids: 7 } } },
   Forecast: { gl_expense_types: { '2026-11': { 'ga|Finance|Software': 20 } }, bs: { '2026-12': { prepaids: 9 } } },
 };

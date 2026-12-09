@@ -47,6 +47,7 @@ Board / Reporting / Commentary / Close surfaces  →  read DW only
 | P19 | **Cash bridge is GL-led**; do not auto-plug unexplained cash into Other operating. |
 | P20 | Extra Why context (ops / contract / policy) only when feeds are **loaded and tied**; else review-queue with missing feed id — never invent narrative. |
 | P21 | **Forecast engine must generate** the DW outputs Board needs from forecasted bookings / pipeline / quotas (commissions and related). Simpler math is fine; “only consume pre-loaded lines” is not enough. **Post-M2** upgrade — see `OPEN_ITEMS.md`. |
+| P22 | **A shown total is the sum of the loaded detail for that subject.** Statements and spend sum the general ledger. ARR sums the opportunities and the subscriptions open on the month-end date. Headcount sums the roster. Funnel counts sum the funnel rows. A waterfall, statement pack, or other prepared total is shown only when this system compiled it from that detail and it still equals the detail. A total that was smoothed, filled in to force a tie, copied forward, or typed so a screen would balance is not a source. The platform does not keep a second number to make the first one balance. If the detail is missing, or the prepared total does not equal it, show the gap. |
 
 ---
 

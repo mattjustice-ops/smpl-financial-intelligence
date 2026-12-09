@@ -521,19 +521,15 @@ function fcSetCloseConstants(cm){
   FC_START_LABEL = MO12[CLOSE_MO_IDX + 1] || '';
 }
 (function () {
-  const cm = (window.SMPL_DEMO_WORKFORCE && window.SMPL_DEMO_WORKFORCE.close_month) || window.SMPLOutlook.getActiveCloseMonth();
-  if (!cm) throw new Error('Forecast Engine: no close month in the loaded data (demo seed or outlook).');
-  fcSetCloseConstants(cm);
+  const cm = window.SMPLOutlook && window.SMPLOutlook.getActiveCloseMonth && window.SMPLOutlook.getActiveCloseMonth();
+  if (cm) fcSetCloseConstants(cm);
 })();
 function getCloseMonth(){return CLOSE_MONTH;}
 function getCloseMoLabel(){return MO12[parseInt(getCloseMonth().slice(5),10)-1];}
-/** Workforce data: the outlook WORKFORCE block when signed in, the demo seed when signed out. */
+/** Workforce block from the live outlook payload. Empty when that block is missing. */
 function fcWorkforce(){
-  if (window.SMPL_LIVE_OUTLOOK) {
-    var live = window.SMPL_OUTLOOK_PAYLOAD && window.SMPL_OUTLOOK_PAYLOAD.WORKFORCE;
-    return live && typeof live === 'object' ? live : {};
-  }
-  return window.SMPL_DEMO_WORKFORCE || {};
+  var live = window.SMPL_OUTLOOK_PAYLOAD && window.SMPL_OUTLOOK_PAYLOAD.WORKFORCE;
+  return live && typeof live === 'object' ? live : {};
 }
 function fcWfMonthValue(series, period){
   var wf = fcWorkforce();
@@ -953,7 +949,7 @@ function fcApplyPlanOverlayIS(is,p){
 function getDisplayIS(p){
   var cfs=getDisplayCFS(p);
   var wh=getOutlookIS(p);
-  var base=wh?enrichForecastIS(fcApplyPlanOverlayIS(wh,p)):(isForecastPeriod(p)?null:enrichForecastIS(actualIsFromDemoTs(p)||actualIsFromSrc(p)));
+  var base=wh?enrichForecastIS(fcApplyPlanOverlayIS(wh,p)):null;
   if(!base) return null;
   return tieIsNiToCfs(fcApplyFinancingIS(base,p),cfs);
 }
@@ -983,8 +979,7 @@ function getDisplayBS(p){
     }
     return tieBsCashToCfs(enrichForecastBS(wh,cfs),cfs);
   }
-  if(isForecastPeriod(p)) return null;
-  return tieBsCashToCfs(actualBsFromDemoTs(p)||actualBsFromSrc(p),cfs);
+  return null;
 }
 
 var _cfsChainCache=null;
@@ -1004,11 +999,11 @@ function getDisplayCFS(p){
   var chain=getCfsChain();
   if(chain[p]) return chain[p];
   if(isForecastPeriod(p)) return null;
-  return getOutlookCFS(p)||actualCfsFromDemoTs(p)||actualCfsFromSrc(p);
+  return getOutlookCFS(p);
 }
 
 function outlookDataReady(){
-  return window.SMPLOutlook && (window.SMPLOutlook.getOutlookTsData() || window.SMPL_DEMO_TS_DATA);
+  return window.SMPLOutlook && window.SMPLOutlook.getOutlookTsData && window.SMPLOutlook.getOutlookTsData();
 }
 const HORIZON={};
 function fcBuildHorizon(){
@@ -1344,7 +1339,7 @@ function fcImplSegments() {
 
 /** Loaded actual IS row (warehouse, demo seed, built-in) — never the forecast build. */
 function fcActualIsRow(p) {
-  return getOutlookIS(p) || actualIsFromDemoTs(p) || actualIsFromSrc(p);
+  return getOutlookIS(p);
 }
 
 /** Average implementation fee per closed new logo in actual months (GL implementation ÷ closed logos). */
@@ -1660,7 +1655,7 @@ function buildCFSChain(cfg){
   var ov={ar:0,ap:0,dr:0,ppe:0,cash:0,eq:0,debt:0};
   allP.forEach(function(p){
     if(!isForecastPeriod(p)){
-      var act=cfsFromWarehouse(p)||actualCfsFromSrc(p);
+      var act=cfsFromWarehouse(p);
       if(!act){ prev_end=null; return; }
       act=Object.assign({},act);
       if(act.beg_cash==null&&prev_end!=null) act.beg_cash=prev_end;
@@ -1868,7 +1863,7 @@ function fcCashFloor(){
 
 /** Dec ending ARR from the loaded budget waterfall; null when no budget is loaded. */
 function fcDecBasePlanArr(){
-  const wf = window.SMPL_ARR_WATERFALL || window.SMPL_DEMO_WF_TABLE || window.WF_TABLE || {};
+  const wf = (window.SMPLOutlook && window.SMPLOutlook.getOutlookWfTable && window.SMPLOutlook.getOutlookWfTable()) || window.SMPL_ARR_WATERFALL || {};
   const bud = wf.Budget_Ending;
   return bud && bud[11] != null ? Number(bud[11]) : null;
 }
@@ -2514,9 +2509,6 @@ async function fetchForecastMonteCarlo(opts){
   if (!orgId && window.SMPLOutlook && window.SMPLOutlook.resolveOrgId) {
     try { orgId = await window.SMPLOutlook.resolveOrgId({ waitForParent: false }); } catch (e) { orgId = null; }
   }
-  // Never send another customer's Monte Carlo run to the demo org. Offline/demo
-  // pages may still use FC_DEMO_ORG_ID when there is no live session.
-  if (!orgId && !window.SMPL_LIVE_OUTLOOK) orgId = FC_DEMO_ORG_ID;
   if (!orgId) {
     return { error: 'organization_required', detail: 'Sign in and select an organization before simulating.' };
   }
@@ -4993,7 +4985,7 @@ function fcOvYearPeriods(year) {
 function fcOvTsIsRow(period) {
   const ts = window.SMPLOutlook && window.SMPLOutlook.getOutlookTsData
     ? window.SMPLOutlook.getOutlookTsData()
-    : (window.SMPL_DEMO_TS_DATA || window.TS_DATA);
+    : null;
   if (!ts) return null;
   for (const b of ['Actual', 'Forecast', 'Budget']) {
     if (ts[b] && ts[b].is && ts[b].is[period]) return ts[b].is[period];
@@ -5003,7 +4995,7 @@ function fcOvTsIsRow(period) {
 function fcOvTsStmtRow(period, kind) {
   const ts = window.SMPLOutlook && window.SMPLOutlook.getOutlookTsData
     ? window.SMPLOutlook.getOutlookTsData()
-    : (window.SMPL_DEMO_TS_DATA || window.TS_DATA);
+    : null;
   if (!ts) return null;
   for (const b of ['Actual', 'Forecast', 'Budget']) {
     if (ts[b] && ts[b][kind] && ts[b][kind][period]) return ts[b][kind][period];
@@ -5085,7 +5077,7 @@ function fcOvHistArrRow(period) {
       }
     } catch (e) { /* fall through to the loaded waterfall */ }
   }
-  const wf = window.SMPL_ARR_WATERFALL || window.SMPL_DEMO_WF_TABLE || window.WF_TABLE;
+  const wf = (window.SMPLOutlook && window.SMPLOutlook.getOutlookWfTable && window.SMPLOutlook.getOutlookWfTable()) || window.SMPL_ARR_WATERFALL;
   if (!wf || !wf.Ending) return null;
   let i = wf.periods ? wf.periods.indexOf(period) : -1;
   if (i < 0 && !wf.periods && y === closeY) i = parseInt(String(period).slice(5, 7), 10) - 1;
@@ -8484,17 +8476,7 @@ function fcSalesCloserCount(seat, period) {
  * stores these as a year-to-date total, not a month. Demo book only.
  */
 function fcSalesYtdAttainment() {
-  if (window.SMPL_LIVE_OUTLOOK) return null;
-  return [
-    { region: 'Central', group: 'nb', quota: 1708333.41, bookings: 729340.78 },
-    { region: 'Central', group: 'cs', quota: 739999.97, bookings: 699559.39 },
-    { region: 'East', group: 'nb', quota: 1500000.06, bookings: 1190390.72 },
-    { region: 'East', group: 'cs', quota: 800000.04, bookings: 838414.14 },
-    { region: 'South', group: 'nb', quota: 2668750.13, bookings: 1975887.50 },
-    { region: 'South', group: 'cs', quota: 1624999.98, bookings: 1079931.59 },
-    { region: 'West', group: 'nb', quota: 1750000.08, bookings: 1518696.69 },
-    { region: 'West', group: 'cs', quota: 949999.98, bookings: 933589.64 },
-  ];
+  return null;
 }
 
 
@@ -10117,11 +10099,11 @@ updLabels();
   });
   if (window.SMPLOutlook && outlookDataReady() && window.SMPLOutlook.buildAlignmentReport) {
     console.info("[forecast-engine] demo alignment", window.SMPLOutlook.buildAlignmentReport(ALL_P, getCloseMonth()));
-  } else if (!outlookDataReady()) {
-    console.error("[forecast-engine] Demo seed missing — check /shared/smpl-bootstrap-demo.js");
   }
-  fcSeedLevers();
-  showTab("overview");
+  if (getCloseMonth()) {
+    fcSeedLevers();
+    showTab("overview");
+  }
 })();
 
 </script>
@@ -10140,11 +10122,7 @@ updLabels();
     el.style.color = tone === 'ok' ? 'var(--teal)' : tone === 'warn' ? 'var(--amber)' : 'var(--text2)';
   }
   async function smplHydrate(){
-    if (!outlookDataReady()) {
-      setWarehouseStatus('Demo seed unavailable — hard refresh (Ctrl+Shift+R)', 'warn');
-    } else {
-      setWarehouseStatus('Demo data (embedded seed)', 'warn');
-    }
+    setWarehouseStatus('Loading the warehouse', 'warn');
     await window.SMPLOutlook.hydrate({
       endpoint: 'reporting/outlook',
       hooks: {

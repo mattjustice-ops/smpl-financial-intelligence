@@ -213,7 +213,8 @@ const cfoCtx = { window: {} };
 cfoCtx.window.location = { search: '' };
 cfoCtx.window.addEventListener = () => {};
 cfoCtx.window.SMPL_CLOSE_MONTH = '2026-04';
-cfoCtx.window.SMPL_DEMO_TS_DATA = {
+cfoCtx.window.SMPL_LIVE_OUTLOOK = true;
+cfoCtx.window.SMPL_TS_DATA = {
   Actual: { periods: ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05'], cfs: {
     '2026-01': { cfo: 110 }, '2026-02': { cfo: 90 }, '2026-03': { cfo: 130 }, '2026-04': { cfo: 70 }, '2026-05': { cfo: 9999 },
   } },
@@ -233,7 +234,7 @@ const seedFit = { priors: { yoyPp: 1.5 }, prior_source: 'history_partial', corre
 const liveFit = { priors: { yoyPp: 2.5, attrPp: 9 }, prior_source: 'history_fit', correlations: {}, method_card: {} };
 const priorsCtx = { window: { location: { search: '' }, addEventListener: () => {}, SMPL_DEMO_MC_PRIORS: seedFit } };
 vm.runInNewContext(outlookSrc, priorsCtx);
-check('signed out → the fit the demo seed carries', priorsCtx.window.SMPLOutlook.getLoadedMcPriors() === seedFit);
+check('signed out → no Monte Carlo fit is substituted', priorsCtx.window.SMPLOutlook.getLoadedMcPriors() == null);
 priorsCtx.window.SMPL_OUTLOOK_PAYLOAD = { MC_PRIORS: liveFit };
 check('live outlook → its MC_PRIORS', priorsCtx.window.SMPLOutlook.getLoadedMcPriors() === liveFit);
 priorsCtx.window.SMPL_OUTLOOK_PAYLOAD = {};

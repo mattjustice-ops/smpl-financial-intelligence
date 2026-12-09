@@ -1408,11 +1408,7 @@ function boardGtmSpend() {
 }
 
 function boardFunnelBlock() {
-  // Live session: only the org's funnel. Never paint demo funnel over a signed-in close.
-  if (window.SMPL_LIVE_OUTLOOK && window.SMPL_OUTLOOK_PAYLOAD)
-    return window.SMPL_OUTLOOK_PAYLOAD.FUNNEL || null;
-  if (window.SMPL_LIVE_OUTLOOK) return null;
-  return window.SMPL_DEMO_FUNNEL || null;
+  return (window.SMPL_OUTLOOK_PAYLOAD && window.SMPL_OUTLOOK_PAYLOAD.FUNNEL) || null;
 }
 
 /** Full-year funnel: closed months from Actual, open months from Forecast. Leads stay empty until the file has them. */
@@ -2356,7 +2352,7 @@ function boardCashFloorM() {
   return null;
 }
 function boardCloseCfs(cm) {
-  const ts = typeof SMPLBoardData !== 'undefined' && SMPLBoardData.boardTsSource ? SMPLBoardData.boardTsSource() : window.TS_DATA;
+  const ts = typeof boardTsSource === "function" ? boardTsSource() : null;
   const cfs = ts && ts.Actual && ts.Actual.cfs && ts.Actual.cfs[cm];
   if (!cfs) return null;
   const net = cfs.net_change != null ? cfs.net_change : cfs.net_change_cash != null ? cfs.net_change_cash
@@ -3124,7 +3120,7 @@ function buildCharts(slide) {
     });
   } else if(slide==='arr') {
     const wfLabels=['Begin ARR','New Business','Expansion','Reactivation','Contraction','Churn','End ARR'];
-    const wf = (typeof boardWfTable === 'function' ? boardWfTable() : null) || window.SMPL_DEMO_WF_TABLE || SMPL_DEMO_WF_TABLE;
+    const wf = (typeof boardWfTable === 'function' ? boardWfTable() : null);
     const wIdx = ACT_MONTHS_COUNT - 1;
     const w = (typeof boardWaterfallMonthM === 'function' ? boardWaterfallMonthM(wf, wIdx) : null) || { bop:0,nb:0,exp:0,react:0,con:0,churn:0,eop:0,wfOffsets:[0],wfHeights:[0],wfLabelsTop:[0],afterChurn:0 };
     const wfOffsets = w.wfOffsets;
@@ -3173,7 +3169,7 @@ function buildCharts(slide) {
         scales:{x:baseScaleX,y:baseScaleY(v=>'$'+v.toFixed(1)+'M')}}
     });
     if (!charts.nn && nnAct.length) console.warn('[board] arrNN chart failed — check canvas/data');
-    const WF_TABLE=(typeof boardWfTable==='function'?boardWfTable():null)||window.SMPL_DEMO_WF_TABLE||SMPL_DEMO_WF_TABLE;
+    const WF_TABLE=(typeof boardWfTable==='function'?boardWfTable():null);
     const WF_ROWS=['Beginning','New Business','Expansion','Contraction','Churn','Reactivation','Ending'];
     const actN=ACT_MONTHS_COUNT;
     const fDollarWhole=v=>{const neg=v<0;const abs=Math.round(Math.abs(v));return(neg?'-$':'$')+abs.toLocaleString('en-US');};
@@ -3484,7 +3480,7 @@ function boardTsSource() {
     var live = window.SMPLOutlook.getOutlookTsData();
     if (live) return live;
   }
-  return window.TS_DATA || TS_DATA;
+  return { Actual: { periods: [], is: {}, bs: {}, cfs: {} }, Forecast: { periods: [], is: {}, bs: {}, cfs: {} }, Budget: { periods: [], is: {}, bs: {}, cfs: {} } };
 }
 
 function tsGetPeriods(sc) {

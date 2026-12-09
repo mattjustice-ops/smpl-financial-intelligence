@@ -344,14 +344,10 @@
   }
 
   function resolveWfTable() {
-    return (
-      global.SMPL_ARR_WATERFALL ||
-      global.SMPL_DEMO_WF_TABLE ||
-      (global.SMPLOutlook &&
-        typeof global.SMPLOutlook.getArrWaterfall === "function" &&
-        global.SMPLOutlook.getArrWaterfall()) ||
-      null
-    );
+    if (global.SMPLOutlook && typeof global.SMPLOutlook.getOutlookWfTable === "function") {
+      return global.SMPLOutlook.getOutlookWfTable() || null;
+    }
+    return global.SMPL_LIVE_OUTLOOK ? global.SMPL_ARR_WATERFALL || null : null;
   }
 
   function resolveEngineResults(engineResults, tsData, closeMo) {
@@ -468,8 +464,10 @@
     var payload = global.SMPL_OUTLOOK_PAYLOAD;
     if (!srcActuals && payload && payload.SRC) srcActuals = payload.SRC.actuals || payload.SRC;
     if (!tsData && payload) tsData = payload.TS_DATA;
-    if (!tsData && global.TS_DATA) tsData = global.TS_DATA;
-    if (!srcActuals && global.SRC && global.SRC.actuals) srcActuals = global.SRC.actuals;
+    if (!tsData && global.SMPL_LIVE_OUTLOOK && global.SMPLOutlook && global.SMPLOutlook.getOutlookTsData) {
+      tsData = global.SMPLOutlook.getOutlookTsData();
+    }
+    if (!srcActuals && global.SMPL_LIVE_OUTLOOK && global.SRC && global.SRC.actuals) srcActuals = global.SRC.actuals;
 
     if (srcActuals && srcActuals.actuals && typeof srcActuals.actuals === "object") {
       srcActuals = srcActuals.actuals;

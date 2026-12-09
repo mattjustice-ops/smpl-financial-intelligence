@@ -26,7 +26,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 |---|---|---|---|
 | Actual GL detail (customer / demo load) | `gl_actuals` (Actual) | Financial statements, Management P&L, MD&A, Board, marketing **spend** | GL is SoT for booked spend and statement construction |
 | Forecast / Budget GL detail | `gl_actuals` and/or `forecast_gl_detail` (as loaded/synced) | Drilldown / engines | Scenario-tagged; not a substitute for Actual books |
-| ARR / MRR movements | Waterfall / customer ARR history tables | Board ARR, commentary, Forecast/Budget bridges | Foot waterfalls; no invented ARR |
+| ARR / MRR movements | Opportunities and the subscription book. The waterfall is the compiled schedule | Board ARR, commentary, Forecast/Budget bridges | Show the schedule only when each movement equals the matching deals and the ending equals the contracts open that day. A smoothed or gap-filled waterfall is not the source |
 | Marketing volumes (funnel, MQLs, channels) | Marketing / funnel tables | GTM, commentary volumes | **Volumes only** — dollars from GL 6300–6340 |
 | Vendor usage meters | Vendor usage marts | CoR bottom-up where metered | Display when loaded; don’t invent usage |
 | Customer / product usage (ARR labels, usage revenue, and cost of revenue) | `actual_product_usage`: period × customer × product × meter. Qty, contracted qty, rates, commit, overage, nullable unit cost. No per-user events. | Revenue facts rung after G6. ARR dollars stay on the waterfall. | See OPEN_ITEMS **F8** |

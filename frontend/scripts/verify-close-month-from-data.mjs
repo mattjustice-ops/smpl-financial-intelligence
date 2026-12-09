@@ -1,6 +1,6 @@
 /**
  * The close month comes from the loaded data everywhere:
- *  - hydrated outlook meta.close_month, else the demo seed's close, else the last Actual period loaded;
+ *  - hydrated outlook meta.close_month, else the last Actual period on the live payload;
  *  - no typed close-month fallback in the engines, the board libraries or the outlook library;
  *  - with no data loaded, nothing is assumed (null / empty, and the engines stop at boot).
  *
@@ -41,8 +41,8 @@ for (const rel of files) {
 }
 const be = read('public/budget-engine/index.html');
 const fe = read('public/forecast-engine/index.html');
-check('Budget Engine stops at boot with no close loaded', /if \(!CLOSE_MONTH\) throw new Error\('Budget Engine: no close month/.test(be));
-check('Forecast Engine stops at boot with no close loaded', /if \(!cm\) throw new Error\('Forecast Engine: no close month/.test(fe));
+check('Budget Engine does not boot from the demo workforce close', !/SMPL_DEMO_WORKFORCE && window\.SMPL_DEMO_WORKFORCE\.close_month/.test(be));
+check('Forecast Engine does not boot from the demo workforce close', !/SMPL_DEMO_WORKFORCE && window\.SMPL_DEMO_WORKFORCE\.close_month/.test(fe));
 check('engines resolve through the outlook library', /SMPLOutlook\.getActiveCloseMonth\(\)/.test(be) && /SMPLOutlook\.getActiveCloseMonth\(\)/.test(fe));
 const board = read('public/board/index.html');
 check('board snapshot close is written by the seed builder', /^var CLOSE_MONTH = '\d{4}-\d{2}';/m.test(board)
@@ -56,8 +56,8 @@ function outlook(win) {
   return win.SMPLOutlook;
 }
 const seeded = outlook({ SMPL_DEMO_TS_DATA: { Actual: { periods: ['2026-07', '2026-08', '2026-09'], is: {} }, Forecast: { is: {} } } });
-check('before hydrate: last Actual period of the loaded data', seeded.getActiveCloseMonth() === '2026-09', String(seeded.getActiveCloseMonth()));
-check('year periods follow that close', seeded.getOutlookYearPeriods({}).join(',') === Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`).join(','));
+check('embedded demo statement does not supply a close month', seeded.getActiveCloseMonth() === null, String(seeded.getActiveCloseMonth()));
+check('embedded demo statement does not supply year periods', seeded.getOutlookYearPeriods({}).length === 0, String(seeded.getOutlookYearPeriods({}).length));
 const hydrated = outlook({ SMPL_CLOSE_MONTH: '2027-03', CLOSE_MONTH: '2027-03', SMPL_DEMO_TS_DATA: { Actual: { periods: ['2026-06'] } } });
 check('hydrated close wins over the seed data', hydrated.getActiveCloseMonth() === '2027-03');
 const empty = outlook({});

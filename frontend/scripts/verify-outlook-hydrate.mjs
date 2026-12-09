@@ -286,7 +286,14 @@ check("Strict: live Budget waterfall rows replace the demo ones", budWf.Budget_E
   JSON.stringify(budWf.Budget_Ending));
 
 // Signed out, the embedded seed carries the warehouse funnel and avg ACV; a live load replaces them.
-const seeded = { ...sandbox, SMPL_OUTLOOK_PAYLOAD: undefined, SMPL_HISTORY: undefined, SMPLOutlook: undefined };
+const seeded = {
+  ...sandbox,
+  SMPL_OUTLOOK_PAYLOAD: undefined,
+  SMPL_HISTORY: undefined,
+  SMPLOutlook: undefined,
+  SMPL_LIVE_OUTLOOK: false,
+  SMPL_TS_DATA: null,
+};
 seeded.window = seeded;
 seeded.globalThis = seeded;
 seeded.global = seeded;
@@ -301,8 +308,8 @@ for (let m = 1; m <= 12; m++) {
   const r = seeded.SMPLOutlook.getLoadedFunnel(p, seedClose);
   if (!r || funnelKeys.some((k) => r[k] == null)) seedGaps.push(p);
 }
-check("Seed: 2026 funnel loaded for every month signed out", !seedGaps.length, seedGaps.join(", "));
-check("Seed: avg new logo ACV loaded signed out", seeded.SMPLOutlook.getLoadedAvgAcv() > 0);
+check("Seed: signed out does not show the embedded funnel", seedGaps.length === 12, seedGaps.join(", "));
+check("Seed: signed out does not show the embedded avg ACV", seeded.SMPLOutlook.getLoadedAvgAcv() == null);
 seeded.SMPLOutlook.applyOutlook(strictPayload, { TS_DATA: JSON.parse(JSON.stringify(strictTs)), WF_TABLE: {}, SRC: {} });
 check("Seed: live payload replaces the demo funnel", seeded.SMPLOutlook.getLoadedFunnel("2026-03", seedClose) === null);
 check("Seed: live payload replaces the demo avg ACV", seeded.SMPLOutlook.getLoadedAvgAcv() === null);

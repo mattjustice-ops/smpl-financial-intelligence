@@ -1,6 +1,6 @@
 /**
- * Board retention is the loaded monthly NRR/GRR: the live RETENTION block when signed in, the
- * embedded seed when signed out, nothing otherwise. The seed must equal SRC.actuals retention.
+ * Board retention is the loaded monthly NRR/GRR. A missing live block stays empty.
+ * The embedded seed is not shown. The seed file still has to equal SRC.actuals retention.
  */
 import fs from "fs";
 import path from "path";
@@ -37,7 +37,7 @@ const strict = load({ SMPL_OUTLOOK_PAYLOAD: {}, SMPL_DEMO_RETENTION: { Actual: {
 check("live payload without RETENTION never falls back to the seed", strict.boardLoadedRetention("Actual", "2026-06", "nrr") === null);
 
 const signedOut = load({ SMPL_DEMO_RETENTION: { Actual: { "2026-06": { nrr: 0.9981 } } } });
-check("signed out reads the embedded seed", signedOut.boardLoadedRetention("Actual", "2026-06", "nrr") === 0.9981);
+check("signed out does not read the embedded seed", signedOut.boardLoadedRetention("Actual", "2026-06", "nrr") === null);
 
 const html = fs.readFileSync(path.join(root, "public/board/index.html"), "utf8");
 const seedLine = html.split("\n").find((l) => l.startsWith("var SMPL_DEMO_RETENTION="));
