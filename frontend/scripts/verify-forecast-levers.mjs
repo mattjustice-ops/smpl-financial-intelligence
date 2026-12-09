@@ -121,9 +121,18 @@ try {
 } catch {
   vm.createContext(sandbox);
 }
-// Loaded statements come through SMPLOutlook (demo seed when signed out), as on the page.
+// The page shows a statement only from a live payload. This test installs the
+// embedded snapshot as that payload so the lever math has a fixture.
 vm.runInContext(readFileSync(path.join(publicDir, "shared/smpl-outlook.js"), "utf8"), sandbox);
 vm.runInContext(readFileSync(path.join(publicDir, "shared/smpl-demo-seed.js"), "utf8"), sandbox);
+sandbox.SMPL_LIVE_OUTLOOK = true;
+sandbox.SMPL_TS_DATA = sandbox.SMPL_DEMO_TS_DATA;
+sandbox.SMPL_ARR_WATERFALL = sandbox.SMPL_DEMO_WF_TABLE;
+sandbox.SMPL_OUTLOOK_PAYLOAD = {
+  TS_DATA: sandbox.SMPL_DEMO_TS_DATA,
+  ARR_WATERFALL: sandbox.SMPL_DEMO_WF_TABLE,
+  WORKFORCE: sandbox.SMPL_DEMO_WORKFORCE,
+};
 
 vm.runInContext(
   engineCode +

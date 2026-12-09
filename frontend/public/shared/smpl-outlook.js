@@ -343,18 +343,15 @@
     if (wfTable) global.SMPL_DEMO_WF_TABLE = wfTable;
   }
 
-  /** Live warehouse payload when hydrated; otherwise shared demo seed (Board + Forecast). */
+  /** Live warehouse payload only. A missing payload is null, never the embedded demo statement. */
   function getOutlookTsData() {
-    // Signed-in live hydrate always wins. applyOutlook may set SMPL_TS_DATA without
-    // rewriting the embedded demo object (no hooks.TS_DATA) — never prefer demo then.
     if (isLiveOutlook()) return global.SMPL_TS_DATA;
-    if (global.SMPL_DEMO_TS_DATA) return global.SMPL_DEMO_TS_DATA;
     return null;
   }
 
   function getOutlookWfTable() {
     if (isLiveOutlook() && global.SMPL_ARR_WATERFALL) return global.SMPL_ARR_WATERFALL;
-    return global.SMPL_DEMO_WF_TABLE || null;
+    return null;
   }
 
   function scenarioForPeriod(period, closeMonth) {
@@ -983,9 +980,11 @@
     var orgId = await resolveOrgId(config);
     if (run !== _hydrateRun) return false;
     if (!orgId) {
-      setLiveCover("hidden");
-      if (config.onStatus) config.onStatus("Demo data (sign in for live)", "warn");
-      return false;
+      return liveFailed(
+        config,
+        "Live data unavailable",
+        "Sign in to load the warehouse. No statement or waterfall is substituted.",
+      );
     }
 
     if (!config.query) {
@@ -1141,25 +1140,24 @@
   }
 
   /** Loaded marketing funnel totals for a month (history block, then outlook Actual / Forecast). */
-  /** Outlook FUNNEL block: live payload when loaded (even if empty); demo seed only when not live. */
+  /** Outlook FUNNEL block from the live payload. Missing is null. */
   function outlookFunnelBlock() {
     var payload = global.SMPL_OUTLOOK_PAYLOAD;
-    if (payload || global.SMPL_LIVE_OUTLOOK) return (payload && payload.FUNNEL) || null;
-    return global.SMPL_DEMO_FUNNEL || null;
+    return (payload && payload.FUNNEL) || null;
   }
 
-  /** Average new logo ACV from the live payload once loaded, else the demo seed; null when not loaded. */
+  /** Average new logo ACV from the live payload. Null when the payload has none. */
   function getLoadedAvgAcv() {
     var payload = global.SMPL_OUTLOOK_PAYLOAD;
-    var gtm = payload ? payload.SRC && payload.SRC.gtm : global.SMPL_DEMO_GTM_RATES;
+    var gtm = payload && payload.SRC && payload.SRC.gtm;
     var acv = gtm && Number(gtm.avg_acv);
     return acv > 0 ? acv : null;
   }
 
-  /** Monthly pipeline book (begin, created, won, lost, slipped, end) from the live payload once loaded, else the demo seed. */
+  /** Monthly pipeline book from the live payload. Null when the payload has none. */
   function getLoadedPipelineBook() {
     var payload = global.SMPL_OUTLOOK_PAYLOAD;
-    var book = payload ? payload.SRC && payload.SRC.pipeline_book : global.SMPL_DEMO_PIPELINE_BOOK;
+    var book = payload && payload.SRC && payload.SRC.pipeline_book;
     return book && Object.keys(book).length ? book : null;
   }
 
@@ -1283,11 +1281,11 @@
 
   /**
    * The server's Monte Carlo lever priors fitted from the company's closed months ({priors, prior_source,
-   * correlations, label, method_card}), from the live payload once loaded, else the demo seed; null when not loaded.
+   * correlations, label, method_card}). Null when the live payload has none.
    */
   function getLoadedMcPriors() {
     var payload = global.SMPL_OUTLOOK_PAYLOAD;
-    var mc = payload ? payload.MC_PRIORS : global.SMPL_DEMO_MC_PRIORS;
+    var mc = payload && payload.MC_PRIORS;
     return mc && mc.priors ? mc : null;
   }
 

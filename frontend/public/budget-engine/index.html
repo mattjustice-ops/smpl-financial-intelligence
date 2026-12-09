@@ -497,21 +497,17 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
 (function(){
 'use strict';
 
-/** Last closed month: the loaded close once the outlook hydrates; the demo seed's close before. */
-let CLOSE_MONTH = (window.SMPL_DEMO_WORKFORCE && window.SMPL_DEMO_WORKFORCE.close_month) || window.SMPLOutlook.getActiveCloseMonth();
-if (!CLOSE_MONTH) throw new Error('Budget Engine: no close month in the loaded data (demo seed or outlook).');
-/** The plan year is the year after the close year; fixed at boot (BUD_P and the saved plan key on it). */
-const BUDGET_YEAR = parseInt(CLOSE_MONTH.slice(0, 4), 10) + 1;
+/** Last closed month from the loaded outlook. Empty until that payload arrives. */
+let CLOSE_MONTH = (window.SMPLOutlook && window.SMPLOutlook.getActiveCloseMonth && window.SMPLOutlook.getActiveCloseMonth()) || null;
+/** The plan year is the year after the close year. Set when the close arrives. */
+let BUDGET_YEAR = CLOSE_MONTH ? parseInt(CLOSE_MONTH.slice(0, 4), 10) + 1 : null;
 /** Jan BUDGET_YEAR beginning ARR = Dec (BUDGET_YEAR-1) Forecast ending ARR from the loaded waterfall; null when not loaded. */
 let BOP_LOCK = null;
 
-/** Workforce block: live outlook payload when signed in (empty if missing), demo seed otherwise. */
+/** Workforce block from the live outlook payload. Empty when that block is missing. */
 function budgetWorkforce() {
-  if (window.SMPL_LIVE_OUTLOOK) {
-    const live = window.SMPL_OUTLOOK_PAYLOAD && window.SMPL_OUTLOOK_PAYLOAD.WORKFORCE;
-    return live && typeof live === 'object' ? live : {};
-  }
-  return window.SMPL_DEMO_WORKFORCE || {};
+  const live = window.SMPL_OUTLOOK_PAYLOAD && window.SMPL_OUTLOOK_PAYLOAD.WORKFORCE;
+  return live && typeof live === 'object' ? live : {};
 }
 
 const WF_GROUPS = window.SMPLWorkforceGroups;
@@ -1741,7 +1737,7 @@ function allOutlookPeriods() {
     }
     if (out.length) return out;
   }
-  const wf = window.SMPL_ARR_WATERFALL || window.SMPL_DEMO_WF_TABLE || window.WF_TABLE;
+  const wf = window.SMPL_ARR_WATERFALL;
   if (wf && wf.periods && wf.periods.length) return wf.periods.slice();
   if (window.SMPLOutlook && typeof window.SMPLOutlook.getOutlookYearPeriods === 'function') {
     try {
@@ -1775,7 +1771,7 @@ function loadedDecEndingArr() {
       if (eop != null && eop > 0) return eop;
     } catch (e) { /* ignore */ }
   }
-  const wf = window.SMPL_ARR_WATERFALL || window.SMPL_DEMO_WF_TABLE || window.WF_TABLE;
+  const wf = window.SMPL_ARR_WATERFALL;
   if (wf && wf.Ending && wf.Ending.length) {
     const periods = (wf.periods && wf.periods.length) ? wf.periods : allP;
     let i = periods.indexOf(decPeriod);
@@ -1854,7 +1850,7 @@ function histRowFromWfAt(wf, i) {
  * never mixed into live warehouse rows.
  */
 function getDemoHistRow(period) {
-  if (window.SMPL_LIVE_OUTLOOK) return null;
+  return null;
   const wf = window.SMPL_DEMO_WF_TABLE;
   if (!wf || !wf.Beginning) return null;
   const year = CLOSE_MONTH.slice(0, 4);
@@ -1890,8 +1886,7 @@ function mergeHistLiveAnchors(live, demo) {
 }
 
 function getHistRowFromWfTable(period) {
-  const liveWf = window.SMPL_ARR_WATERFALL || window.WF_TABLE;
-  const wf = liveWf || (!window.SMPL_LIVE_OUTLOOK ? window.SMPL_DEMO_WF_TABLE : null);
+  const wf = window.SMPL_ARR_WATERFALL;
   if (!wf || !wf.Beginning) {
     return window.SMPL_LIVE_OUTLOOK ? null : getDemoHistRow(period);
   }
@@ -2205,7 +2200,7 @@ function seedMixFromHistory() {
 }
 
 function getIsSm(period) {
-  const ts = window.SMPL_DEMO_TS_DATA || (window.SMPLOutlook && window.SMPLOutlook.tsData && window.SMPLOutlook.tsData());
+  const ts = window.SMPLOutlook && window.SMPLOutlook.getOutlookTsData ? window.SMPLOutlook.getOutlookTsData() : null;
   if (!ts) return null;
   for (const bucket of ['Actual', 'Forecast', 'Budget']) {
     const row = ts[bucket] && ts[bucket].is && ts[bucket].is[period];
@@ -4615,7 +4610,7 @@ function computeIsPlan() {
 function tsStmtRow(period, stmt) {
   const ts = window.SMPLOutlook && window.SMPLOutlook.getOutlookTsData
     ? window.SMPLOutlook.getOutlookTsData()
-    : (window.TS_DATA || window.SMPL_DEMO_TS_DATA);
+    : null;
   if (!ts) return null;
   for (const b of ['Actual', 'Forecast', 'Budget']) {
     if (ts[b] && ts[b][stmt] && ts[b][stmt][period]) return ts[b][stmt][period];
@@ -7023,7 +7018,7 @@ function quarterIsCtxCell(q, row) {
   for (const p of q.months) {
     const sm = getIsSm(p);
     const arr = getHistRow(p);
-    const ts = window.SMPL_DEMO_TS_DATA || window.TS_DATA;
+    const ts = window.SMPLOutlook && window.SMPLOutlook.getOutlookTsData ? window.SMPLOutlook.getOutlookTsData() : null;
     let isRow = null;
     if (ts) {
       for (const b of ['Actual', 'Forecast']) {
@@ -7640,7 +7635,7 @@ function yearPeriods(year) {
 function tsIsRow(period) {
   const ts = window.SMPLOutlook && window.SMPLOutlook.getOutlookTsData
     ? window.SMPLOutlook.getOutlookTsData()
-    : (window.TS_DATA || window.SMPL_DEMO_TS_DATA);
+    : null;
   if (!ts) return null;
   for (const b of ['Actual', 'Forecast', 'Budget']) {
     if (ts[b] && ts[b].is && ts[b].is[period]) return ts[b].is[period];
@@ -13634,13 +13629,14 @@ async function init() {
     document.querySelectorAll('.nav-btn[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === curTab));
   }
 
-  // First paint with local/demo levers — do not wait on org/hydrate (that left #main blank
-  // for many seconds, and SMPLSkin.init no longer invokes refresh).
-  reseedPlanFromHistory('init');
-  seedHcDefaults();
-  seedHcOps();
+  // Paint only after a close is loaded. A missing payload stays blank.
+  if (CLOSE_MONTH) {
+    reseedPlanFromHistory('init');
+    seedHcDefaults();
+    seedHcOps();
+    refresh();
+  }
   if (window.SMPLSkin) window.SMPLSkin.init('skinSelect');
-  refresh();
   setWarehouseStatus('Syncing live warehouse…', 'warn');
   setStatus(restored
     ? 'Levers restored · syncing warehouse…'
@@ -13665,7 +13661,10 @@ async function init() {
       hooks: { TS_DATA: window.SMPL_DEMO_TS_DATA, WF_TABLE: window.SMPL_DEMO_WF_TABLE },
       onStatus: setWarehouseStatus,
       onApplied: function (data) {
-        if (data && data.meta && data.meta.close_month) CLOSE_MONTH = data.meta.close_month;
+        if (data && data.meta && data.meta.close_month) {
+          CLOSE_MONTH = data.meta.close_month;
+          BUDGET_YEAR = parseInt(CLOSE_MONTH.slice(0, 4), 10) + 1;
+        }
         reseedPlanFromHistory('outlook-hydrate');
         refresh();
       },

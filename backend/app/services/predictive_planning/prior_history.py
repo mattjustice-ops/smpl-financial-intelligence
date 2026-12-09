@@ -1,6 +1,6 @@
 """Closed-month company history the Monte Carlo lever priors are fitted from, read from the warehouse.
 
-- ARR growth: month-end ARR from the actual MRR waterfall, the unbroken run of closed months ending at the close
+- ARR growth: month-end ARR from the subscriptions open that day, the unbroken run of closed months ending at the close
   (the first month contributes its beginning ARR).
 - Cost per lead: log(CPL / CPL in the same month a year earlier), CPL = GL marketing program spend ÷ MQLs from the
   actual marketing pipeline.
@@ -22,10 +22,9 @@ from sqlalchemy.orm import Session
 from app.services.readiness.sales_team_inputs import closer_attrition_by_quarter
 from app.services.reporting.period_utils import prior_period
 from app.services.reporting.three_statement_payload import (
-    _aggregate_mrr_by_period,
     _normalize_mrr_metrics,
-    _read_statement_table,
     _scenario_funnel,
+    actual_arr_by_period,
     build_ts_data,
 )
 
@@ -252,7 +251,7 @@ def _gtm_series(
 def build_prior_history(db: Session, organization_id: uuid.UUID, *, as_of: str) -> dict[str, Any]:
     """History payload for ``fit_priors_from_history`` from the organization's closed months through ``as_of``."""
 
-    mrr = _aggregate_mrr_by_period(_read_statement_table(db, organization_id, "actual_mrr_waterfall"))
+    mrr = actual_arr_by_period(db, organization_id)
     levels, periods = _arr_levels(mrr, as_of)
     history: dict[str, Any] = {"monthly_ending_arr": levels, "periods": periods, "source": SOURCE}
     if not periods:

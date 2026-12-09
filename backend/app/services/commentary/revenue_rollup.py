@@ -1611,7 +1611,7 @@ def _month_label(period: str) -> str:
 
 
 def _waterfall_amount(db: Any, org: uuid.UUID, period: str, column: str) -> float | None:
-    """Sum one waterfall column for the Actual month. A missing month is None."""
+    """Actual ending ARR from open subscriptions, or new business from the opportunities."""
     from sqlalchemy import text
 
     from app.services.dashboard.query_utils import table_exists
@@ -1620,20 +1620,42 @@ def _waterfall_amount(db: Any, org: uuid.UUID, period: str, column: str) -> floa
     if not period or column not in {"ending_arr", "new_business_arr"}:
         return None
     try:
-        if not table_exists(db, "actual_mrr_waterfall"):
-            return None
-        found = db.execute(
-            text(
-                f"""
-                select coalesce(sum(cast({column} as numeric)), 0), count(*)
-                from actual_mrr_waterfall
-                where organization_id = :org
-                  and left(cast(period as text), 7) = :period
-                  and lower(coalesce(version, 'actual')) = 'actual'
-                """
-            ),
-            {"org": str(org), "period": period},
-        ).first()
+        if column == "ending_arr":
+            if not table_exists(db, "actual_subscriptions"):
+                return None
+            end = _month_end(period)
+            found = db.execute(
+                text(
+                    """
+                    select coalesce(sum(cast(current_arr as numeric)), 0), count(*)
+                    from actual_subscriptions
+                    where organization_id = :org
+                      and left(contract_start_date::text, 10) <= :end
+                      and (
+                        contract_end_date is null
+                        or contract_end_date::text = ''
+                        or left(contract_end_date::text, 10) >= :end
+                      )
+                    """
+                ),
+                {"org": str(org), "end": end},
+            ).first()
+        else:
+            if not table_exists(db, "actual_opportunities"):
+                return None
+            found = db.execute(
+                text(
+                    """
+                    select coalesce(sum(abs(cast(amount_arr as numeric))), 0), count(*)
+                    from actual_opportunities
+                    where organization_id = :org
+                      and left(cast(period as text), 7) = :period
+                      and opportunity_type = 'New Business'
+                      and waterfall_type = 'Closed Won'
+                    """
+                ),
+                {"org": str(org), "period": period},
+            ).first()
     except Exception:
         return None
     if not found or int(found[1] or 0) < 1:
@@ -1720,14 +1742,10 @@ def _closed_new_business(db: Any, org: uuid.UUID, period: str) -> dict[str, floa
 
 
 def _new_business_compare(db: Any, org: uuid.UUID, period: str, year_ago: str) -> dict[str, Any] | None:
-    """Cite new business only when each month's opportunities equal that month's waterfall line."""
+    """Cite new business from the closed opportunities in each month."""
     current = _closed_new_business(db, org, period)
     prior = _closed_new_business(db, org, year_ago)
-    current_line = _waterfall_amount(db, org, period, "new_business_arr")
-    prior_line = _waterfall_amount(db, org, year_ago, "new_business_arr")
-    if not current or not prior or current_line is None or prior_line is None:
-        return None
-    if abs(current["amount"] - current_line) >= 1 or abs(prior["amount"] - prior_line) >= 1:
+    if not current or not prior:
         return None
     return {
         "customers": int(current["customers"]),

@@ -120,8 +120,7 @@ def test_cogs_and_annual_billing_skip_months_that_are_not_loaded():
 
 
 def test_build_prior_history_without_closed_arr_reads_nothing_else(monkeypatch):
-    monkeypatch.setattr(prior_history, "_read_statement_table", lambda *a, **k: [])
-    monkeypatch.setattr(prior_history, "_aggregate_mrr_by_period", lambda rows: {})
+    monkeypatch.setattr(prior_history, "actual_arr_by_period", lambda *a, **k: {})
 
     def fail(*a, **k):
         raise AssertionError("no closed ARR, nothing else to read")

@@ -67,25 +67,23 @@ def test_build_history_block_covers_two_prior_fiscal_years(monkeypatch) -> None:
             }
         }
 
-    def fake_read(_db, _org, table_name):
-        assert table_name == "actual_mrr_waterfall"
-        return [
-            {
-                "period": "2025-12",
-                "beginning_arr": 80_000_000.0,
-                "new_business_arr": 1_000_000.0,
-                "expansion_arr": 500_000.0,
-                "reactivation_arr": 0.0,
-                "contraction_arr": 200_000.0,
-                "churn_arr": 600_000.0,
-                "ending_arr": 80_700_000.0,
-                "gross_retention_rate": 0.5,
-            },
-            {"period": "2023-12", "beginning_arr": 1.0, "ending_arr": 1.0},
-        ]
-
     monkeypatch.setattr(payload_mod, "build_ts_data", fake_ts)
-    monkeypatch.setattr(payload_mod, "_read_statement_table", fake_read)
+    monkeypatch.setattr(
+        payload_mod,
+        "actual_arr_by_period",
+        lambda _db, _org: {
+            "2025-12": {
+                "arr_bop": 80_000_000.0,
+                "arr_nb": 1_000_000.0,
+                "arr_exp": 500_000.0,
+                "arr_react": 0.0,
+                "arr_cont": 200_000.0,
+                "arr_churn": 600_000.0,
+                "arr_eop": 80_700_000.0,
+            },
+            "2023-12": {"arr_bop": 1.0, "arr_eop": 1.0},
+        },
+    )
     monkeypatch.setattr(payload_mod, "_scenario_funnel", lambda *a, **k: {"2025-12": {"mqls": 900.0}})
     monkeypatch.setattr(
         "app.services.reporting.board_workforce.history_heads",

@@ -5,33 +5,33 @@
 (function (global) {
   "use strict";
 
-  /** Workforce block: live outlook payload when signed in (empty if missing), demo dataset otherwise. */
+  /** Workforce block from the live outlook payload. Empty when that block is missing. */
   function boardWorkforce() {
-    if (global.SMPL_LIVE_OUTLOOK) {
-      var live = global.SMPL_OUTLOOK_PAYLOAD && global.SMPL_OUTLOOK_PAYLOAD.WORKFORCE;
-      return live && typeof live === "object" ? live : {};
-    }
-    return global.WF_DEMO || {};
+    var live = global.SMPL_OUTLOOK_PAYLOAD && global.SMPL_OUTLOOK_PAYLOAD.WORKFORCE;
+    return live && typeof live === "object" ? live : {};
+  }
+
+  function emptyStatement() {
+    return {
+      Actual: { periods: [], is: {}, bs: {}, cfs: {} },
+      Forecast: { periods: [], is: {}, bs: {}, cfs: {} },
+      Budget: { periods: [], is: {}, bs: {}, cfs: {} },
+    };
   }
 
   function boardTsSource() {
-    var embedded = global.TS_DATA;
     if (global.SMPL_LIVE_OUTLOOK && global.SMPLOutlook && global.SMPLOutlook.getOutlookTsData) {
       var live = global.SMPLOutlook.getOutlookTsData();
-      if (live && global.SMPLOutlook.mergeTsData && embedded) {
-        return global.SMPLOutlook.mergeTsData(embedded, live);
-      }
       if (live) return live;
     }
-    return embedded;
+    return emptyStatement();
   }
 
   function boardWfTable() {
     if (global.SMPLOutlook && global.SMPLOutlook.getOutlookWfTable) {
-      var wf = global.SMPLOutlook.getOutlookWfTable();
-      if (wf) return wf;
+      return global.SMPLOutlook.getOutlookWfTable() || null;
     }
-    return global.SMPL_DEMO_WF_TABLE || global.SMPL_ARR_WATERFALL || null;
+    return global.SMPL_LIVE_OUTLOOK ? global.SMPL_ARR_WATERFALL || null : null;
   }
 
   /** January through the close. A month with no actual row stays on the axis and reads blank. */
@@ -88,7 +88,7 @@
    */
   function boardLoadedRetention(scenario, period, key) {
     var payload = global.SMPL_OUTLOOK_PAYLOAD;
-    var block = payload ? payload.RETENTION : global.SMPL_DEMO_RETENTION;
+    var block = payload ? payload.RETENTION : null;
     var row = block && block[scenario] && block[scenario][period];
     return row && row[key] != null ? Number(row[key]) : null;
   }
