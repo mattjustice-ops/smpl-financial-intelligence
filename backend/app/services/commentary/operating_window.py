@@ -118,13 +118,12 @@ def _arr_budget_story(
         parts.append(_gain_phrase(short_gain, "short of the budget", money))
     if high_gain:
         parts.append(_gain_phrase(high_gain, "ahead of the budget", money))
-    loss_bits: list[str] = []
-    if high_loss:
-        loss_bits.append(_loss_phrase(high_loss, "higher than budget", money))
-    if low_loss:
-        loss_bits.append(_loss_phrase(low_loss, "lower than budget", money))
-    if loss_bits:
-        parts.append(_join(loss_bits))
+    higher = _loss_phrase(high_loss, "higher than budget", money) if high_loss else ""
+    lower = _loss_phrase(low_loss, "lower than budget", money) if low_loss else ""
+    if higher and lower:
+        parts.append(higher + ", while " + lower[0].lower() + lower[1:])
+    elif higher or lower:
+        parts.append(higher or lower)
     return ". ".join(parts)
 
 
