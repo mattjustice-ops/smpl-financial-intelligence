@@ -133,6 +133,7 @@ def compare_customer_stocks(
             }
         )
     new_products.sort(key=lambda item: (-abs(item["ending_arr"]), str(item["product"]).casefold()))
+    stayed = set(now) & set(then)
     quantity = _shared_quantity(current, prior, set(now), set(then))
     stamp = {
         "ships": True,
@@ -144,6 +145,11 @@ def compare_customer_stocks(
         "ending_arr_prior": ending_prior,
         "average_arr": _cents(ending / count),
         "average_arr_prior": _cents(ending_prior / count_prior),
+        "stayers": len(stayed),
+        "stayer_arr": _cents(sum(now[key] for key in stayed)),
+        "stayer_arr_prior": _cents(sum(then[key] for key in stayed)),
+        "joined": len(new_customers),
+        "left": len(churn),
         "buckets": packed,
         "bridge_foots": abs(delta - bridge) < 1,
         "materiality": float(materiality or 0.0),
@@ -163,8 +169,9 @@ def customer_comparison_clause(
     """Board sentences for how the business operated versus last year.
 
     Customer names stay off this comparison. Count, average revenue, what lifted
-    the book, quantity, and retention are the drivers. A price initiative or a
-    market judgment is not added unless that fact is already on the stamp.
+    the book, quantity, and retention are the drivers. When the subscription book
+    foots ending ARR, the why is who stayed, who left, and who joined. A renewal
+    step is expansion or contraction. A price initiative is not added.
     """
     if not isinstance(stamp, dict) or not stamp.get("ships"):
         return ""
@@ -174,6 +181,7 @@ def customer_comparison_clause(
     count_prior = int(stamp.get("customers_prior") or 0)
     if count < 1 or count_prior < 1:
         return ""
+    book = str(stamp.get("source") or "") == "subscription_book"
     bits = [
         _driver_sentence(
             stamp,
@@ -184,16 +192,24 @@ def customer_comparison_clause(
             money=money,
         )
     ]
+    if book and _num(revenue_current) is not None and _num(revenue_prior) is not None:
+        arr_average = _arr_average_sentence(stamp, money)
+        if arr_average:
+            bits.append(arr_average)
     quantity = _quantity_sentence(stamp)
     if quantity:
         bits.append(quantity)
-    if stamp.get("bridge_foots"):
+    if book:
+        composition = _composition_sentence(stamp, money)
+        if composition:
+            bits.append(composition)
+    elif stamp.get("bridge_foots"):
         lift = _lift_sentence(stamp, money)
         if lift:
             bits.append(lift)
-    shift = _mix_shift_sentence(stamp)
-    if shift:
-        bits.append(shift)
+        shift = _mix_shift_sentence(stamp)
+        if shift:
+            bits.append(shift)
     retention = _retention_sentence(stamp)
     if retention:
         bits.append(retention)
@@ -207,7 +223,110 @@ def customer_comparison_clause(
         bits.append(
             f"{name} is new versus last year, ending ARR {money(amount)} across {customers:,} {noun}."
         )
-    return " ".join(bits)
+    compared = _new_business_sentence(stamp, money)
+    if compared:
+        bits.append(compared)
+    renewed = _renewal_sentence(stamp, money)
+    if renewed:
+        bits.append(renewed)
+    return " ".join(bit for bit in bits if bit)
+
+
+def _arr_average_sentence(stamp: dict[str, Any], money) -> str:
+    """Ending ARR per customer. Separate from recognized revenue per customer."""
+    current = _num(stamp.get("average_arr"))
+    prior = _num(stamp.get("average_arr_prior"))
+    if current is None or prior is None:
+        return ""
+    if current > prior + 0.5:
+        return f"Average ending ARR increased from {money(prior)} to {money(current)}."
+    if current < prior - 0.5:
+        return f"Average ending ARR decreased from {money(prior)} to {money(current)}."
+    return f"Average ending ARR was unchanged at {money(current)}."
+
+
+def _composition_sentence(stamp: dict[str, Any], money) -> str:
+    """Why the book average moved. Customers are not named."""
+    stayers = int(stamp.get("stayers") or 0)
+    if stayers < 1:
+        return ""
+    current = _num(stamp.get("stayer_arr"))
+    prior = _num(stamp.get("stayer_arr_prior"))
+    if current is None or prior is None:
+        return ""
+    noun = "customer" if stayers == 1 else "customers"
+    if current > prior + 0.5:
+        stayed = f"Their ending ARR rose from {money(prior)} to {money(current)}"
+    elif current < prior - 0.5:
+        stayed = f"Their ending ARR fell from {money(prior)} to {money(current)}"
+    else:
+        stayed = f"Their ending ARR was unchanged at {money(current)}"
+    sentence = f"{stayers:,} {noun} were in both months. {stayed}."
+    left = int(stamp.get("left") or 0)
+    joined = int(stamp.get("joined") or 0)
+    buckets = stamp.get("buckets") or {}
+    left_arr = _bucket_amount(buckets, "churn")
+    joined_arr = _bucket_amount(buckets, "new_customers")
+    if left < 1 or joined < 1 or left_arr < 1 or joined_arr < 1:
+        return sentence
+    left_noun = "customer" if left == 1 else "customers"
+    return (
+        sentence
+        + f" {left:,} {left_noun} left, averaging {money(left_arr / left)} of ending ARR,"
+        + f" and {joined:,} joined, averaging {money(joined_arr / joined)}."
+    )
+
+
+def _new_business_sentence(stamp: dict[str, Any], money) -> str:
+    """Closed new business against the same month last year. Both sides already foot the waterfall."""
+    raw = stamp.get("new_business_compare")
+    if not isinstance(raw, dict):
+        return ""
+    customers = int(raw.get("customers") or 0)
+    prior_customers = int(raw.get("customers_prior") or 0)
+    amount = _num(raw.get("amount"))
+    prior_amount = _num(raw.get("amount_prior"))
+    prior_month = str(raw.get("prior_month") or "last year").strip()
+    if customers < 1 or prior_customers < 1 or amount is None or prior_amount is None:
+        return ""
+    return (
+        f"New business was {customers:,} customers and {money(amount)}, "
+        f"against {prior_customers:,} customers and {money(prior_amount)} in {prior_month}."
+    )
+
+
+def _renewal_sentence(stamp: dict[str, Any], _money) -> str:
+    """Anniversary cohort. A missing renewal month is absent from the stamp, not reported as zero."""
+    raw = stamp.get("renewal_cohort")
+    if not isinstance(raw, dict):
+        return ""
+    started = int(raw.get("started") or 0)
+    renewed = int(raw.get("renewed") or 0)
+    flat = int(raw.get("flat") or 0)
+    stepped = int(raw.get("stepped") or 0)
+    start_month = str(raw.get("started_month") or "").strip()
+    renew_month = str(raw.get("renewed_month") or "").strip()
+    if started < 1 or renewed < 1 or not start_month or not renew_month:
+        return ""
+    noun = "customer" if started == 1 else "customers"
+    if flat > 0:
+        flat_noun = "renewal was" if flat == 1 else "renewals were"
+        sentence = (
+            f"Of the {started:,} {noun} who started in {start_month}, "
+            f"{renewed:,} renewed in {renew_month} and {flat:,} of those {flat_noun} flat."
+        )
+    else:
+        sentence = (
+            f"Of the {started:,} {noun} who started in {start_month}, "
+            f"{renewed:,} renewed in {renew_month}."
+        )
+    if stepped < 1:
+        return sentence
+    step = f"{stepped:,} renewed with expansion or contraction"
+    average = _num(raw.get("average_step"))
+    if average is not None:
+        step += f", averaging {average:.1f}% of the renewed ARR"
+    return sentence + " " + step + "."
 
 
 def _driver_sentence(

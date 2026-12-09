@@ -180,3 +180,55 @@ def test_the_rollup_route_loads_yoy_customer_stocks(monkeypatch) -> None:
     assert "Clearwater" not in prose
     assert "New business is the majority of the increase" in prose
     assert uuid.UUID(ORG)
+
+
+def test_a_footed_book_explains_who_stayed_left_and_joined() -> None:
+    from app.services.commentary.customer_comparison import customer_comparison_clause
+
+    stamp = compare_customer_stocks(_rows_now(), _rows_then(), materiality=10_000)
+    assert stamp is not None
+    stamp["source"] = "subscription_book"
+    stamp["new_business_compare"] = {
+        "customers": 12,
+        "amount": 1_039_701,
+        "customers_prior": 10,
+        "amount_prior": 867_297,
+        "prior_month": "July 2025",
+    }
+    stamp["renewal_cohort"] = {
+        "started": 18,
+        "renewed": 15,
+        "flat": 11,
+        "stepped": 4,
+        "started_month": "January 2025",
+        "renewed_month": "January 2026",
+        "average_step": 45.2,
+    }
+    text = customer_comparison_clause(stamp, revenue_current=7_110_000, revenue_prior=4_840_000)
+    assert "Average ending ARR increased from $160.00k to $233.33k." in text
+    assert "2 customers were in both months." in text
+    assert "1 customer left, averaging $50.00k of ending ARR, and 1 joined, averaging $220.00k." in text
+    assert "New business was 12 customers and $1.04m, against 10 customers and $867.30k in July 2025." in text
+    assert "Of the 18 customers who started in January 2025, 15 renewed in January 2026 and 11 of those renewals were flat." in text
+    assert "4 renewed with expansion or contraction, averaging 45.2% of the renewed ARR." in text
+    assert "New business is the majority" not in text
+    assert "price" not in text.casefold()
+    assert "Clearwater" not in text
+
+
+def test_a_month_without_renewals_does_not_invent_a_cohort() -> None:
+    from app.services.commentary.customer_comparison import customer_comparison_clause
+
+    stamp = compare_customer_stocks(_rows_now(), _rows_then(), materiality=10_000)
+    assert stamp is not None
+    stamp["source"] = "subscription_book"
+    stamp["renewal_cohort"] = {
+        "started": 10,
+        "renewed": 0,
+        "flat": 0,
+        "stepped": 0,
+        "started_month": "July 2025",
+        "renewed_month": "July 2026",
+    }
+    text = customer_comparison_clause(stamp, revenue_current=7_110_000, revenue_prior=4_840_000)
+    assert "renewed" not in text.casefold()

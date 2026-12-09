@@ -1533,27 +1533,296 @@ def _attach_customer_stock(
     kind = (section.comparison_kind or "").strip().lower()
     if (section.section_id or "").strip().lower() != "revenue" or kind != "yoy":
         return section
-    current = _load_customer_ending_rows(db, org, section.period or "")
-    prior = _load_customer_ending_rows(db, org, _year_ago(section.period or ""))
+    period = (section.period or "").strip()[:7]
+    year_ago = _year_ago(period)
+    book_now = _subscription_book_rows(db, org, period)
+    book_then = _subscription_book_rows(db, org, year_ago)
+    if book_now and book_then:
+        current, prior, source = book_now, book_then, "subscription_book"
+    else:
+        current = _load_customer_ending_rows(db, org, period)
+        prior = _load_customer_ending_rows(db, org, year_ago)
+        source = "ending_arr_stock"
     stamp = compare_customer_stocks(current, prior, materiality=materiality)
     if not stamp:
         return section
-    year_ago = _year_ago(section.period or "")
-    older_period = _year_ago(year_ago)
-    if older_period:
-        older_rows = _load_customer_ending_rows(db, org, older_period)
-        older = compare_customer_stocks(prior, older_rows, materiality=materiality)
-        if older and older.get("bridge_foots"):
-            stamp = {**stamp, "prior_growth": older.get("buckets") or {}}
-    retention = _retention_pair(db, org, section.period or "", year_ago)
+    stamp = {**stamp, "source": source}
+    if source != "subscription_book":
+        older_period = _year_ago(year_ago)
+        if older_period:
+            older_rows = _load_customer_ending_rows(db, org, older_period)
+            older = compare_customer_stocks(prior, older_rows, materiality=materiality)
+            if older and older.get("bridge_foots"):
+                stamp = {**stamp, "prior_growth": older.get("buckets") or {}}
+    compared = _new_business_compare(db, org, period, year_ago)
+    if compared:
+        stamp = {**stamp, "new_business_compare": compared}
+    cohort = _renewal_cohort(db, org, period, year_ago)
+    if cohort:
+        stamp = {**stamp, "renewal_cohort": cohort}
+    retention = _retention_pair(db, org, period, year_ago)
     if retention:
         stamp = {**stamp, "retention": retention}
     history = {
         "ships": True,
         "status": "pass",
-        "source": "ending_arr_stock",
+        "source": source,
     }
     return section.model_copy(update={"customer_comparison": stamp, "customer_arr_history": history})
+
+
+def _month_end(period: str) -> str:
+    import calendar
+
+    text = (period or "").strip()[:7]
+    if len(text) != 7 or text[4] != "-":
+        return ""
+    year, month = int(text[:4]), int(text[5:7])
+    return f"{text}-{calendar.monthrange(year, month)[1]:02d}"
+
+
+def _month_label(period: str) -> str:
+    import calendar
+
+    text = (period or "").strip()[:7]
+    if len(text) != 7 or text[4] != "-":
+        return ""
+    year, month = int(text[:4]), int(text[5:7])
+    if month < 1 or month > 12:
+        return ""
+    return f"{calendar.month_name[month]} {year}"
+
+
+def _waterfall_amount(db: Any, org: uuid.UUID, period: str, column: str) -> float | None:
+    """Sum one waterfall column for the Actual month. A missing month is None."""
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    period = (period or "").strip()[:7]
+    if not period or column not in {"ending_arr", "new_business_arr"}:
+        return None
+    try:
+        if not table_exists(db, "actual_mrr_waterfall"):
+            return None
+        found = db.execute(
+            text(
+                f"""
+                select coalesce(sum(cast({column} as numeric)), 0), count(*)
+                from actual_mrr_waterfall
+                where organization_id = :org
+                  and left(cast(period as text), 7) = :period
+                  and lower(coalesce(version, 'actual')) = 'actual'
+                """
+            ),
+            {"org": str(org), "period": period},
+        ).first()
+    except Exception:
+        return None
+    if not found or int(found[1] or 0) < 1:
+        return None
+    return _number(found[0])
+
+
+def _subscription_book_rows(db: Any, org: uuid.UUID, period: str) -> list[dict[str, Any]] | None:
+    """Customers active on the last day of the month, when their ARR equals the waterfall ending.
+
+    A book that does not foot is not a customer count. The caller keeps the history extract.
+    """
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    period = (period or "").strip()[:7]
+    end = _month_end(period)
+    ending = _waterfall_amount(db, org, period, "ending_arr")
+    if not end or ending is None:
+        return None
+    try:
+        if not table_exists(db, "actual_subscriptions"):
+            return None
+        rows = db.execute(
+            text(
+                """
+                select customer_id as customer,
+                       sum(cast(current_arr as numeric)) as ending_arr
+                from actual_subscriptions
+                where organization_id = :org
+                  and contract_start_date <= :end
+                  and (
+                    contract_end_date is null
+                    or contract_end_date = ''
+                    or contract_end_date >= :end
+                  )
+                group by customer_id
+                """
+            ),
+            {"org": str(org), "end": end},
+        ).mappings()
+        loaded = [dict(row) for row in rows if _number(row.get("ending_arr")) is not None]
+    except Exception:
+        return None
+    if not loaded:
+        return None
+    total = round(sum(_number(row.get("ending_arr")) or 0.0 for row in loaded), 2)
+    if abs(total - ending) >= 1:
+        return None
+    return loaded
+
+
+def _closed_new_business(db: Any, org: uuid.UUID, period: str) -> dict[str, float] | None:
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    period = (period or "").strip()[:7]
+    if not period:
+        return None
+    try:
+        if not table_exists(db, "actual_opportunities"):
+            return None
+        found = db.execute(
+            text(
+                """
+                select count(distinct customer_id),
+                       coalesce(sum(abs(cast(amount_arr as numeric))), 0)
+                from actual_opportunities
+                where organization_id = :org
+                  and left(cast(period as text), 7) = :period
+                  and opportunity_type = 'New Business'
+                  and waterfall_type = 'Closed Won'
+                """
+            ),
+            {"org": str(org), "period": period},
+        ).first()
+    except Exception:
+        return None
+    if not found or int(found[0] or 0) < 1:
+        return None
+    return {"customers": float(found[0]), "amount": round(float(found[1] or 0), 2)}
+
+
+def _new_business_compare(db: Any, org: uuid.UUID, period: str, year_ago: str) -> dict[str, Any] | None:
+    """Cite new business only when each month's opportunities equal that month's waterfall line."""
+    current = _closed_new_business(db, org, period)
+    prior = _closed_new_business(db, org, year_ago)
+    current_line = _waterfall_amount(db, org, period, "new_business_arr")
+    prior_line = _waterfall_amount(db, org, year_ago, "new_business_arr")
+    if not current or not prior or current_line is None or prior_line is None:
+        return None
+    if abs(current["amount"] - current_line) >= 1 or abs(prior["amount"] - prior_line) >= 1:
+        return None
+    return {
+        "customers": int(current["customers"]),
+        "amount": current["amount"],
+        "customers_prior": int(prior["customers"]),
+        "amount_prior": prior["amount"],
+        "prior_month": _month_label(year_ago),
+    }
+
+
+def _renewal_cohort(db: Any, org: uuid.UUID, period: str, year_ago: str) -> dict[str, Any] | None:
+    """Of the customers who started a year ago, how many renewed this month and how many were flat.
+
+    A month with no renewal rows is omitted. The step, when present, is expansion or contraction.
+    """
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    period = (period or "").strip()[:7]
+    year_ago = (year_ago or "").strip()[:7]
+    if not period or not year_ago:
+        return None
+    try:
+        if not table_exists(db, "actual_opportunities"):
+            return None
+        renewal_rows = db.execute(
+            text(
+                """
+                select count(*)
+                from actual_opportunities
+                where organization_id = :org
+                  and left(cast(period as text), 7) = :period
+                  and opportunity_type = 'Renewal'
+                  and waterfall_type = 'Renewed'
+                """
+            ),
+            {"org": str(org), "period": period},
+        ).scalar()
+        if int(renewal_rows or 0) < 1:
+            return None
+        rows = db.execute(
+            text(
+                """
+                with logos as (
+                  select distinct customer_id
+                  from actual_opportunities
+                  where organization_id = :org
+                    and left(cast(period as text), 7) = :start
+                    and opportunity_type = 'New Business'
+                    and waterfall_type = 'Closed Won'
+                ),
+                renewed as (
+                  select customer_id, sum(abs(cast(amount_arr as numeric))) as renewal_arr
+                  from actual_opportunities
+                  where organization_id = :org
+                    and left(cast(period as text), 7) = :period
+                    and opportunity_type = 'Renewal'
+                    and waterfall_type = 'Renewed'
+                  group by customer_id
+                ),
+                moved as (
+                  select customer_id,
+                         sum(abs(cast(amount_arr as numeric))) filter (where opportunity_type = 'Expansion') as expansion,
+                         sum(abs(cast(amount_arr as numeric))) filter (where opportunity_type = 'Contraction') as contraction
+                  from actual_opportunities
+                  where organization_id = :org
+                    and left(cast(period as text), 7) = :period
+                    and opportunity_type in ('Expansion', 'Contraction')
+                  group by customer_id
+                )
+                select l.customer_id,
+                       r.renewal_arr,
+                       coalesce(m.expansion, 0) as expansion,
+                       coalesce(m.contraction, 0) as contraction
+                from logos l
+                left join renewed r on r.customer_id = l.customer_id
+                left join moved m on m.customer_id = l.customer_id
+                """
+            ),
+            {"org": str(org), "period": period, "start": year_ago},
+        ).mappings().all()
+    except Exception:
+        return None
+    if not rows:
+        return None
+    renewed = [row for row in rows if _number(row.get("renewal_arr")) is not None]
+    if not renewed:
+        return None
+    flat = 0
+    lifts: list[float] = []
+    for row in renewed:
+        expansion = _number(row.get("expansion")) or 0.0
+        contraction = _number(row.get("contraction")) or 0.0
+        base = _number(row.get("renewal_arr")) or 0.0
+        if abs(expansion) < 0.5 and abs(contraction) < 0.5:
+            flat += 1
+            continue
+        if base > 0:
+            lifts.append((expansion - contraction) / base)
+    stepped = len(renewed) - flat
+    cohort: dict[str, Any] = {
+        "started": len(rows),
+        "renewed": len(renewed),
+        "flat": flat,
+        "stepped": stepped,
+        "started_month": _month_label(year_ago),
+        "renewed_month": _month_label(period),
+    }
+    if lifts:
+        cohort["average_step"] = round(sum(lifts) / len(lifts) * 100, 1)
+    return cohort
 
 
 def _load_customer_ending_rows(db: Any, org: uuid.UUID, period: str) -> list[dict[str, Any]]:
