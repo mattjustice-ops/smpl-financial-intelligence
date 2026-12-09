@@ -131,6 +131,72 @@ def test_ytd_trend_compares_last_year_the_quarter_and_pipeline() -> None:
     assert "Ending pipeline in June is $8.36m, against $4.92m in June last year" in text
 
 
+def test_budget_names_the_loss_share_spend_and_channel() -> None:
+    text = operating_clause(
+        {
+            "ships": True,
+            "kind": "budget",
+            "materiality": 10_000,
+            "movements": [
+                {"label": "New business", "actual": 1_000_000, "budget": 1_800_000},
+                {"label": "Expansion", "actual": 400_000, "budget": 400_000},
+                {"label": "Contraction", "actual": 200_000, "budget": 100_000},
+                {"label": "Churn", "actual": 500_000, "budget": 200_000},
+            ],
+            "retention": {"current": 0.97, "budget": 1.01},
+            "marketing": {
+                "pipeline_actual": 3_080_000,
+                "pipeline_budget": 6_040_000,
+                "mql_actual": 100,
+                "sql_actual": 82,
+                "mql_budget": 100,
+                "sql_budget": 73,
+                "spend_actual": 180_000,
+                "spend_budget": 300_000,
+                "channel": {"name": "Search", "rate": 0.41, "rate_compared": 0.22},
+            },
+        },
+        money=money,
+    )
+    assert "Churn and contraction were 50% of new business and expansion, against 14% in the budget" in text
+    assert "That leaves net dollar retention at 97.0% against a budget of 101.0%" in text
+    assert "MQL conversion is 82% against 73%" in text
+    assert "Marketing spend is $180.00k against a budget of $300.00k" in text
+    assert "Each dollar of marketing spend created $17.11 of pipeline, against $20.13 in the budget" in text
+    assert "Search closed 41% of the pipeline it created, against 22% in the budget" in text
+
+
+def test_year_to_date_adds_spend_and_conversion_when_both_years_are_loaded() -> None:
+    text = operating_clause(
+        {
+            "ships": True,
+            "kind": "ytd",
+            "lead": "Year to date",
+            "compared_with": "last year",
+            "materiality": 70_000,
+            "current": {"new_business": 10_224_537, "expansion": 5_405_050, "net_new": 10_697_813},
+            "prior": {"new_business": 5_244_925, "expansion": 3_345_338, "net_new": 6_725_732},
+            "marketing": {
+                "compared_with": "last year",
+                "spend": 1_200_000,
+                "spend_compared": 1_500_000,
+                "pipeline": 8_000_000,
+                "pipeline_compared": 6_000_000,
+                "mql": 400,
+                "sql": 200,
+                "mql_compared": 500,
+                "sql_compared": 150,
+            },
+        },
+        money=money,
+    )
+    assert "Year to date is ahead of last year." in text
+    assert "Marketing spend is $1.20m against $1.50m last year." in text
+    assert "MQL conversion is 50% against 30% last year." in text
+    assert "Each dollar of marketing spend created $6.67 of pipeline, against $4.00 last year." in text
+    assert "Clearwater" not in text
+
+
 def test_the_budget_paragraph_uses_the_operating_clause() -> None:
     section = RevenueSectionIn.model_validate(
         {

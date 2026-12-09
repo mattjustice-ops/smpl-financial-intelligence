@@ -108,6 +108,7 @@ def compare_customer_stocks(
         lead, lead_amount = _lead(pairs, names)
         packed[label] = {
             "amount": total,
+            "count": len(pairs),
             "lead": lead,
             "lead_amount": lead_amount,
         }
@@ -229,6 +230,11 @@ def customer_comparison_clause(
     renewed = _renewal_sentence(stamp, money)
     if renewed:
         bits.append(renewed)
+    from app.services.commentary.operating_window import marketing_efficiency_sentence
+
+    efficiency = marketing_efficiency_sentence(stamp.get("marketing"), money)
+    if efficiency:
+        bits.append(efficiency)
     return " ".join(bit for bit in bits if bit)
 
 
@@ -245,6 +251,31 @@ def _arr_average_sentence(stamp: dict[str, Any], money) -> str:
     return f"Average ending ARR was unchanged at {money(current)}."
 
 
+def _stayer_move(stamp: dict[str, Any], current: float, prior: float, money) -> str:
+    """The customers in both months, split into who expanded and who contracted."""
+    buckets = stamp.get("buckets") or {}
+    bits: list[str] = []
+    expanded = int((buckets.get("expansion") or {}).get("count") or 0)
+    contracted = int((buckets.get("contraction") or {}).get("count") or 0)
+    expansion = _bucket_amount(buckets, "expansion")
+    contraction = _bucket_amount(buckets, "contraction")
+    if expanded >= 1 and expansion >= 1:
+        noun = "customer" if expanded == 1 else "customers"
+        bits.append(f"{expanded:,} {noun} expanded by {money(expansion)}")
+    if contracted >= 1 and contraction >= 1:
+        noun = "customer" if contracted == 1 else "customers"
+        bits.append(f"{contracted:,} {noun} contracted by {money(contraction)}")
+    if current > prior + 0.5:
+        ending = f"their ending ARR rose from {money(prior)} to {money(current)}"
+    elif current < prior - 0.5:
+        ending = f"their ending ARR fell from {money(prior)} to {money(current)}"
+    else:
+        ending = f"their ending ARR was unchanged at {money(current)}"
+    if bits:
+        return _join(bits) + ", so " + ending + "."
+    return ending[:1].upper() + ending[1:] + "."
+
+
 def _composition_sentence(stamp: dict[str, Any], money) -> str:
     """Why the book average moved. Customers are not named."""
     stayers = int(stamp.get("stayers") or 0)
@@ -255,13 +286,7 @@ def _composition_sentence(stamp: dict[str, Any], money) -> str:
     if current is None or prior is None:
         return ""
     noun = "customer" if stayers == 1 else "customers"
-    if current > prior + 0.5:
-        stayed = f"Their ending ARR rose from {money(prior)} to {money(current)}"
-    elif current < prior - 0.5:
-        stayed = f"Their ending ARR fell from {money(prior)} to {money(current)}"
-    else:
-        stayed = f"Their ending ARR was unchanged at {money(current)}"
-    sentence = f"{stayers:,} {noun} were in both months. {stayed}."
+    sentence = f"{stayers:,} {noun} were in both months. {_stayer_move(stamp, current, prior, money)}"
     left = int(stamp.get("left") or 0)
     joined = int(stamp.get("joined") or 0)
     buckets = stamp.get("buckets") or {}
@@ -470,7 +495,85 @@ def _retention_sentence(stamp: dict[str, Any]) -> str:
     word = "decreased" if current < prior else "increased"
     points = abs(round((current - prior) * 100))
     unit = "basis point" if points == 1 else "basis points"
-    return f"Net dollar retention {word} from {prior:.1f}% to {current:.1f}%, {points} {unit}."
+    sentence = f"Net dollar retention {word} from {prior:.1f}% to {current:.1f}%, {points} {unit}."
+    why = _retention_why(stamp)
+    if why:
+        return sentence + " " + why
+    return sentence
+
+
+def _mix_amount(raw: Any, key: str) -> float | None:
+    if not isinstance(raw, dict) or key not in raw:
+        return None
+    slot = raw.get(key)
+    if isinstance(slot, dict):
+        return _num(slot.get("amount"))
+    return _num(slot)
+
+
+def _retention_why(stamp: dict[str, Any]) -> str:
+    """Why the rate moved. Both months need the same components. A missing side is omitted."""
+    mix = stamp.get("retention_mix")
+    if not isinstance(mix, dict):
+        return ""
+    current = mix.get("current")
+    prior = mix.get("prior")
+    if not isinstance(current, dict) or not isinstance(prior, dict):
+        return ""
+    parts: list[str] = []
+    sales_now = _sales_loss_share(current)
+    sales_then = _sales_loss_share(prior)
+    label = str(mix.get("prior_label") or "last year").strip() or "last year"
+    if sales_now is not None and sales_then is not None and abs(sales_now - sales_then) >= 0.005:
+        parts.append(
+            f"Churn and contraction were {sales_now:.0%} of new business and expansion, "
+            f"against {sales_then:.0%} in {label}"
+        )
+    book_now = _book_rate(current, "expansion")
+    book_then = _book_rate(prior, "expansion")
+    if book_now is not None and book_then is not None and abs(book_now - book_then) >= 0.005:
+        parts.append(
+            f"expansion was {book_now:.1%} of the starting book, against {book_then:.1%}"
+        )
+    if not parts:
+        loss_now = _book_rate(current, "loss")
+        loss_then = _book_rate(prior, "loss")
+        if loss_now is not None and loss_then is not None and abs(loss_now - loss_then) >= 0.005:
+            parts.append(
+                f"churn and contraction were {loss_now:.1%} of the starting book, against {loss_then:.1%}"
+            )
+    if not parts:
+        return ""
+    return ". ".join(part[:1].upper() + part[1:] for part in parts) + "."
+
+
+def _sales_loss_share(raw: dict[str, Any]) -> float | None:
+    new = _mix_amount(raw, "new_customers")
+    expansion = _mix_amount(raw, "expansion")
+    contraction = _mix_amount(raw, "contraction")
+    churn = _mix_amount(raw, "churn")
+    if None in (new, expansion, contraction, churn):
+        return None
+    gross = new + expansion
+    if gross < 1:
+        return None
+    return (contraction + churn) / gross
+
+
+def _book_rate(raw: dict[str, Any], key: str) -> float | None:
+    beginning = _mix_amount(raw, "beginning")
+    if beginning is None or beginning < 1:
+        return None
+    if key == "loss":
+        contraction = _mix_amount(raw, "contraction")
+        churn = _mix_amount(raw, "churn")
+        if contraction is None or churn is None:
+            return None
+        return (contraction + churn) / beginning
+    amount = _mix_amount(raw, key)
+    if amount is None:
+        return None
+    return amount / beginning
 
 
 def _as_percent(value: float | None) -> float | None:
