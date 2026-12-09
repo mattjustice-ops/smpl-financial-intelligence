@@ -6,9 +6,8 @@ Writes new files only (never touches the database):
 
 Rules (agreed with Matt, Oct 5-9 2026):
   * Revenue, S&M, D&A and interest add up to the summary total for each month (build_workforce.py adds stock comp
-    to the summary lines, so it does not displace marketing programs). Income tax is recomputed on the rebuilt
-    pre-tax income: INCOME_TAX_RATE of cumulative pre-tax income since January 2024 when positive (losses carry
-    forward; losses before 2024 are not known). Cost of revenue, R&D and G&A are what the subledgers book (payroll,
+    to the summary lines, so it does not displace marketing programs). Income tax stays the loaded tax line.
+    It is not recalculated. Cost of revenue, R&D and G&A are what the subledgers book (payroll,
     stock comp, vendor bills including the usage meters for hosting, third-party product services and development
     cloud, and prepaid amortization); sync_v5_statements.py rewrites the income statement files from the GL.
   * Booked from the subledgers, by cost center:
@@ -122,8 +121,6 @@ BOTTOM_UP_LINES = frozenset({"cost_of_revenue", "research_and_development", "gen
 BOTTOM_UP_REASON = "cost of revenue, R&D and G&A are booked from payroll, stock comp, vendor bills and usage meters"
 if set(SOURCE_BY_LINE) != set(SIZED_LINES):
     raise ValueError("every sized line needs the source that posts its rows")
-# Federal 21% plus state, net of the federal benefit.
-INCOME_TAX_RATE = Decimal("0.25")
 
 HISTORY_MONTHS = [f"{y}-{m:02d}" for y in (2024, 2025) for m in range(1, 13)]
 MARKETING_PROGRAM_ACCOUNTS = frozenset({"6300", "6310", "6320", "6330", "6340"})
@@ -284,6 +281,17 @@ def rebuild(version: str, gl_rows: list[dict[str, str]], summary_rows: list[dict
             if line == "sales_and_marketing":
                 continue
             rows = by_period_line.get((period, line), [])
+            if line == "tax_expense":
+                for row in rows:
+                    kept = dict(row)
+                    note = (kept.get("notes") or "").lower()
+                    if "cumulative pre-tax" in note or "income tax:" in note:
+                        kept["notes"] = ""
+                    out.append(kept)
+                log.append({"version": version, "period": period, "line": line, "action": "kept",
+                            "detail": f"{len(rows)} loaded tax rows; not recalculated",
+                            "amount": f"{sum((Decimal(r['amount']) for r in rows), ZERO):.2f}"})
+                continue
             target = Decimal(str(summary[period][line] or 0)) - booked.get((period, line), ZERO)
             if line in USAGE_LINES and target < 0:
                 raise ValueError(f"{version} {period} {line}: the subledgers book {-target:,.2f} more than the summary")
@@ -916,42 +924,6 @@ def vendor_rows(ledger: Ledger, template: dict[str, str], accts: Accounts) -> li
     return rows
 
 
-def recompute_income_tax(rebuilt: dict[str, list[dict[str, str]]]) -> list[dict[str, str]]:
-    """Set each month's tax row to INCOME_TAX_RATE x cumulative pre-tax income since the GL start when positive, less
-    what earlier months booked (losses carry forward; Budget and Forecast continue from the Actual months before
-    them). Returns the log."""
-    pretax: dict[str, dict[str, Decimal]] = {v: defaultdict(Decimal) for v in VERSIONS}
-    for v, rows in rebuilt.items():
-        for r in rows:
-            if r["statement"] != "Balance Sheet" and r["statement_category"] != "Taxes":
-                pretax[v][r["period"][:7]] -= Decimal(r["amount"])
-    log = []
-    for v in VERSIONS:
-        months = sorted(REBUILD_PERIODS[v])
-        cum = sum((x for p, x in pretax["Actual"].items() if p < months[0] and p in REBUILD_PERIODS["Actual"]), ZERO)
-        booked = (INCOME_TAX_RATE * max(cum, ZERO)).quantize(CENT, ROUND_HALF_UP)
-        tax_rows: dict[str, list[dict[str, str]]] = defaultdict(list)
-        for r in rebuilt[v]:
-            if r["statement_category"] == "Taxes" and r["period"][:7] in REBUILD_PERIODS[v]:
-                tax_rows[r["period"][:7]].append(r)
-        total = ZERO
-        for p in months:
-            if len(tax_rows[p]) != 1:
-                raise ValueError(f"{v} {p}: {len(tax_rows[p])} tax rows; expected one")
-            cum += pretax[v][p]
-            due = (INCOME_TAX_RATE * max(cum, ZERO)).quantize(CENT, ROUND_HALF_UP)
-            row = tax_rows[p][0]
-            row["amount"] = f"{due - booked:.2f}"
-            row["notes"] = (f"income tax: {INCOME_TAX_RATE:.0%} of cumulative pre-tax income since January 2024 "
-                            f"({cum:,.2f}) when positive, less earlier months")
-            total += due - booked
-            booked = due
-        log.append({"version": v, "period": "", "line": "tax_expense", "action": "recomputed",
-                    "detail": f"{INCOME_TAX_RATE:.0%} of positive cumulative pre-tax income; cumulative at "
-                              f"{months[-1]}: {cum:,.2f}", "amount": f"{total:.2f}"})
-    return log
-
-
 def by_line(rows: list[dict[str, str]]) -> dict[tuple[str, str], Decimal]:
     out: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
     for r in rows:
@@ -1103,7 +1075,6 @@ def main(src: str, dst: str) -> None:
                                   f"{len(ledgers[version].contracts)} prepaid contracts)",
                         "amount": f"{sum(Decimal(r['amount']) for r in vend):.2f}"})
 
-    all_log.extend(recompute_income_tax(rebuilt))
     bs_rows, bs_log = build_balance_sheet_rows(src, rebuilt, ledgers)
     all_log.extend(bs_log)
     for version, rows in rebuilt.items():

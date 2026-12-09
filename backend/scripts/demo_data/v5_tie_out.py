@@ -1087,14 +1087,13 @@ def reference_section(rep: Report, f, v5: str, gl_dir: str) -> None:
             "Starting January 2026 ARR": f"{num(jan['beginning_arr']):.2f}",
             "GL rows": str(len(f("Actual_gl_detail.csv"))), "Invoices": str(len(f("Actual_invoices.csv"))),
             "Forecast opportunities": str(len(f("Forecast_opportunities.csv"))), "Renewal pipeline rows": str(len(renewals)),
-            "Renewal ARR total": f"{sum((num(r['renewal_arr']) for r in renewals), ZERO):.2f}",
-            "Tax rate": f"{INCOME_TAX_RATE * 100:.0f}%"}
+            "Renewal ARR total": f"{sum((num(r['renewal_arr']) for r in renewals), ZERO):.2f}"}
     diffs = [f"{k}: {summary.get(k)} vs {x}" for k, x in want.items() if summary.get(k) != x]
     diffs += [f"{v}_dataset_summary.csv differs from Actual" for v in ("Budget", "Forecast")
               if {r["metric"]: r["value"] for r in f(f"{v}_dataset_summary.csv")} != {k: x for k, x in summary.items()
                                                                                      if k != "History label"}]
     rep.check("Dataset summaries: December 31, 2023 ARR (documented input), January 2026 ARR, GL rows, invoices, "
-              "Forecast opportunities, renewal rows and ARR, tax rate from the files; the three versions agree", diffs)
+              "Forecast opportunities, renewal rows and ARR from the files; the three versions agree", diffs)
 
     from refresh_reference_files import forecast_assumption_values  # noqa: E402
     want_assumptions = forecast_assumption_values(f)
@@ -3165,7 +3164,6 @@ AP_ACCOUNT, PREPAID_ACCOUNT, APIC_SBC_ACCOUNT = "2000", "1200", "3311"
 ACCRUED_ACCOUNT, LEASE_ACCOUNT, ROU_ACCOUNT, RENT_ACCOUNT = "2050", "2060", "1600", "6510"
 SBC_GL_ACCOUNTS = {"5040", "6140"}
 USAGE_ACCOUNTS = {"5000", "5030", "6300", "6310", "6320", "6330", "6340", "6410"}
-INCOME_TAX_RATE = Decimal("0.25")
 AGING_COLUMNS = ("current", "days_1_30", "days_31_60", "days_61_90", "days_over_90")
 DAYS_PER_MONTH = Decimal("30.4")
 
@@ -3772,26 +3770,13 @@ def pl_lines_section(rep: Report, f, gl, months) -> None:
                   f"= headcount plan (within $1 of rounding)", diffs,
                   f"{money(sum((num(r['total_sbc']) for r in sched.values()), ZERO))}")
 
-    pretax: dict[str, dict[str, Decimal]] = {v: defaultdict(Decimal) for v in VERSIONS}
-    tax: dict[str, dict[str, Decimal]] = {v: defaultdict(Decimal) for v in VERSIONS}
+    tax_months = {v: set() for v in VERSIONS}
     for v in VERSIONS:
         for r in gl[v]:
-            if r["statement"] == "Balance Sheet":
-                continue
-            target = tax if r["statement_category"] == "Taxes" else pretax
-            target[v][r["period"][:7]] += num(r["amount"]) if target is tax else -num(r["amount"])
-    for v in VERSIONS:
-        cum = sum((x for p, x in pretax["Actual"].items() if p in months["Actual"] and p < months[v][0]), ZERO)
-        prior_due = cents(INCOME_TAX_RATE * max(cum, ZERO))
-        diffs = []
-        for p in months[v]:
-            cum += pretax[v][p]
-            due = cents(INCOME_TAX_RATE * max(cum, ZERO))
-            if tax[v][p] != due - prior_due:
-                diffs.append(f"{p}: GL tax {money(tax[v][p])} vs {money(due - prior_due)} (cumulative pre-tax {money(cum)})")
-            prior_due = due
-        rep.check(f"{v} income tax = {INCOME_TAX_RATE:.0%} of positive cumulative pre-tax income since Jan 2024, "
-                  f"less earlier months", diffs, f"cumulative pre-tax {money(cum)}")
+            if r["statement_category"] == "Taxes":
+                tax_months[v].add(r["period"][:7])
+    diffs = [f"{v} {p}: income tax line missing" for v in VERSIONS for p in months[v] if p not in tax_months[v]]
+    rep.check("Income tax is the loaded ledger line for every month", diffs)
 
 
 KNOWN_GAPS = [
@@ -3823,8 +3808,7 @@ KNOWN_GAPS = [
     "Operating leases: 7% incremental borrowing rate, no initial direct costs, incentives, renewal options or "
     "short-term leases; the Harborview lease's first year (March 2021 - February 2022) is before the data and its "
     "rent is the second year's less the 3% escalation.",
-    "Income tax is 25% of cumulative pre-tax income since Jan 2024 when positive; losses before 2024, state "
-    "minimum taxes and deferred tax assets (with their valuation allowance) are not modeled.",
+    "Income tax is the loaded tax line. It is not calculated from pre-tax income.",
     "Budget and Forecast pay every bill on schedule; only Actual has late payments (more often for vendors whose "
     "invoices need a budget owner's approval).",
     "Cost center SALES-AM has no roles: AEs own and are paid on expansion, and CSMs are credited with the expansion "

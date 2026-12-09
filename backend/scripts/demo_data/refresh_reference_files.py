@@ -37,7 +37,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from app.services.readiness.manifest import is_reference  # noqa: E402
 from documented_inputs import OPENING_ARR, OPENING_ARR_METRIC, OPENING_ARR_WATERFALL_MONTH  # noqa: E402
-from rebuild_gl_to_summary import INCOME_TAX_RATE  # noqa: E402
 from sync_v5_statements import ZERO, num, q, read, write  # noqa: E402
 
 CLOSE = "2026-06"
@@ -180,7 +179,6 @@ def dataset_summary(path) -> list[dict]:
         {"metric": "Forecast opportunities", "value": count("Forecast_opportunities.csv")},
         {"metric": "Renewal pipeline rows", "value": str(len(renewals))},
         {"metric": "Renewal ARR total", "value": f"{sum((num(r['renewal_arr']) for r in renewals), ZERO):.2f}"},
-        {"metric": "Tax rate", "value": f"{INCOME_TAX_RATE * 100:.0f}%"},
         {"metric": f"DSO days ({CLOSE})", "value": wc[CLOSE]["dso_days"]},
     ]
 
