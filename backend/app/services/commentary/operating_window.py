@@ -87,6 +87,9 @@ def _budget_clause(stamp: dict[str, Any], money: Money) -> str:
     story = _arr_budget_story(short_gain, high_gain, high_loss, low_loss, money)
     if story:
         bits.append(story)
+    mix = _budget_loss_share(stamp.get("movements"))
+    if mix:
+        bits.append(mix)
     retention = _retention_versus_budget(stamp.get("retention"), linked=bool(story))
     if retention:
         bits.append(retention)
@@ -181,6 +184,9 @@ def _trend_clause(stamp: dict[str, Any], money: Money) -> str:
         if month and now is not None and then is not None:
             bits.append(f"Ending pipeline in {month} is {money(now)}, against {money(then)} in {month} last year")
     _append_paths(bits, stamp.get("seasonality"), money)
+    efficiency = marketing_efficiency_sentence(stamp.get("marketing"), money)
+    if efficiency:
+        bits.append(efficiency.rstrip("."))
     if not bits:
         return ""
     return ". ".join(bits) + "."
@@ -252,8 +258,127 @@ def _marketing_versus_budget(raw: Any, money: Money, materiality: float) -> str:
         else:
             conversion_bit = f"MQL conversion is {conversion:.0f}% against {conversion_budget:.0f}%"
     if pipeline_bit and conversion_bit and "in line" not in pipeline_bit and "in line" not in conversion_bit:
-        return pipeline_bit + ", while " + conversion_bit
-    return ". ".join(bit for bit in (pipeline_bit, conversion_bit) if bit)
+        head = pipeline_bit + ", while " + conversion_bit
+    else:
+        head = ". ".join(bit for bit in (pipeline_bit, conversion_bit) if bit)
+    tail: list[str] = []
+    spend = _num(raw.get("spend_actual"))
+    spend_budget = _num(raw.get("spend_budget"))
+    if spend is not None and spend_budget is not None:
+        tail.append(f"Marketing spend is {money(spend)} against a budget of {money(spend_budget)}")
+    pipeline = _num(raw.get("pipeline_actual"))
+    pipeline_budget = _num(raw.get("pipeline_budget"))
+    if (
+        spend is not None
+        and spend_budget is not None
+        and pipeline is not None
+        and pipeline_budget is not None
+        and spend > 0
+        and spend_budget > 0
+    ):
+        tail.append(
+            f"Each dollar of marketing spend created {money(pipeline / spend)} of pipeline, "
+            f"against {money(pipeline_budget / spend_budget)} in the budget"
+        )
+    channel = _channel_sentence(raw.get("channel"), "the budget")
+    if channel:
+        tail.append(channel)
+    if head and tail:
+        return head + ". " + ". ".join(tail)
+    return head or ". ".join(tail)
+
+
+def _budget_loss_share(movements: Any) -> str:
+    """Churn and contraction as a share of what was sold, actual against budget."""
+    by: dict[str, tuple[float, float]] = {}
+    for item in movements or []:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip().casefold()
+        actual = _num(item.get("actual"))
+        budget = _num(item.get("budget"))
+        if label and actual is not None and budget is not None:
+            by[label] = (actual, budget)
+    needed = ("new business", "expansion", "contraction", "churn")
+    if any(label not in by for label in needed):
+        return ""
+
+    def share(side: int) -> float | None:
+        gross = by["new business"][side] + by["expansion"][side]
+        if gross < 1:
+            return None
+        return (by["contraction"][side] + by["churn"][side]) / gross
+
+    current = share(0)
+    budget = share(1)
+    if current is None or budget is None or abs(current - budget) < 0.005:
+        return ""
+    return (
+        f"Churn and contraction were {current:.0%} of new business and expansion, "
+        f"against {budget:.0%} in the budget"
+    )
+
+
+def marketing_efficiency_sentence(raw: Any, money: Money) -> str:
+    """Pipeline, conversion, spend, and the channel close rate. Both sides are already loaded."""
+    if not isinstance(raw, dict):
+        return ""
+    compared = str(raw.get("compared_with") or "").strip()
+    if not compared:
+        return ""
+    bits: list[str] = []
+    pipeline = _num(raw.get("pipeline"))
+    pipeline_compared = _num(raw.get("pipeline_compared"))
+    if pipeline is not None and pipeline_compared is not None:
+        bits.append(f"Pipeline created is {money(pipeline)} {_against_value(money(pipeline_compared), compared)}")
+    conversion = _conversion(raw.get("sql"), raw.get("mql"))
+    conversion_compared = _conversion(raw.get("sql_compared"), raw.get("mql_compared"))
+    if conversion is not None and conversion_compared is not None:
+        bits.append(f"MQL conversion is {conversion:.0f}% {_against_value(f'{conversion_compared:.0f}%', compared)}")
+    spend = _num(raw.get("spend"))
+    spend_compared = _num(raw.get("spend_compared"))
+    if spend is not None and spend_compared is not None:
+        bits.append(f"Marketing spend is {money(spend)} {_against_value(money(spend_compared), compared)}")
+    if (
+        pipeline is not None
+        and pipeline_compared is not None
+        and spend is not None
+        and spend_compared is not None
+        and spend > 0
+        and spend_compared > 0
+    ):
+        bits.append(
+            f"Each dollar of marketing spend created {money(pipeline / spend)} of pipeline, "
+            f"{_against_value(money(pipeline_compared / spend_compared), compared)}"
+        )
+    channel = _channel_sentence(raw.get("channel"), compared)
+    if channel:
+        bits.append(channel)
+    if not bits:
+        return ""
+    return ". ".join(bits) + "."
+
+
+def _channel_sentence(raw: Any, compared: str) -> str:
+    if not isinstance(raw, dict):
+        return ""
+    name = str(raw.get("name") or "").strip()
+    rate = _num(raw.get("rate"))
+    rate_compared = _num(raw.get("rate_compared"))
+    if not name or rate is None or rate_compared is None:
+        return ""
+    return (
+        f"{name} closed {rate:.0%} of the pipeline it created, "
+        f"{_against_value(f'{rate_compared:.0%}', compared)}"
+    )
+
+
+def _against_value(shown: str, compared: str) -> str:
+    if compared == "last year":
+        return f"against {shown} last year"
+    if compared == "the budget":
+        return f"against {shown} in the budget"
+    return f"against {shown} in {compared}"
 
 
 def _retention_versus_budget(raw: Any, *, linked: bool = False) -> str:

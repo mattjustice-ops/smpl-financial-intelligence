@@ -232,3 +232,70 @@ def test_a_month_without_renewals_does_not_invent_a_cohort() -> None:
     }
     text = customer_comparison_clause(stamp, revenue_current=7_110_000, revenue_prior=4_840_000)
     assert "renewed" not in text.casefold()
+
+
+def test_stayers_are_split_into_expansion_and_contraction() -> None:
+    from app.services.commentary.customer_comparison import customer_comparison_clause
+
+    stamp = compare_customer_stocks(_rows_now(), _rows_then(), materiality=10_000)
+    assert stamp is not None
+    stamp["source"] = "subscription_book"
+    text = customer_comparison_clause(stamp, revenue_current=7_110_000, revenue_prior=4_840_000)
+    assert "2 customers were in both months." in text
+    assert "1 customer expanded by $150.00k and 1 customer contracted by $100.00k, so their ending ARR rose from $430.00k to $480.00k." in text
+    assert "Clearwater" not in text
+
+
+def test_a_lower_retention_rate_cites_the_mix() -> None:
+    from app.services.commentary.customer_comparison import customer_comparison_clause
+
+    stamp = compare_customer_stocks(_rows_now(), _rows_then(), materiality=10_000)
+    assert stamp is not None
+    stamp["retention"] = {"current": 0.972, "prior": 1.004}
+    stamp["retention_mix"] = {
+        "prior_label": "July 2025",
+        "current": {
+            "new_customers": {"amount": 1_000_000},
+            "expansion": {"amount": 200_000},
+            "contraction": {"amount": 300_000},
+            "churn": {"amount": 500_000},
+            "beginning": {"amount": 10_000_000},
+        },
+        "prior": {
+            "new_customers": {"amount": 800_000},
+            "expansion": {"amount": 700_000},
+            "contraction": {"amount": 100_000},
+            "churn": {"amount": 200_000},
+            "beginning": {"amount": 10_000_000},
+        },
+    }
+    text = customer_comparison_clause(stamp, revenue_current=7_110_000, revenue_prior=4_840_000)
+    assert "Net dollar retention decreased from 100.4% to 97.2%, 320 basis points." in text
+    assert "Churn and contraction were 67% of new business and expansion, against 20% in July 2025." in text
+    assert "Expansion was 2.0% of the starting book, against 7.0%." in text
+
+
+def test_year_over_year_marketing_uses_the_loaded_sides_only() -> None:
+    from app.services.commentary.customer_comparison import customer_comparison_clause
+
+    stamp = compare_customer_stocks(_rows_now(), _rows_then(), materiality=10_000)
+    assert stamp is not None
+    stamp["marketing"] = {
+        "compared_with": "July 2025",
+        "pipeline": 3_080_000,
+        "pipeline_compared": 6_040_000,
+        "mql": 100,
+        "sql": 82,
+        "mql_compared": 100,
+        "sql_compared": 73,
+        "spend": 210_000,
+        "spend_compared": 340_000,
+        "channel": {"name": "Search", "rate": 0.41, "rate_compared": 0.22},
+    }
+    text = customer_comparison_clause(stamp, revenue_current=7_110_000, revenue_prior=4_840_000)
+    assert "Pipeline created is $3.08m against $6.04m in July 2025." in text
+    assert "MQL conversion is 82% against 73% in July 2025." in text
+    assert "Marketing spend is $210.00k against $340.00k in July 2025." in text
+    assert "Each dollar of marketing spend created $14.67 of pipeline, against $17.76 in July 2025." in text
+    assert "Search closed 41% of the pipeline it created, against 22% in July 2025." in text
+    assert "Clearwater" not in text

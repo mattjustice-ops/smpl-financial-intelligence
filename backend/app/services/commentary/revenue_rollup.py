@@ -1037,7 +1037,7 @@ def _budget_operating_stamp(
     if current_rate is not None and budget_rate is not None:
         retention = {"current": current_rate, "budget": budget_rate}
     lines = _budget_revenue_lines(section)
-    marketing = _marketing_versus(db, org, period)
+    marketing = _marketing_versus(db, org, period, materiality)
     missing = []
     if marketing is None:
         missing.append(
@@ -1094,10 +1094,18 @@ def _ytd_operating_stamp(db: Any, org: uuid.UUID, period: str, materiality: floa
         )
     pipeline = _pipeline_trend(db, org, period)
     season = _ytd_paths(db, org, period)
+    marketing = _marketing_efficiency(
+        db,
+        org,
+        months,
+        prior_months,
+        materiality,
+        compared_with="last year",
+    )
     if not current or not prior:
         current = current or {}
         prior = prior or {}
-    if not current and not prior and not quarters and not pipeline and not season:
+    if not current and not prior and not quarters and not pipeline and not season and not marketing:
         return None
     stamp: dict[str, Any] = {
         "ships": True,
@@ -1114,6 +1122,8 @@ def _ytd_operating_stamp(db: Any, org: uuid.UUID, period: str, materiality: floa
         stamp["pipeline"] = pipeline
     if season:
         stamp["seasonality"] = season
+    if marketing:
+        stamp["marketing"] = marketing
     return stamp
 
 
@@ -1405,7 +1415,7 @@ def _scenario_rate(db: Any, org: uuid.UUID, table: str, period: str, version: st
     return _number(found[0])
 
 
-def _marketing_versus(db: Any, org: uuid.UUID, period: str) -> dict[str, float] | None:
+def _marketing_versus(db: Any, org: uuid.UUID, period: str, materiality: float) -> dict[str, Any] | None:
     actual = _marketing_month(db, org, "actual_marketing_pipeline", period, "Actual")
     budget = _marketing_month(db, org, "budget_marketing_pipeline", period, "Budget")
     if not actual or not budget:
@@ -1420,7 +1430,231 @@ def _marketing_versus(db: Any, org: uuid.UUID, period: str) -> dict[str, float] 
     if "sqls" in actual and "sqls" in budget:
         renamed["sql_actual"] = actual["sqls"]
         renamed["sql_budget"] = budget["sqls"]
+    spend_actual = _program_spend(db, org, period, "Actual")
+    spend_budget = _program_spend(db, org, period, "Budget")
+    if spend_actual is not None and spend_budget is not None:
+        renamed["spend_actual"] = spend_actual
+        renamed["spend_budget"] = spend_budget
+    channel = _channel_gap(
+        db,
+        org,
+        [period],
+        [period],
+        "actual_marketing_pipeline",
+        "budget_marketing_pipeline",
+        "Actual",
+        "Budget",
+        materiality,
+    )
+    if channel:
+        renamed["channel"] = channel
     return renamed or None
+
+
+def _program_spend(db: Any, org: uuid.UUID, period: str, scenario: str) -> float | None:
+    """GL marketing program spend for one month. A missing month stays missing."""
+    period = (period or "").strip()[:7]
+    if not period:
+        return None
+    try:
+        from app.services.reporting.gl_income_statement import gl_program_spend
+
+        accounts = gl_program_spend(db, org, scenario).get(period)
+    except Exception:
+        return None
+    if not accounts:
+        return None
+    return round(sum(float(amount) for amount in accounts.values()), 2)
+
+
+def _program_spend_window(db: Any, org: uuid.UUID, months: list[str], scenario: str) -> float | None:
+    total = 0.0
+    for month in months:
+        amount = _program_spend(db, org, month, scenario)
+        if amount is None:
+            return None
+        total += amount
+    return round(total, 2)
+
+
+def _marketing_efficiency(
+    db: Any,
+    org: uuid.UUID,
+    months: list[str],
+    compared_months: list[str],
+    materiality: float,
+    *,
+    compared_with: str,
+) -> dict[str, Any] | None:
+    """Pipeline, conversion, spend, and one channel close rate. Both windows are required."""
+    if not months or not compared_months or len(months) != len(compared_months):
+        return None
+    current = _sum_marketing(db, org, "actual_marketing_pipeline", months, "Actual") or {}
+    prior = _sum_marketing(db, org, "actual_marketing_pipeline", compared_months, "Actual") or {}
+    out: dict[str, Any] = {"compared_with": compared_with}
+    if "pipeline" in current and "pipeline" in prior:
+        out["pipeline"] = current["pipeline"]
+        out["pipeline_compared"] = prior["pipeline"]
+    if "mqls" in current and "sqls" in current and "mqls" in prior and "sqls" in prior:
+        out["mql"] = current["mqls"]
+        out["sql"] = current["sqls"]
+        out["mql_compared"] = prior["mqls"]
+        out["sql_compared"] = prior["sqls"]
+    spend = _program_spend_window(db, org, months, "Actual")
+    spend_prior = _program_spend_window(db, org, compared_months, "Actual")
+    if spend is not None and spend_prior is not None:
+        out["spend"] = spend
+        out["spend_compared"] = spend_prior
+    channel = _channel_gap(
+        db,
+        org,
+        months,
+        compared_months,
+        "actual_marketing_pipeline",
+        "actual_marketing_pipeline",
+        "Actual",
+        "Actual",
+        materiality,
+    )
+    if channel:
+        out["channel"] = channel
+    if len(out) == 1:
+        return None
+    return out
+
+
+def _sum_marketing(
+    db: Any, org: uuid.UUID, table: str, months: list[str], version: str
+) -> dict[str, float] | None:
+    have = {"pipeline": True, "mqls": True, "sqls": True}
+    totals = {key: 0.0 for key in have}
+    for month in months:
+        row = _marketing_month(db, org, table, month, version)
+        if row is None:
+            return None
+        for key in have:
+            if key not in row:
+                have[key] = False
+            elif have[key]:
+                totals[key] += row[key]
+    return {key: round(value, 2) for key, value in totals.items() if have[key]} or None
+
+
+def _channel_gap(
+    db: Any,
+    org: uuid.UUID,
+    months: list[str],
+    compared_months: list[str],
+    table: str,
+    compared_table: str,
+    version: str,
+    compared_version: str,
+    materiality: float,
+) -> dict[str, Any] | None:
+    current = _channel_window(db, org, table, months, version)
+    compared = _channel_window(db, org, compared_table, compared_months, compared_version)
+    if not current or not compared:
+        return None
+    best: dict[str, Any] | None = None
+    floor = max(float(materiality or 0.0), 1.0)
+    for name, row in current.items():
+        other = compared.get(name)
+        if not other:
+            continue
+        pipeline = float(row.get("pipeline") or 0.0)
+        other_pipeline = float(other.get("pipeline") or 0.0)
+        if pipeline < floor or other_pipeline < floor:
+            continue
+        rate = float(row.get("won") or 0.0) / pipeline
+        other_rate = float(other.get("won") or 0.0) / other_pipeline
+        gap = abs(rate - other_rate)
+        if gap < 0.05:
+            continue
+        if best is None or gap > float(best["gap"]) or (
+            abs(gap - float(best["gap"])) < 1e-9 and pipeline > float(best["pipeline"])
+        ):
+            best = {
+                "name": name,
+                "rate": rate,
+                "rate_compared": other_rate,
+                "gap": gap,
+                "pipeline": pipeline,
+            }
+    if not best:
+        return None
+    return {"name": best["name"], "rate": best["rate"], "rate_compared": best["rate_compared"]}
+
+
+def _channel_window(
+    db: Any, org: uuid.UUID, table: str, months: list[str], version: str
+) -> dict[str, dict[str, float]] | None:
+    totals: dict[str, dict[str, float]] = {}
+    for month in months:
+        rows = _channel_volumes(db, org, table, month, version)
+        if rows is None:
+            return None
+        for name, slot in rows.items():
+            acc = totals.setdefault(name, {"pipeline": 0.0, "won": 0.0})
+            acc["pipeline"] += slot["pipeline"]
+            acc["won"] += slot["won"]
+    return totals
+
+
+def _channel_volumes(
+    db: Any, org: uuid.UUID, table: str, period: str, version: str
+) -> dict[str, dict[str, float]] | None:
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    period = (period or "").strip()[:7]
+    if not period:
+        return None
+    try:
+        if not table_exists(db, table):
+            return None
+        columns = {
+            str(name)
+            for (name,) in db.execute(
+                text(
+                    """
+                    select column_name from information_schema.columns
+                    where table_schema = 'public' and table_name = :table
+                    """
+                ),
+                {"table": table},
+            ).all()
+        }
+        if "marketing_channel" not in columns or "pipeline_arr_created" not in columns or "closed_won_arr" not in columns:
+            return None
+        version_sql = "and lower(version) = :version" if "version" in columns else ""
+        rows = db.execute(
+            text(
+                f"""
+                select marketing_channel, pipeline_arr_created, closed_won_arr
+                from "{table}"
+                where organization_id = :org
+                  and left(cast(period as text), 7) = :period
+                  {version_sql}
+                """
+            ),
+            {"org": str(org), "period": period, "version": version.lower()},
+        ).mappings()
+        out: dict[str, dict[str, float]] = {}
+        for row in rows:
+            name = str(row.get("marketing_channel") or "").strip()
+            if not name or name.upper().startswith("GL:"):
+                continue
+            pipeline = _number(row.get("pipeline_arr_created"))
+            won = _number(row.get("closed_won_arr"))
+            if pipeline is None or won is None:
+                continue
+            slot = out.setdefault(name, {"pipeline": 0.0, "won": 0.0})
+            slot["pipeline"] += pipeline
+            slot["won"] += abs(won)
+        return out
+    except Exception:
+        return None
 
 
 def _marketing_month(db: Any, org: uuid.UUID, table: str, period: str, version: str) -> dict[str, float] | None:
@@ -1567,7 +1801,13 @@ def _attach_customer_stock(
     retention = _retention_pair(db, org, period, year_ago)
     if retention and stamp.get("customers"):
         stamp = {**stamp, "retention": retention}
-    if not stamp.get("customers") and not compared and not cohort:
+        mix = _retention_mix(db, org, period, year_ago)
+        if mix:
+            stamp = {**stamp, "retention_mix": mix}
+    marketing = _marketing_efficiency(db, org, [period], [year_ago], materiality, compared_with=_month_label(year_ago) or "last year")
+    if marketing:
+        stamp = {**stamp, "marketing": marketing}
+    if not stamp.get("customers") and not compared and not cohort and not marketing:
         return section
     update: dict[str, Any] = {"customer_comparison": stamp}
     if stamp.get("customers"):
@@ -1909,6 +2149,47 @@ def _load_customer_ending_rows(db: Any, org: uuid.UUID, period: str) -> list[dic
         return [dict(row) for row in rows]
     except Exception:
         return []
+
+
+def _retention_mix(db: Any, org: uuid.UUID, period: str, year_ago: str) -> dict[str, Any] | None:
+    """One month's book against the month before it, for this year and last year."""
+    current = _book_mix(db, org, period)
+    prior = _book_mix(db, org, year_ago)
+    if not current or not prior:
+        return None
+    return {"current": current, "prior": prior, "prior_label": _month_label(year_ago) or "last year"}
+
+
+def _book_mix(db: Any, org: uuid.UUID, period: str) -> dict[str, Any] | None:
+    from app.services.commentary.customer_comparison import compare_customer_stocks
+    from app.services.reporting.period_utils import prior_period
+
+    period = (period or "").strip()[:7]
+    if not period:
+        return None
+    try:
+        previous = prior_period(period)
+    except Exception:
+        return None
+    now = _subscription_book_rows(db, org, period)
+    then = _subscription_book_rows(db, org, previous)
+    if not now or not then:
+        return None
+    stamp = compare_customer_stocks(now, then, materiality=1)
+    if not stamp or not stamp.get("bridge_foots"):
+        return None
+    buckets = stamp.get("buckets") or {}
+    mix: dict[str, Any] = {}
+    for key in ("new_customers", "expansion", "contraction", "churn"):
+        amount = _number((buckets.get(key) or {}).get("amount"))
+        if amount is None:
+            return None
+        mix[key] = {"amount": amount}
+    beginning = _number(stamp.get("ending_arr_prior"))
+    if beginning is None:
+        return None
+    mix["beginning"] = {"amount": beginning}
+    return mix
 
 
 def _retention_pair(db: Any, org: uuid.UUID, period: str, year_ago: str) -> dict[str, float] | None:
