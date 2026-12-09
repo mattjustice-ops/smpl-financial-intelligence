@@ -333,7 +333,10 @@
       push("Other operating", "other_operating", true, false);
       push("CapEx", "capex", true, true);
       push("Financing", "financing", false, false);
-      var net = cfs ? cfsNetChange(cfs) : bridge.net_change;
+      var net = cfs ? cfsNetChange(cfs) : null;
+      if (net == null && bridge.ending_cash != null && bridge.beginning_cash != null) {
+        net = Number(bridge.ending_cash) - Number(bridge.beginning_cash);
+      }
       if (net == null) net = bridge.net_change;
       if (net != null) rows.push({ label: "Net change in cash", value: net, total: true, cfsTie: true });
       return rows;
