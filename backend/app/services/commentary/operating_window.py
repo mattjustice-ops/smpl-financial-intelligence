@@ -62,8 +62,12 @@ def operating_clause(stamp: dict[str, Any] | None, *, money: Money) -> str:
 
 
 def _budget_clause(stamp: dict[str, Any], money: Money) -> str:
+    """One story: where the ARR plan was missed or beaten, then the funnel, then the path."""
     materiality = float(stamp.get("materiality") or 0.0)
-    bits: list[str] = []
+    short_gain: list[tuple[str, float, float]] = []
+    high_gain: list[tuple[str, float, float]] = []
+    high_loss: list[tuple[str, float, float]] = []
+    low_loss: list[tuple[str, float, float]] = []
     inline: list[str] = []
     for item in stamp.get("movements") or []:
         label = str(item.get("label") or "").strip()
@@ -74,12 +78,16 @@ def _budget_clause(stamp: dict[str, Any], money: Money) -> str:
         if _in_line(actual, budget, materiality):
             inline.append(label)
             continue
-        word = "above" if actual > budget else "below"
-        bits.append(f"{label} of {money(actual)} is {word} the budget of {money(budget)}")
-    if inline:
-        verb = "is" if len(inline) == 1 else "are"
-        bits.append(_join(inline) + f" {verb} in line with budget")
-    retention = _retention_versus_budget(stamp.get("retention"))
+        loss = label.casefold() in {"contraction", "churn"}
+        if actual < budget:
+            (low_loss if loss else short_gain).append((label, actual, budget))
+        else:
+            (high_loss if loss else high_gain).append((label, actual, budget))
+    bits: list[str] = []
+    story = _arr_budget_story(short_gain, high_gain, high_loss, low_loss, money)
+    if story:
+        bits.append(story)
+    retention = _retention_versus_budget(stamp.get("retention"), linked=bool(story))
     if retention:
         bits.append(retention)
     marketing = _marketing_versus_budget(stamp.get("marketing"), money, materiality)
@@ -89,10 +97,53 @@ def _budget_clause(stamp: dict[str, Any], money: Money) -> str:
         sentence = _line_versus_budget(item, money, materiality)
         if sentence:
             bits.append(sentence)
+    if inline:
+        verb = "is" if len(inline) == 1 else "are"
+        bits.append(_join(inline) + f" {verb} in line with budget")
     _append_paths(bits, stamp.get("seasonality"), money)
     if not bits:
         return ""
     return ". ".join(bits) + "."
+
+
+def _arr_budget_story(
+    short_gain: list[tuple[str, float, float]],
+    high_gain: list[tuple[str, float, float]],
+    high_loss: list[tuple[str, float, float]],
+    low_loss: list[tuple[str, float, float]],
+    money: Money,
+) -> str:
+    parts: list[str] = []
+    if short_gain:
+        parts.append(_gain_phrase(short_gain, "short of the budget", money))
+    if high_gain:
+        parts.append(_gain_phrase(high_gain, "ahead of the budget", money))
+    higher = _loss_phrase(high_loss, "higher than budget", money) if high_loss else ""
+    lower = _loss_phrase(low_loss, "lower than budget", money) if low_loss else ""
+    if higher and lower:
+        parts.append(higher + ", while " + lower[0].lower() + lower[1:])
+    elif higher or lower:
+        parts.append(higher or lower)
+    return ". ".join(parts)
+
+
+def _gain_phrase(rows: list[tuple[str, float, float]], how: str, money: Money) -> str:
+    if len(rows) == 1:
+        label, actual, budget = rows[0]
+        return f"{label} is {how}, {money(actual)} against {money(budget)}"
+    names = _join([label.lower() for label, _, _ in rows])
+    return f"{names.capitalize()} are {how}, " + _against(rows, money)
+
+
+def _against(rows: list[tuple[str, float, float]], money: Money) -> str:
+    return _join([f"{label.lower()} {money(actual)} against {money(budget)}" for label, actual, budget in rows])
+
+
+def _loss_phrase(rows: list[tuple[str, float, float]], how: str, money: Money) -> str:
+    if len(rows) == 1:
+        label, actual, budget = rows[0]
+        return f"{label} is {how}, {money(actual)} against {money(budget)}"
+    return _join([label.lower() for label, _, _ in rows]) + " are " + how + ", " + _against(rows, money)
 
 
 def _trend_clause(stamp: dict[str, Any], money: Money) -> str:
@@ -151,12 +202,21 @@ def _growth_pair(
     net_prior = _num(prior.get("net_new"))
     parts: list[str] = []
     if None not in (new, expansion, new_prior, expansion_prior):
+        gained = new + expansion
+        gained_prior = new_prior + expansion_prior
+        if gained > gained_prior + 1:
+            standing = "ahead of"
+        elif gained < gained_prior - 1:
+            standing = "behind"
+        else:
+            standing = "in line with"
         parts.append(
-            f"{label}, new business is {money(new)} and expansion is {money(expansion)}, "
-            f"against new business of {money(new_prior)} and expansion of {money(expansion_prior)} {compared_with}"
+            f"{label} is {standing} {compared_with}. "
+            f"New business is {money(new)} against {money(new_prior)}, "
+            f"and expansion is {money(expansion)} against {money(expansion_prior)}"
         )
     if net is not None and net_prior is not None:
-        parts.append(f"Net new ARR is {money(net)}, against {money(net_prior)} {compared_with}")
+        parts.append(f"Net new ARR is {money(net)} against {money(net_prior)}")
     return ". ".join(parts)
 
 
@@ -175,31 +235,28 @@ def _line_versus_budget(item: dict[str, Any], money: Money, materiality: float) 
 def _marketing_versus_budget(raw: Any, money: Money, materiality: float) -> str:
     if not isinstance(raw, dict):
         return ""
-    bits: list[str] = []
     pipeline = _num(raw.get("pipeline_actual"))
     pipeline_budget = _num(raw.get("pipeline_budget"))
-    if pipeline is not None and pipeline_budget is not None:
-        if _in_line(pipeline, pipeline_budget, materiality):
-            bits.append("Pipeline created is in line with budget")
-        else:
-            word = "above" if pipeline > pipeline_budget else "below"
-            bits.append(
-                f"Pipeline created of {money(pipeline)} is {word} the budget of {money(pipeline_budget)}"
-            )
     conversion = _conversion(raw.get("sql_actual"), raw.get("mql_actual"))
     conversion_budget = _conversion(raw.get("sql_budget"), raw.get("mql_budget"))
+    pipeline_bit = ""
+    conversion_bit = ""
+    if pipeline is not None and pipeline_budget is not None:
+        if _in_line(pipeline, pipeline_budget, materiality):
+            pipeline_bit = "Pipeline created is in line with budget"
+        else:
+            pipeline_bit = f"Pipeline created is {money(pipeline)} against a budget of {money(pipeline_budget)}"
     if conversion is not None and conversion_budget is not None:
         if abs(conversion - conversion_budget) < 1:
-            bits.append(f"MQL conversion is in line with the budget of {conversion_budget:.0f}%")
+            conversion_bit = f"MQL conversion is in line with the budget of {conversion_budget:.0f}%"
         else:
-            word = "above" if conversion > conversion_budget else "below"
-            bits.append(
-                f"MQL conversion of {conversion:.0f}% is {word} the budget of {conversion_budget:.0f}%"
-            )
-    return ". ".join(bits)
+            conversion_bit = f"MQL conversion is {conversion:.0f}% against {conversion_budget:.0f}%"
+    if pipeline_bit and conversion_bit and "in line" not in pipeline_bit and "in line" not in conversion_bit:
+        return pipeline_bit + ", while " + conversion_bit
+    return ". ".join(bit for bit in (pipeline_bit, conversion_bit) if bit)
 
 
-def _retention_versus_budget(raw: Any) -> str:
+def _retention_versus_budget(raw: Any, *, linked: bool = False) -> str:
     if not isinstance(raw, dict):
         return ""
     current = _as_percent(_num(raw.get("current")))
@@ -208,6 +265,8 @@ def _retention_versus_budget(raw: Any) -> str:
         return ""
     if abs(current - budget) < 0.05:
         return f"Net dollar retention is in line with the budget of {budget:.1f}%"
+    if linked:
+        return f"That leaves net dollar retention at {current:.1f}% against a budget of {budget:.1f}%"
     word = "above" if current > budget else "below"
     return f"Net dollar retention of {current:.1f}% is {word} the budget of {budget:.1f}%"
 

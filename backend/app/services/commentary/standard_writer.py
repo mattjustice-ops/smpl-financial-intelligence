@@ -1021,7 +1021,7 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
             else:
                 sentence += ": " + hc_bit
 
-        if "subscription" in raw_account.casefold():
+        if "subscription" in raw_account.casefold() and comparison_kind in {"mom", "forecast"}:
             arr_bits = _arr_context_bits(evidence)
             history_ships = bool((evidence.get("customer_arr_history") or {}).get("ships"))
             waterfall_ships = bool((evidence.get("arr_waterfall") or {}).get("ships"))
