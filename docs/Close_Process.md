@@ -3,6 +3,10 @@
 > Month-end close workflow for B2B SaaS finance teams using this platform.  
 > The platform supports close **reporting and reconciliation** — not GL posting or subledger close in the ERP.
 
+## Import and Table Update
+
+Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.
+
 ## Objectives
 
 By the end of each close cycle, finance and RevOps should be able to:

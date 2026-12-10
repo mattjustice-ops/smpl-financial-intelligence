@@ -18,6 +18,7 @@ def _blob(sections: dict | None = None) -> SimpleNamespace:
         sections_json=dict(sections or {"kpis": True}),
         built_at=datetime.now(timezone.utc),
         updated_at=None,
+        metadata_json=None,
     )
 
 
@@ -277,3 +278,23 @@ def test_cash_bridge_residual_opens_mapping_even_when_statements_classify(
     assert status["import_hard_id_blocked"] is True
     assert status["mapping_material_open_count"] == 1
     assert status["mapping_queue"][0]["account_id"] == "6560"
+
+
+def test_mapping_saves_the_account_and_does_not_build(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(
+        "app.services.warehouse.compile_schedules.compile_close_month",
+        lambda *_a, **_k: calls.append("compile"),
+    )
+    org_id = uuid.uuid4()
+    blob = _blob({"mapping_queue": [{"account_id": "5000", "status": "open"}]})
+    db = _db_with_blob(blob)
+    ve.map_account(
+        db,
+        org_id,
+        "2026-07",
+        account_id="5000",
+        mapped_to="vendor",
+        mapped_by="Owner",
+    )
+    assert calls == []
