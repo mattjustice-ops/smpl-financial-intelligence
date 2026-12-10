@@ -179,6 +179,29 @@ def unexplained_cash(
     return ending - measured
 
 
+def reconciled_outflow(register: Decimal | None, books: Decimal) -> Decimal:
+    """Use a cash register when it matches the ledger within $1. Otherwise the ledger.
+
+    A register that misses the books is not the cash that left. Stock
+    compensation left in a payroll register, or a commission file that does
+    not meet the ledger, stays off the bridge.
+    """
+    if register is None:
+        return books
+    if abs(register - books) <= Decimal("1"):
+        return register
+    return books
+
+
+def prepaid_cash_outside_amortization(prepaid_cash_effect: Decimal, amortization: Decimal) -> Decimal:
+    """Prepaid cash the statement counts that amortization expense does not already explain.
+
+    Amortization is left out of vendor purchases, and the matching prepaid
+    decline is already in the statement. The remainder is cash.
+    """
+    return (prepaid_cash_effect - amortization).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 # Kept as an alias so older callers/tests that still import the name fail loudly
 # if they expect a residual "other" plug — prefer unexplained_cash.
 def bridge_plug(*args, **kwargs) -> Decimal:
@@ -614,7 +637,18 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
         beginning = _dec(cash.get("beginning_cash"))
         ending = _dec(cash.get("ending_cash"))
         capex = -_dec(cash.get("capital_expenditures"))
-        mapped_other = _dec(bridge_costs.get("other_operating"))
+        financing = (
+            _dec(cash.get("equity_issuance")) + _dec(cash.get("debt_issuance_repayment"))
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
+        prepaid_gap = prepaid_cash_outside_amortization(
+            _dec(cash.get("change_in_prepaids")),
+            _dec(bridge_costs.get("noncash_amortization")),
+        )
+        # Prepaid cash the amortization expense does not explain. A positive
+        # gap is cash in, so it reduces the outflow. It is not the residual.
+        mapped_other = (_dec(bridge_costs.get("other_operating")) - prepaid_gap).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
         gap = unexplained_cash(
             beginning,
             ending,
@@ -625,14 +659,17 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
             bridge_costs["tax"],
             bridge_costs["interest"],
             capex,
+            financing,
         )
-        # Customer-mapped other_operating only; never auto-plug the residual.
         gap = (gap + mapped_other).quantize(CENT, rounding=ROUND_HALF_UP)
         gaps = bridge_costs.get("data_gaps") or []
         note = (
             "Compiled from the GL cash spine (AP rollforward for vendor cash; "
-            "payroll/commission only from cash-true registers when present). "
+            "payroll and commission from the register when it matches the ledger). "
         )
+        register_notes = bridge_costs.get("register_notes") or []
+        if register_notes:
+            note += " ".join(register_notes) + ". "
         if gaps:
             note += "Data gaps: " + "; ".join(gaps) + ". "
         if gap:
@@ -660,8 +697,8 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
                 "tax_cash_out": money(bridge_costs["tax"]),
                 "interest_cash_out": money(bridge_costs["interest"]),
                 "capex": money(capex),
-                "financing_to_maintain_cash_floor": "0.00",
-                "financing": "0.00",
+                "financing_to_maintain_cash_floor": money(financing),
+                "financing": money(financing),
                 "other_operating_cash_out": money(mapped_other),
                 "bridge_check": money(gap),
                 "notes": note,
@@ -1235,23 +1272,27 @@ def _bridge_cash_outflows(
 ) -> dict[str, Any] | None:
     """Cash outflows for the operating bridge from a tied GL / cash-true spine.
 
-    Never uses accrual P&L as a silent stand-in for cash:
-    - payroll / commission: cash-true registers only (else 0 + data_gap)
-    - vendor: AP rollforward (purchases − ΔAP) when GL balances exist; else
-      vendor payment / paid-bill files that should tie to the GL; else 0 + gap
-    - tax / interest / other_operating: customer-mapped GL classifications only
-      (not an auto plug for unexplained cash)
+    Payroll and commission use the register when it matches the ledger within
+    $1. When it does not, the ledger is the cash. A missing register stays 0
+    and is named as a gap. Vendor cash is the AP rollforward. Tax, interest,
+    and other operating are customer-mapped ledger lines only.
     """
     if accrual is None:
         accrual = _accrual_ledger_costs(db, org, period)
 
     gaps: list[str] = []
+    notes: list[str] = []
+    books_payroll = (accrual or {}).get("payroll", Decimal("0"))
+    books_commission = (accrual or {}).get("commission", Decimal("0"))
     payroll = _sum_period_amount(
         db, "actual_payroll_register", org, period, "total_payroll_cost"
     )
     if payroll is None:
         gaps.append("payroll register missing for period")
         payroll = Decimal("0")
+    elif abs(payroll - books_payroll) > Decimal("1"):
+        notes.append("payroll register does not match the ledger, so payroll cash is the ledger")
+        payroll = reconciled_outflow(payroll, books_payroll)
 
     commission = _sum_period_amount(
         db, "actual_commission_payouts", org, period, "commission_amount"
@@ -1263,6 +1304,9 @@ def _bridge_cash_outflows(
     if commission is None:
         gaps.append("commission payouts missing for period")
         commission = Decimal("0")
+    elif abs(commission - books_commission) > Decimal("1"):
+        notes.append("commission file does not match the ledger, so commission cash is the ledger")
+        commission = reconciled_outflow(commission, books_commission)
 
     vendor: Decimal | None = None
     beg_ap, end_ap = _gl_ap_balances(db, organization_id, period)
@@ -1312,7 +1356,9 @@ def _bridge_cash_outflows(
         "tax": tax,
         "interest": interest,
         "other_operating": other_operating,
+        "noncash_amortization": (accrual or {}).get("noncash_amortization", Decimal("0")),
         "data_gaps": gaps,
+        "register_notes": notes,
     }
 
 
@@ -1374,11 +1420,18 @@ def _accrual_ledger_costs(db: Session, org: str, period: str) -> dict[str, Decim
     except ValueError:
         org_id = None
     maps = load_account_maps(db, org_id) if org_id is not None else {}
-    return cash_costs(
+    costs = cash_costs(
         [(str(group), str(name), amount) for _acct, group, name, amount in rows],
         account_maps=maps,
         account_numbers=[str(acct) for acct, _group, _name, _amount in rows],
     )
+    amort = Decimal("0")
+    for _acct, group, _name, amount in rows:
+        kind = str(group or "").strip().lower()
+        if "non-cash" in kind and "amort" in kind:
+            amort += _dec(amount)
+    costs["noncash_amortization"] = amort.quantize(CENT, rounding=ROUND_HALF_UP)
+    return costs
 
 
 def _sum_period_amount(

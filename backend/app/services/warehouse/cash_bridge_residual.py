@@ -96,6 +96,16 @@ def bridge_residual_breakdown(
     unbucketed = _unbucketed_gl_rows(db, organization_id, month)
     notes = str(row.get("notes") or "")
     how: list[str] = []
+    if abs(residual) < Decimal("0.005"):
+        return {
+            "period": month,
+            "bridge": bridge,
+            "residual": money(residual),
+            "cash_true": cash_true,
+            "missing_cash_true": missing,
+            "unbucketed_gl": [],
+            "how_to_clear": [],
+        }
     if "Data gaps:" in notes or "gl-incomplete" in str(row.get("source_filename") or ""):
         how.append(
             "Complete the tied-out GL for this close (cash, AP balances, and vendor "
@@ -126,8 +136,6 @@ def bridge_residual_breakdown(
             "Named GL cash lines still miss ending cash. Confirm the GL cash spine ties "
             "out, then rebuild Table Update. Do not plug Other operating."
         )
-    if not residual:
-        how.append("Bridge foots. No residual to clear.")
 
     return {
         "period": month,
