@@ -608,11 +608,8 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
         logger.warning("cash statement was not read for %s", period)
         nested.rollback()
         cash = None
-    if (
-        cash is not None
-        and bridge_costs is not None
-        and not _customer_loaded(db, BRIDGE_TABLE, org, period)
-    ):
+    # The month's cash bridge is replaced. A saved row would keep the old ending cash.
+    if cash is not None and bridge_costs is not None:
         collections = collected or Decimal("0")
         beginning = _dec(cash.get("beginning_cash"))
         ending = _dec(cash.get("ending_cash"))
@@ -670,13 +667,10 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
                 "notes": note,
             },
             f"{COMPILED_PREFIX}gl:{period}",
+            replace_existing=True,
         ) or wrote
 
-    if (
-        cash is not None
-        and bridge_costs is None
-        and not _customer_loaded(db, BRIDGE_TABLE, org, period)
-    ):
+    if cash is not None and bridge_costs is None:
         # No GL/cash-true spine at all — still write a residual so Tie-out names the gap.
         beginning = _dec(cash.get("beginning_cash"))
         ending = _dec(cash.get("ending_cash"))
@@ -721,6 +715,7 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
                 ),
             },
             f"{COMPILED_PREFIX}gl-incomplete:{period}",
+            replace_existing=True,
         ) or wrote
 
     wrote = _compile_pipeline_waterfall(db, org, period) or wrote
