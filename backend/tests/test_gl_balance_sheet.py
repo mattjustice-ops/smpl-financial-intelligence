@@ -381,6 +381,17 @@ def test_unknown_balance_sheet_account_is_reported_not_assigned():
     assert classify_bs_line({"statement": "Income Statement", "expense_type": "Cash"}) is None
 
 
+def test_accrued_expenses_are_a_liability():
+    assert classify_bs_line(
+        {
+            "statement": "Balance Sheet",
+            "account_name": "Accrued Expenses",
+            "expense_type": "Accrued Expenses",
+            "account_group": "Accrued Expenses",
+        }
+    ) == "other_liabilities"
+
+
 def test_ar_rollforward_subtracts_write_offs(monkeypatch: pytest.MonkeyPatch):
     from datetime import date
 
