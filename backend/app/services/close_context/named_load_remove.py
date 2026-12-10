@@ -1,7 +1,8 @@
 """Remove one named close load, or every load a system wrote for a month.
 
 A name is ``System · Dataset · YYYY-MM``. Budget and Forecast rows are never
-deleted. Rows with no load name are left in place.
+deleted. Removing a file also removes unnamed rows in the table that file
+owns, so an earlier load cannot stay behind.
 """
 
 from __future__ import annotations
@@ -556,6 +557,70 @@ def stamp_csv_period_load(
     return {"stamped": True, "load_name": load_name, "receipt_id": str(receipt.id)}
 
 
+def csv_owned_table(filename: str) -> str | None:
+    """The warehouse table a close CSV writes. Budget and Forecast files own nothing here."""
+    from app.services.demo_csv.loader import _kind_from_filename, _physical_version_table_name
+
+    base = (filename or "").replace("\\", "/").split("/")[-1]
+    if not base or _plan_filename(base):
+        return None
+    physical = _physical_version_table_name(base)
+    if physical and _IDENT.match(physical):
+        return physical
+    kind = _kind_from_filename(base)
+    if kind and _IDENT.match(kind):
+        return kind
+    return None
+
+
+def _table_columns(db: Session, table: str) -> set[str]:
+    if not _IDENT.match(table):
+        return set()
+    rows = db.execute(
+        text(
+            """
+            select column_name
+            from information_schema.columns
+            where table_schema = 'public' and table_name = :table
+            """
+        ),
+        {"table": table},
+    ).all()
+    if not isinstance(rows, list):
+        return set()
+    return {str(row[0]) for row in rows}
+
+
+def _unnamed_file_rows_sql(table: str, columns: set[str]) -> str | None:
+    """Rows in this file's table that no other load still claims.
+
+    A named load from another file stays. An unnamed row is the earlier data
+    that would otherwise remain after this file is removed.
+    """
+    if "organization_id" not in columns:
+        return None
+    if "load_name" in columns:
+        owned = "(load_name is null or btrim(load_name) = '' or load_name = :load_name)"
+    elif "source_filename" in columns:
+        owned = (
+            "(source_filename is null or btrim(source_filename) = '' "
+            "or source_filename = :load_name or source_filename = :filename)"
+        )
+    elif "source_file" in columns:
+        owned = (
+            "(source_file is null or btrim(source_file) = '' "
+            "or source_file = :load_name or source_file = :filename)"
+        )
+    else:
+        return None
+    clauses = ["organization_id = :organization_id", owned]
+    if "version" in columns:
+        clauses.append("(version is null or version = 'Actual')")
+    if "period" in columns:
+        clauses.append("left(cast(period as text), 7) = :period")
+    return f'delete from "{table}" where ' + " and ".join(clauses)
+
+
 def remove_csv_load(
     db: Session,
     organization_id: uuid.UUID,
@@ -601,6 +666,24 @@ def remove_csv_load(
         if count:
             deleted += count
             touched.append(table)
+    owned = csv_owned_table(base)
+    if owned:
+        unnamed_sql = _unnamed_file_rows_sql(owned, _table_columns(db, owned))
+        if unnamed_sql:
+            result = db.execute(
+                text(unnamed_sql),
+                {
+                    "organization_id": organization_id,
+                    "load_name": label,
+                    "filename": base,
+                    "period": period,
+                },
+            )
+            count = int(result.rowcount or 0)
+            if count:
+                deleted += count
+                if owned not in touched:
+                    touched.append(owned)
     deleted += clear_compiled_period(db, organization_id, period)
     receipt = record_load_receipt(
         db,
