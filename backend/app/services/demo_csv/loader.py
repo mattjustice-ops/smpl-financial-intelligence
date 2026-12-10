@@ -571,7 +571,18 @@ def _sync_physical_version_table(
             seen.add(col)
             deduped.append(col)
 
+    needed = ["organization_id", "source_row_number", "source_filename", "created_at", "updated_at", *deduped]
+    for target_col in PHYSICAL_REQUIRED_ALIASES.get(table_name, {}):
+        if target_col not in needed:
+            needed.append(target_col)
+    existing = set(_physical_column_types(session, table_name))
+    # ALTER TABLE takes a lock that waits behind any open load. A table that
+    # already has these columns is left alone so the file only writes rows.
+    if existing and set(needed).issubset(existing):
+        return deduped
+
     q_table = _quote_ident(table_name)
+    session.execute(text("set local lock_timeout = '8s'"))
     session.execute(
         text(
             f"""
