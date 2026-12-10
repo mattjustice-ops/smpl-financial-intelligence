@@ -1080,6 +1080,17 @@
       .then(function (payload) {
         if (st.loadsKey !== key) return;
         st.periodLoads = (payload && payload.loads) || [];
+        var watch = st.importWatch;
+        if (watch && watch.month === month) {
+          var stillWatching = [];
+          watch.names.forEach(function (name) {
+            if (!fileWasSaved(savedLoadForFile(st.periodLoads, name))) stillWatching.push(name);
+          });
+          if (!stillWatching.length) {
+            st.importWatch = null;
+            st.importNote = { ok: true, text: "Loaded " + watch.total + " CSVs for " + month + "." };
+          }
+        }
         if (st.panel === "import") paintValidationPanel(area);
       })
       .catch(function () {
@@ -1467,7 +1478,7 @@
   function describeLoad(ok, payload) {
     if (!ok || (payload && (payload.header_error || payload.integrity_error))) {
       var detail = payload && (payload.detail || (payload.header_error && payload.header_error.message) || payload.integrity_error);
-      return { ok: false, text: typeof detail === "string" && detail ? detail : "Load failed." };
+      return { ok: false, text: typeof detail === "string" && detail ? detail : "The reply did not come back." };
     }
     var batch = (payload && payload.batch) || {};
     var receipt = (payload && payload.load_receipt) || {};
@@ -1504,11 +1515,70 @@
           try {
             payload = JSON.parse(raw);
           } catch (err) {
-            payload = { detail: "Load failed." };
+            payload = { detail: "The reply did not come back." };
           }
         }
         return { ok: res.ok, payload: payload };
       });
+    });
+  }
+
+  function savedLoadForFile(loads, fileName) {
+    var target = String(fileName || "").replace(/^.*[\\/]/, "").toLowerCase();
+    var match = null;
+    (loads || []).forEach(function (row) {
+      var dataset = String((row && row.dataset) || "").replace(/^.*[\\/]/, "").toLowerCase();
+      if (dataset === target) match = row;
+    });
+    return match;
+  }
+
+  function fetchSavedLoads(oid, month) {
+    if (!oid || !/^\d{4}-\d{2}$/.test(month || "")) return Promise.resolve([]);
+    return fetch("/api/ingest/loads?organization_id=" + encodeURIComponent(oid) + "&as_of_period=" + encodeURIComponent(month), {
+      credentials: "include",
+      cache: "no-store",
+    }).then(function (res) {
+      return res.ok ? res.json() : {};
+    }).then(function (payload) {
+      return (payload && payload.loads) || [];
+    }).catch(function () {
+      return [];
+    });
+  }
+
+  function fileWasSaved(receipt) {
+    return !!(receipt && receipt.result !== "Failed");
+  }
+
+  function replyIsUnconfirmed(text) {
+    var value = String(text || "");
+    return value === "Load failed." || value === "The reply did not come back." || value === "Failed to fetch";
+  }
+
+  function watchSavedFiles(area) {
+    var st = veState(area);
+    var watch = st.importWatch;
+    if (!watch) return;
+    fetchSavedLoads(orgId(), watch.month).then(function (loads) {
+      if (st.importWatch !== watch) return;
+      var still = [];
+      watch.names.forEach(function (name) {
+        if (!fileWasSaved(savedLoadForFile(loads, name))) still.push(name);
+      });
+      if (!still.length) {
+        st.importWatch = null;
+        st.periodLoads = loads;
+        st.loadsKey = "";
+        st.importNote = { ok: true, text: "Loaded " + watch.total + " CSVs for " + watch.month + "." };
+        paintValidationPanel(area);
+        return;
+      }
+      watch.names = still;
+      watch.attempt = (watch.attempt || 0) + 1;
+      st.importNote = { ok: "wait", text: "Saving " + still[0] + "." };
+      paintValidationPanel(area);
+      if (watch.attempt < 20) setTimeout(function () { watchSavedFiles(area); }, 3000);
     });
   }
 
@@ -2212,22 +2282,74 @@
               result: (payload.validation_errors || []).length ? "Loaded with row errors" : "Loaded",
             });
           }
-          function finish() {
+          function rememberReceipt(fileName, receipt) {
+            st.sessionLoads = (st.sessionLoads || []).filter(function (row) { return row.name !== receipt.name; });
+            st.sessionLoads.push({
+              name: receipt.name,
+              system: receipt.system || "CSV",
+              dataset: fileName,
+              domainId: domainForLoad(fileName),
+              month: month,
+              applied: receipt.applied || 0,
+              rejected: receipt.rejected || 0,
+              result: receipt.result || "Loaded",
+            });
+          }
+          function absorbSaved(loads) {
+            var still = [];
+            failed.forEach(function (row) {
+              var receipt = savedLoadForFile(loads, row.name);
+              if (!fileWasSaved(receipt)) {
+                still.push(row);
+                return;
+              }
+              loaded.push({
+                name: row.name,
+                note: {
+                  ok: !receipt.rejected,
+                  text: receipt.rejected
+                    ? "Loaded " + row.name + " for " + month + " with row errors."
+                    : "Loaded " + row.name + " for " + month + ".",
+                },
+              });
+              if (receipt.rejected && rowErrors.indexOf(row.name) < 0) rowErrors.push(row.name);
+              rememberReceipt(row.name, receipt);
+            });
+            failed = still;
+          }
+          function publish() {
             st.importBusy = false;
-            if (files.length === 1) {
-              st.importNote = loaded.length ? loaded[0].note : { ok: false, text: failed[0].text };
+            st.importWatch = null;
+            var unconfirmed = failed.filter(function (row) { return replyIsUnconfirmed(row.text); });
+            var confirmed = failed.filter(function (row) { return !replyIsUnconfirmed(row.text); });
+            if (files.length === 1 && !failed.length) {
+              st.importNote = loaded.length ? loaded[0].note : { ok: true, text: "Loaded 1 CSV for " + month + "." };
             } else if (!failed.length && !rowErrors.length) {
               st.importNote = { ok: true, text: "Loaded " + loaded.length + " CSVs for " + month + "." };
             } else if (!failed.length) {
               st.importNote = { ok: false, text: "Loaded " + loaded.length + " CSVs for " + month + ". Row errors in " + rowErrors.join(", ") + "." };
+            } else if (!confirmed.length) {
+              st.importNote = { ok: "wait", text: "Saving " + unconfirmed[0].name + "." };
+              st.importWatch = { month: month, names: unconfirmed.map(function (row) { return row.name; }), total: files.length, attempt: 0 };
             } else {
               st.importNote = {
                 ok: false,
-                text: "Loaded " + loaded.length + " of " + files.length + " for " + month + ". " + failed.map(function (row) { return row.name + ": " + row.text; }).join(" "),
+                text: "Loaded " + loaded.length + " of " + files.length + " for " + month + ". " + confirmed.map(function (row) { return row.name + ": " + row.text; }).join(" "),
               };
             }
             st.loadsKey = "";
+            paintValidationPanel(area);
+            if (st.importWatch) watchSavedFiles(area);
             return loadCloseBooks(area);
+          }
+          function finish() {
+            st.importNote = { ok: "wait", text: "Checking the saved files." };
+            paintValidationPanel(area);
+            fetchSavedLoads(oid, month).then(function (loads) {
+              st.periodLoads = loads;
+              absorbSaved(loads);
+              return publish();
+            });
           }
           function step() {
             if (index >= files.length) return finish();
