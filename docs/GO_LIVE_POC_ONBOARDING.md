@@ -2,6 +2,8 @@
 
 **Goal:** Get a customer's financial data into the SMPL warehouse so `/app` shows **their** metrics.
 
+Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.
+
 **Tracked on:** `/progress` → milestone **POC customer onboarding** (`poc-0` … `poc-5`)
 
 There are **two paths**. Both should be supported for go-live; they serve different customers.

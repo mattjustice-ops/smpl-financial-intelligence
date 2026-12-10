@@ -42,7 +42,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 
 | Engine | Writes | Board reads |
 |---|---|---|
-| Close / GL load | Actual GL + compiled statements/schedules | Yes — primary Actual path |
+| Close / GL load | Actual GL rows. Schedules are not written here. | Yes — primary Actual path. Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped. |
 | Forecast engine | Forecast scenario tables / GL lines for **open months** | Yes — after write to DW. Must also generate commission-related outputs from bookings/pipeline/quotas (**F2** in OPEN_ITEMS) |
 | Budget engine | Budget scenario tables including commission schedule + deferred roll-forward | Yes — after write to DW |
 

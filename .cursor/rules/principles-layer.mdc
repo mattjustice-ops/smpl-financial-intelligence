@@ -21,3 +21,4 @@ Canonical docs:
 5. Prefer `docs/PRINCIPLES.md` over stale `Data_Model.md` / `Forecasting_Assumptions.md` / old reporting docs until those are updated (`DOC_STATUS.md`).
 6. Commentary work still follows `docs/commentary/CURRENT.md` (one rung) **and** these principles.
 7. Do not start deferred Forecast-commission / DW audits unless the user asks — see `OPEN_ITEMS.md` F2–F3 (after M2).
+8. **Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.**

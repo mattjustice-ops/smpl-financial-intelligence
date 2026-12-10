@@ -20,6 +20,10 @@ Board / Reporting / Commentary / Close surfaces  →  read DW only
 - **Data problems** → document in `OPEN_ITEMS.md` and fix later. **Do not** work around them in the platform.
 - **Platform plugs are forbidden.** If a plug lives **in the DW**, leave it for now and list it as future data work; always say **DW vs platform** when calling something a plug.
 
+## Import and Table Update
+
+Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.
+
 ---
 
 ## Principles
@@ -48,6 +52,7 @@ Board / Reporting / Commentary / Close surfaces  →  read DW only
 | P20 | Extra Why context (ops / contract / policy) only when feeds are **loaded and tied**; else review-queue with missing feed id — never invent narrative. |
 | P21 | **Forecast engine must generate** the DW outputs Board needs from forecasted bookings / pipeline / quotas (commissions and related). Simpler math is fine; “only consume pre-loaded lines” is not enough. **Post-M2** upgrade — see `OPEN_ITEMS.md`. |
 | P22 | **A shown total is the sum of the loaded detail for that subject.** Statements and spend sum the general ledger. ARR sums the opportunities and the subscriptions open on the month-end date. Headcount sums the roster. Funnel counts sum the funnel rows. A waterfall, statement pack, or other prepared total is shown only when this system compiled it from that detail and it still equals the detail. A total that was smoothed, filled in to force a tie, copied forward, or typed so a screen would balance is not a source. The platform does not keep a second number to make the first one balance. If the detail is missing, or the prepared total does not equal it, show the gap. |
+| P23 | **Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.** |
 
 ---
 
@@ -70,6 +75,7 @@ Board / Reporting / Commentary / Close surfaces  →  read DW only
 | G13 | Call M1 “the product is done” | M2 product gate closes variance commentary product |
 | G14 | Demo paint, cash plugs, SMPL stamps on **real customer** closes | Customer profile + that org’s DW only |
 | G15 | Salvage paths that invent numbers | Prefer loaded sources; inventing salvage is debt |
+| G16 | Build the statements while a file or an API load is still coming in | Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped. |
 
 ---
 
