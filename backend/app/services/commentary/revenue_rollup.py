@@ -982,6 +982,10 @@ def attach_stored_events(section: RevenueSectionIn, db: Any) -> RevenueSectionIn
         updated = _attach_product_usage(updated, db, org)
     except Exception:
         pass
+    try:
+        updated = _attach_section_story(updated, db, org, materiality)
+    except Exception:
+        pass
     if feed_gaps:
         updated = updated.model_copy(update={"feed_gaps": feed_gaps})
     return updated
@@ -1010,6 +1014,93 @@ def _attach_operating_window(
     if not stamp:
         return section
     return section.model_copy(update={"operating_window": stamp})
+
+
+def _attach_section_story(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> RevenueSectionIn:
+    """Cost sections use their own lines. Revenue keeps the subscription story."""
+    from app.services.commentary.operating_window import build_section_stamp, closed_quarter_months
+
+    kind = (section.comparison_kind or "").strip().lower()
+    section_id = (section.section_id or "").strip().lower()
+    if section_id not in {"cogs", "sm", "rd", "ga"} or kind not in {"budget", "yoy", "ytd", "qoq"}:
+        return section
+    if kind == "qoq" and not closed_quarter_months((section.period or "").strip()[:7]):
+        return section
+    lines = []
+    heads = []
+    for line in section.lines:
+        label = str(line.label or "").strip()
+        if not label:
+            continue
+        lines.append(
+            {
+                "label": label,
+                "actual": _number(line.current),
+                "compared": _number(line.comparison_amount),
+            }
+        )
+        for fact in line.facts:
+            if str(fact.label or "").strip().casefold() != "headcount":
+                continue
+            current = _number(fact.current)
+            compared = _number(fact.base)
+            if current is None or compared is None:
+                continue
+            department = str(line.department or "").strip() or label
+            heads.append({"department": department, "current": current, "compared": compared})
+    parent = section.parent
+    stamp = build_section_stamp(
+        section_id=section_id,
+        comparison=kind,
+        parent_actual=_number(parent.current) if parent else None,
+        parent_compared=_number(parent.comparison_amount) if parent else None,
+        lines=lines,
+        heads=heads,
+        materiality=materiality,
+    )
+    if not stamp:
+        return section
+    if section_id == "sm":
+        marketing = _section_marketing(db, org, (section.period or "").strip()[:7], kind, materiality)
+        if marketing:
+            stamp = {**stamp, "marketing": marketing}
+    return section.model_copy(update={"operating_window": stamp})
+
+
+def _section_marketing(
+    db: Any, org: uuid.UUID, period: str, kind: str, materiality: float
+) -> dict[str, Any] | None:
+    from app.services.commentary.operating_window import closed_quarter_months, year_to_date_months
+    from app.services.reporting.period_utils import prior_period
+
+    if kind == "budget":
+        return _marketing_versus(db, org, period, materiality)
+    if kind == "yoy":
+        return _marketing_efficiency(
+            db, org, [period], [_year_ago(period)], materiality, compared_with=_month_label(_year_ago(period)) or "last year"
+        )
+    if kind == "ytd":
+        months = year_to_date_months(period)
+        return _marketing_efficiency(
+            db, org, months, [_shift_year(month, -1) for month in months], materiality, compared_with="last year"
+        )
+    months = closed_quarter_months(period)
+    if len(months) != 3:
+        return None
+    cursor = prior_period(months[0])
+    prior_months: list[str] = []
+    for _ in range(3):
+        if not cursor:
+            return None
+        prior_months.append(cursor)
+        cursor = prior_period(cursor)
+    prior_months.reverse()
+    return _marketing_efficiency(db, org, months, prior_months, materiality, compared_with="the prior quarter")
 
 
 def _budget_operating_stamp(
@@ -2703,21 +2794,24 @@ def _attach_headcount_facts(section: RevenueSectionIn, db: Any, org: uuid.UUID) 
     # same month last year. A quarter is not one month's roster.
     if kind not in {"mom", "budget", "yoy"}:
         return section
-    scenario = "Budget" if kind == "budget" else "Actual"
     if kind == "mom":
         start = prior_period(period)
     elif kind == "yoy":
         start = _year_ago(period)
     else:
         start = period
-    loaded_rows = list(_load_headcount(db, org, start, start))
-    if start != period:
-        loaded_rows.extend(_load_headcount(db, org, period, period))
-    rows = [
-        row
-        for row in loaded_rows
-        if str(getattr(row, "scenario", "") or "") == scenario and getattr(row, "department", None)
-    ]
+    if kind == "budget":
+        loaded_rows = list(_load_headcount(db, org, period, period))
+        rows = [row for row in loaded_rows if getattr(row, "department", None)]
+    else:
+        loaded_rows = list(_load_headcount(db, org, start, start))
+        if start != period:
+            loaded_rows.extend(_load_headcount(db, org, period, period))
+        rows = [
+            row
+            for row in loaded_rows
+            if str(getattr(row, "scenario", "") or "") == "Actual" and getattr(row, "department", None)
+        ]
     if not rows:
         return section
     by_dept: dict[str, dict[str, Any]] = {}
@@ -2729,6 +2823,13 @@ def _attach_headcount_facts(section: RevenueSectionIn, db: Any, org: uuid.UUID) 
         bucket = by_dept.setdefault(key, {"department": dept, "current": None, "base": None, "hires": None})
         row_period = to_period(str(row.period)[:7])
         heads = _number(row.headcount)
+        scenario = str(getattr(row, "scenario", "") or "")
+        if kind == "budget":
+            if scenario == "Actual":
+                bucket["current"] = heads
+            elif scenario == "Budget":
+                bucket["base"] = heads
+            continue
         if row_period == period:
             bucket["current"] = heads
             if kind == "mom":
@@ -2749,7 +2850,7 @@ def _attach_headcount_facts(section: RevenueSectionIn, db: Any, org: uuid.UUID) 
         if match is None or match.get("current") is None:
             lines.append(line)
             continue
-        if kind == "yoy" and match.get("base") is None:
+        if kind in {"yoy", "budget"} and match.get("base") is None:
             lines.append(line)
             continue
         facts = list(line.facts)
@@ -2759,7 +2860,7 @@ def _attach_headcount_facts(section: RevenueSectionIn, db: Any, org: uuid.UUID) 
                 RevenueFactIn(
                     label="headcount",
                     current=match["current"],
-                    base=match["base"] if kind == "mom" else None,
+                    base=match.get("base") if kind in {"mom", "yoy", "budget"} else None,
                 )
             )
         if match.get("hires") is not None and abs(match["hires"] or 0) >= 1 and "hires" not in labels:

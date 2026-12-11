@@ -54,11 +54,164 @@ def operating_clause(stamp: dict[str, Any] | None, *, money: Money) -> str:
     if not isinstance(stamp, dict) or not stamp.get("ships"):
         return ""
     kind = str(stamp.get("kind") or "")
+    if kind == "section":
+        return section_operating_clause(stamp, money)
     if kind == "budget":
         return _budget_clause(stamp, money)
     if kind in {"ytd", "qoq"}:
         return _trend_clause(stamp, money)
     return ""
+
+
+SECTION_SUBJECTS = {
+    "cogs": "Cost of revenue",
+    "sm": "Sales and marketing",
+    "rd": "Research and development",
+    "ga": "General and administrative",
+}
+SECTION_COMPARED = {
+    "budget": "the budget",
+    "yoy": "last year",
+    "ytd": "last year",
+    "qoq": "the prior quarter",
+}
+
+
+def build_section_stamp(
+    *,
+    section_id: str,
+    comparison: str,
+    parent_actual: float | None,
+    parent_compared: float | None,
+    lines: list[dict[str, Any]],
+    heads: list[dict[str, Any]],
+    materiality: float,
+) -> dict[str, Any] | None:
+    """One cost section against the comparison already on its lines. No customer names."""
+    subject = SECTION_SUBJECTS.get(section_id)
+    compared_with = SECTION_COMPARED.get(comparison)
+    if not subject or not compared_with:
+        return None
+    ready = [
+        item
+        for item in lines
+        if _num(item.get("actual")) is not None and _num(item.get("compared")) is not None and str(item.get("label") or "").strip()
+    ]
+    if parent_actual is None and parent_compared is None and not ready and not heads:
+        return None
+    return {
+        "ships": True,
+        "kind": "section",
+        "comparison": comparison,
+        "subject": subject,
+        "compared_with": compared_with,
+        "actual": parent_actual,
+        "compared": parent_compared,
+        "materiality": materiality,
+        "lines": ready,
+        "heads": [head for head in heads if _num(head.get("current")) is not None and _num(head.get("compared")) is not None],
+    }
+
+
+def section_operating_clause(stamp: dict[str, Any] | None, money: Money) -> str:
+    """The cost conversation: the section, the lines that moved, headcount, then marketing on sales."""
+    if not isinstance(stamp, dict) or stamp.get("kind") != "section":
+        return ""
+    subject = str(stamp.get("subject") or "").strip()
+    compared = str(stamp.get("compared_with") or "").strip()
+    if not subject or not compared:
+        return ""
+    materiality = float(stamp.get("materiality") or 0.0)
+    actual = _num(stamp.get("actual"))
+    other = _num(stamp.get("compared"))
+    gaps: list[tuple[float, str, dict[str, Any]]] = []
+    inline: list[str] = []
+    for item in stamp.get("lines") or []:
+        if not isinstance(item, dict):
+            continue
+        label = _plain_label(str(item.get("label") or ""))
+        now = _num(item.get("actual"))
+        then = _num(item.get("compared"))
+        if not label or now is None or then is None:
+            continue
+        if _in_line(now, then, materiality):
+            inline.append(label)
+            continue
+        gaps.append((abs(now - then), label, item))
+    gaps.sort(key=lambda row: (-row[0], row[1].casefold()))
+    parent_inline = actual is not None and other is not None and _in_line(actual, other, materiality)
+    bits: list[str] = []
+    if actual is not None and other is not None and parent_inline and not gaps:
+        bits.append(f"{subject} is in line with {compared}")
+    elif actual is not None and other is not None:
+        bits.append(f"{subject} is {money(actual)} {_against_value(money(other), compared)}")
+    used_heads: set[str] = set()
+    for _, label, item in gaps[:4]:
+        now = _num(item.get("actual"))
+        then = _num(item.get("compared"))
+        if now is None or then is None:
+            continue
+        sentence = f"{label} is {money(now)} {_against_value(money(then), compared)}"
+        head = _matching_head(stamp.get("heads") or [], label)
+        phrase = _head_phrase(head, compared) if head is not None else ""
+        if head is not None and phrase:
+            used_heads.add(str(head.get("department") or "").casefold())
+            sentence += ", and " + phrase[0].lower() + phrase[1:]
+        bits.append(sentence)
+    for head in stamp.get("heads") or []:
+        if not isinstance(head, dict):
+            continue
+        if str(head.get("department") or "").casefold() in used_heads:
+            continue
+        phrase = _head_phrase(head, compared)
+        if phrase:
+            bits.append(phrase)
+    if not gaps and inline and not parent_inline:
+        verb = "is" if len(inline) == 1 else "are"
+        bits.append(_join(inline[:3]) + f" {verb} in line with {compared}")
+    marketing = stamp.get("marketing")
+    if isinstance(marketing, dict):
+        if marketing.get("compared_with"):
+            efficiency = marketing_efficiency_sentence(marketing, money)
+        else:
+            efficiency = _marketing_versus_budget(marketing, money, materiality)
+        if efficiency:
+            bits.append(efficiency.rstrip("."))
+    if not bits:
+        return ""
+    return ". ".join(bits) + "."
+
+
+def _plain_label(label: str) -> str:
+    text = label.strip()
+    parts = text.split()
+    if parts and parts[0].isdigit():
+        text = " ".join(parts[1:]).strip()
+    return text or label.strip()
+
+
+def _matching_head(heads: list[Any], label: str) -> dict[str, Any] | None:
+    folded = label.casefold()
+    for head in heads:
+        if not isinstance(head, dict):
+            continue
+        department = str(head.get("department") or "").strip()
+        if department and department.casefold() in folded:
+            return head
+    return None
+
+
+def _head_phrase(head: dict[str, Any], compared: str) -> str:
+    department = str(head.get("department") or "Headcount").strip() or "Headcount"
+    current = _num(head.get("current"))
+    other = _num(head.get("compared"))
+    if current is None or other is None:
+        return ""
+    now = int(round(current))
+    then = int(round(other))
+    if abs(now - then) < 1:
+        return f"{department} headcount was unchanged at {now}"
+    return f"{department} headcount is {now} {_against_value(str(then), compared)}"
 
 
 def _budget_clause(stamp: dict[str, Any], money: Money) -> str:

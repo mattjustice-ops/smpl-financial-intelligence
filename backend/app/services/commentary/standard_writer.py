@@ -1079,6 +1079,12 @@ def write_standard_paragraph(evidence: dict[str, Any]) -> str:
         else:
             blocks.append(candidate)
 
+    if str(operating.get("kind") or "") == "section":
+        from app.services.commentary.operating_window import section_operating_clause
+
+        story = section_operating_clause(operating, money)
+        if story:
+            blocks = [story]
     # m2-g7: same grouped meters on usage revenue and on cost of revenue.
     usage_stamp = evidence.get("product_usage") if isinstance(evidence.get("product_usage"), dict) else None
     section_id = str(evidence.get("section_id") or "").strip().lower()
