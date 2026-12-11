@@ -571,7 +571,18 @@ def _sync_physical_version_table(
             seen.add(col)
             deduped.append(col)
 
+    needed = ["organization_id", "source_row_number", "source_filename", "created_at", "updated_at", *deduped]
+    for target_col in PHYSICAL_REQUIRED_ALIASES.get(table_name, {}):
+        if target_col not in needed:
+            needed.append(target_col)
+    existing = set(_physical_column_types(session, table_name))
+    # ALTER TABLE takes a lock that waits behind any open load. A table that
+    # already has these columns is left alone so the file only writes rows.
+    if existing and set(needed).issubset(existing):
+        return deduped
+
     q_table = _quote_ident(table_name)
+    session.execute(text("set local lock_timeout = '8s'"))
     session.execute(
         text(
             f"""
@@ -1145,6 +1156,23 @@ def load_demo_csv_core(
                     as_of_period=as_of_period,
                     earlier_load=earlier,
                 )
+        if kind == "gl_actuals" and as_of_period and not val_errors:
+            # The file is the month. An earlier row that is not in the file is not part of it.
+            session.execute(
+                text(
+                    """
+                    delete from gl_actuals
+                    where organization_id = :organization_id
+                      and lower(version) = lower(:version)
+                      and to_char(period, 'YYYY-MM') = :as_of_period
+                    """
+                ),
+                {
+                    "organization_id": organization_id,
+                    "version": version_hint or "Actual",
+                    "as_of_period": as_of_period,
+                },
+            )
         _orm_upsert(session, model, payloads)
         if kind == "forecast_gl_detail":
             from app.services.financial_statements.financial_statement_service import table_exists as gl_table_exists

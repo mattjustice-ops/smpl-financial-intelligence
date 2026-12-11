@@ -34,6 +34,8 @@ Source pack: principles-layer handoff Part 1 (2026-10-05→15) + Part 1B (throug
 | 2026-12-07 | SOC2/controls docs to be refreshed for Type I + Type II readiness (~6 months to audit) | Compliance | Stale “authoritative” June-era maps |
 | 2026-12-09 | Every surface shows a total only as the sum of the loaded detail (P22). Statements already sum the general ledger. ARR, and any other prepared schedule, follows the same test. | The stored waterfall and the old statement packs had been smoothed and plugged so the screens balanced | Prepared totals as a second set of books |
 | 2026-12-09 | Extra ledger batches are folded into the original month. The month total does not change. | Actual, budget, and forecast each had later edits sitting beside the original lines. The board was already adding them. | A second labeled copy of the same month |
+| 2026-12-10 | Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped. | A file load was rebuilding ARR, deferred revenue, the cash bridge, and the insight packs before the operator said the load was finished. | Building the close on every CSV and every API load |
+| 2026-12-10 | Accrued expenses (2050) are a liability. | The account is already on the file. The balance sheet was dropping that credit, so a file that sums to zero still showed Does not tie. | A formula that invents the other side of a revenue or expense change |
 
 ## Owner conflict resolutions (2026-12-07) — index
 

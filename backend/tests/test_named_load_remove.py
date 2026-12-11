@@ -8,7 +8,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.services.close_context.named_load_remove import (
+    _unnamed_file_rows_sql,
     apply_load_stamp,
+    csv_owned_table,
     list_period_loads,
     parse_load_display_name,
     removal_statements,
@@ -188,3 +190,19 @@ def test_csv_remove_deletes_actual_rows_and_leaves_the_close_month() -> None:
     assert payload["deleted_rows"] == 4
     assert payload["load_name"] == "CSV · Actual_GL.csv · 2026-07"
     assert "close month stays" in payload["message"]
+
+
+def test_removing_the_ledger_file_also_removes_unnamed_rows() -> None:
+    assert csv_owned_table("Actual_gl_detail.csv") == "gl_actuals"
+    assert csv_owned_table("Budget_gl_detail.csv") is None
+    sql = _unnamed_file_rows_sql(
+        "gl_actuals",
+        {"organization_id", "load_name", "source_file", "version", "period"},
+    )
+    assert sql is not None
+    assert "load_name is null" in sql
+    assert "load_name = :load_name" in sql
+    assert "version = 'Actual'" in sql
+    assert "left(cast(period as text), 7) = :period" in sql
+    assert "Budget" not in sql
+    assert "Forecast" not in sql

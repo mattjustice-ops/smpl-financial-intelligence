@@ -59,6 +59,8 @@ BS_LINE_BY_TYPE: dict[str, str] = {
     "other assets": "other_assets",
     "accounts payable": "accounts_payable",
     "ap": "accounts_payable",
+    "accrued expenses": "other_liabilities",
+    "accrued": "other_liabilities",
     "deferred revenue": "deferred_revenue",
     "debt": "debt",
     "other liabilities": "other_liabilities",

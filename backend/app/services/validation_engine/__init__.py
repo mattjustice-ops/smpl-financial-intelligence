@@ -713,34 +713,10 @@ def map_account(
             raise ValueError("That line is not on the income statement or the balance sheet.")
         save_account_map(db, organization_id, account_id, line)
         forget_outlook(organization_id)
-        if line in {
-            "payroll",
-            "commission",
-            "vendor",
-            "interest",
-            "tax",
-            "other_operating",
-            "exclude",
-        }:
-            from app.services.warehouse.compile_schedules import compile_close_month
-
-            compile_close_month(db, organization_id, as_of_period)
         return get_validation_status(db, organization_id, as_of_period)
     if line in APPLY_LINES:
         save_account_map(db, organization_id, account_id, line)
         forget_outlook(organization_id)
-        if line in {
-            "payroll",
-            "commission",
-            "vendor",
-            "interest",
-            "tax",
-            "other_operating",
-            "exclude",
-        }:
-            from app.services.warehouse.compile_schedules import compile_close_month
-
-            compile_close_month(db, organization_id, as_of_period, commit=False)
     sections = _sections(blob)
     queue = [q for q in (sections.get("mapping_queue") or []) if isinstance(q, dict)]
     found = False
