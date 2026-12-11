@@ -33,6 +33,8 @@ def test_a_steeper_climb_is_not_last_years_path() -> None:
     text = seasonality_sentence(stamp, money)
     assert text == (
         "Revenue is not following last year's path. "
+        "It is running higher. "
+        "Over the period it is higher, $20.16m against $15.27m last year. "
         "It rose from $5.90m in January to $7.86m in July, against $4.89m to $5.35m last year"
     )
 
@@ -52,10 +54,57 @@ def test_a_hump_names_january_the_step_up_and_july() -> None:
     text = seasonality_sentence(stamp, money)
     assert text == (
         "Net new ARR is not following last year's path. "
+        "It is running higher except in July. "
+        "Over the period it is higher, $7.12m against $4.75m last year. "
         "January is $1.31m against $735.00k last January. "
         "May and June are $2.06m and $1.86m, against $884.00k and $1.20m last year. "
         "July is $390.00k against $1.03m last July"
     )
+
+
+def test_a_full_path_names_the_quarters_and_the_movements() -> None:
+    current = [6_000_000, 6_000_000, 6_000_000, 7_000_000, 7_000_000, 7_000_000, 8_000_000]
+    baseline = [5_000_000, 5_000_000, 5_000_000, 5_000_000, 5_000_000, 5_000_000, 5_500_000]
+    stamp = describe_seasonality(
+        current,
+        baseline,
+        ["January", "February", "March", "April", "May", "June", "July"],
+        compared_with="last year",
+        subject="Net new ARR",
+    )
+    assert stamp is not None
+    stamp["drivers"] = [
+        {"label": "New business", "current": 10_220_000, "baseline": 5_240_000},
+        {"label": "Expansion", "current": 5_410_000, "baseline": 3_350_000},
+        {"label": "Churn", "current": 4_200_000, "baseline": 1_800_000},
+        {"label": "Contraction", "current": 500_000, "baseline": 490_000},
+    ]
+    text = seasonality_sentence(stamp, money)
+    assert text == (
+        "Net new ARR is not following last year's path. "
+        "It is running higher. "
+        "Over the period it is higher, $47.00m against $35.50m last year. "
+        "First quarter is higher, $18.00m against $15.00m last year. "
+        "Second quarter is higher, $21.00m against $15.00m last year. "
+        "New business is higher, $10.22m against $5.24m, "
+        "churn is higher, $4.20m against $1.80m, "
+        "and expansion is higher, $5.41m against $3.35m last year. "
+        "It rose from $6.00m in January to $8.00m in July, against $5.00m to $5.50m last year"
+    )
+
+
+def test_a_different_shape_can_still_net_to_the_same_period() -> None:
+    stamp = describe_seasonality(
+        [1_000_000, 2_000_000, 1_000_000],
+        [1_500_000, 1_000_000, 1_500_000],
+        ["January", "April", "July"],
+        compared_with="last year",
+    )
+    assert stamp is not None
+    text = seasonality_sentence(stamp, money)
+    assert "It is running lower except in April." in text
+    assert "Over the period it is in line, $4.00m against $4.00m last year." in text
+    assert "First quarter" not in text
 
 
 def test_budget_seasonality_uses_the_budget_path() -> None:

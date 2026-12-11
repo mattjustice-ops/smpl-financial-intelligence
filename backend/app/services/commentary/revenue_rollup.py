@@ -1184,7 +1184,7 @@ def _ytd_operating_stamp(db: Any, org: uuid.UUID, period: str, materiality: floa
             }
         )
     pipeline = _pipeline_trend(db, org, period)
-    season = _ytd_paths(db, org, period)
+    season = _ytd_paths(db, org, period, movements=current, prior_movements=prior)
     marketing = _marketing_efficiency(
         db,
         org,
@@ -1248,7 +1248,14 @@ def _qoq_operating_stamp(db: Any, org: uuid.UUID, period: str, materiality: floa
     }
 
 
-def _ytd_paths(db: Any, org: uuid.UUID, period: str) -> list[dict[str, Any]]:
+def _ytd_paths(
+    db: Any,
+    org: uuid.UUID,
+    period: str,
+    *,
+    movements: dict[str, float] | None = None,
+    prior_movements: dict[str, float] | None = None,
+) -> list[dict[str, Any]]:
     paths = []
     revenue = _revenue_seasonality(
         db, org, period, baseline_version="Actual", compared_with="last year", prior_year=True, subject="Revenue"
@@ -1266,8 +1273,30 @@ def _ytd_paths(db: Any, org: uuid.UUID, period: str) -> list[dict[str, Any]]:
         series="net_new",
     )
     if net_new:
+        drivers = _path_movement_drivers(movements, prior_movements)
+        if drivers:
+            net_new["drivers"] = drivers
         paths.append(net_new)
     return paths
+
+
+def _path_movement_drivers(
+    current: dict[str, float] | None,
+    prior: dict[str, float] | None,
+) -> list[dict[str, float | str]]:
+    if not current or not prior:
+        return []
+    rows: list[dict[str, float | str]] = []
+    for key, label in (
+        ("new_business", "New business"),
+        ("expansion", "Expansion"),
+        ("contraction", "Contraction"),
+        ("churn", "Churn"),
+    ):
+        if key not in current or key not in prior:
+            continue
+        rows.append({"label": label, "current": current[key], "baseline": prior[key]})
+    return rows
 
 
 def _revenue_seasonality(
