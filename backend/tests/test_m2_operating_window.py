@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from app.services.commentary.operating_window import (
+    build_section_stamp,
     closed_quarter_months,
     complete_quarters,
     describe_seasonality,
     operating_clause,
     seasonality_sentence,
+    section_operating_clause,
 )
 from app.services.commentary.revenue_rollup import RevenueSectionIn, build_revenue_evidence
 from app.services.commentary.standard_writer import money, write_standard_paragraph
@@ -31,6 +33,8 @@ def test_a_steeper_climb_is_not_last_years_path() -> None:
     text = seasonality_sentence(stamp, money)
     assert text == (
         "Revenue is not following last year's path. "
+        "It is running higher. "
+        "Over the period it is higher, $20.16m against $15.27m last year. "
         "It rose from $5.90m in January to $7.86m in July, against $4.89m to $5.35m last year"
     )
 
@@ -50,10 +54,57 @@ def test_a_hump_names_january_the_step_up_and_july() -> None:
     text = seasonality_sentence(stamp, money)
     assert text == (
         "Net new ARR is not following last year's path. "
+        "It is running higher except in July. "
+        "Over the period it is higher, $7.12m against $4.75m last year. "
         "January is $1.31m against $735.00k last January. "
         "May and June are $2.06m and $1.86m, against $884.00k and $1.20m last year. "
         "July is $390.00k against $1.03m last July"
     )
+
+
+def test_a_full_path_names_the_quarters_and_the_movements() -> None:
+    current = [6_000_000, 6_000_000, 6_000_000, 7_000_000, 7_000_000, 7_000_000, 8_000_000]
+    baseline = [5_000_000, 5_000_000, 5_000_000, 5_000_000, 5_000_000, 5_000_000, 5_500_000]
+    stamp = describe_seasonality(
+        current,
+        baseline,
+        ["January", "February", "March", "April", "May", "June", "July"],
+        compared_with="last year",
+        subject="Net new ARR",
+    )
+    assert stamp is not None
+    stamp["drivers"] = [
+        {"label": "New business", "current": 10_220_000, "baseline": 5_240_000},
+        {"label": "Expansion", "current": 5_410_000, "baseline": 3_350_000},
+        {"label": "Churn", "current": 4_200_000, "baseline": 1_800_000},
+        {"label": "Contraction", "current": 500_000, "baseline": 490_000},
+    ]
+    text = seasonality_sentence(stamp, money)
+    assert text == (
+        "Net new ARR is not following last year's path. "
+        "It is running higher. "
+        "Over the period it is higher, $47.00m against $35.50m last year. "
+        "First quarter is higher, $18.00m against $15.00m last year. "
+        "Second quarter is higher, $21.00m against $15.00m last year. "
+        "New business is higher, $10.22m against $5.24m, "
+        "churn is higher, $4.20m against $1.80m, "
+        "and expansion is higher, $5.41m against $3.35m last year. "
+        "It rose from $6.00m in January to $8.00m in July, against $5.00m to $5.50m last year"
+    )
+
+
+def test_a_different_shape_can_still_net_to_the_same_period() -> None:
+    stamp = describe_seasonality(
+        [1_000_000, 2_000_000, 1_000_000],
+        [1_500_000, 1_000_000, 1_500_000],
+        ["January", "April", "July"],
+        compared_with="last year",
+    )
+    assert stamp is not None
+    text = seasonality_sentence(stamp, money)
+    assert "It is running lower except in April." in text
+    assert "Over the period it is in line, $4.00m against $4.00m last year." in text
+    assert "First quarter" not in text
 
 
 def test_budget_seasonality_uses_the_budget_path() -> None:
@@ -236,3 +287,88 @@ def test_the_budget_paragraph_uses_the_operating_clause() -> None:
     assert "Churn is higher than budget, $1.23m against $630.94k" in prose
     assert "Clearwater" not in prose
     assert any(item.get("feed_id") == "marketing_funnel" for item in evidence["review_queue"])
+
+
+def test_a_cost_section_tells_its_own_comparison() -> None:
+    stamp = build_section_stamp(
+        section_id="sm",
+        comparison="budget",
+        parent_actual=4_760_000,
+        parent_compared=4_450_000,
+        lines=[
+            {"label": "6200 Sales payroll", "actual": 2_100_000, "compared": 1_900_000},
+            {"label": "6300 Marketing programs", "actual": 180_000, "compared": 300_000},
+        ],
+        heads=[{"department": "Sales", "current": 42, "compared": 38}],
+        materiality=10_000,
+    )
+    assert stamp is not None
+    stamp["marketing"] = {
+        "pipeline_actual": 3_080_000,
+        "pipeline_budget": 6_040_000,
+        "spend_actual": 180_000,
+        "spend_budget": 300_000,
+    }
+    text = section_operating_clause(stamp, money)
+    assert "Sales and marketing is $4.76m against $4.45m in the budget." in text
+    assert "Sales payroll is $2.10m against $1.90m in the budget, and sales headcount is 42 against 38 in the budget." in text
+    assert "Marketing programs is $180.00k against $300.00k in the budget." in text
+    assert "Pipeline created is $3.08m against a budget of $6.04m" in text
+    assert "Each dollar of marketing spend created $17.11 of pipeline, against $20.13 in the budget" in text
+    assert "Clearwater" not in text
+
+
+def test_cost_of_revenue_year_over_year_uses_headcount_and_no_customer() -> None:
+    section = RevenueSectionIn.model_validate(
+        {
+            "comparison": "Jul 2026 vs Jul 2025",
+            "comparison_kind": "yoy",
+            "section_id": "cogs",
+            "period": "2026-07",
+            "organization_id": "00000000-0000-4000-8000-000000000009",
+            "materiality": 10_000,
+            "parent": {"label": "Cost of revenue", "variance": 94_000, "current": 1_900_000, "comparison_amount": 1_806_000},
+            "lines": [
+                {
+                    "label": "5000 Cloud hosting",
+                    "department": "Engineering",
+                    "variance": 81_000,
+                    "current": 640_000,
+                    "comparison_amount": 559_000,
+                }
+            ],
+            "events": [{"customer": "Clearwater", "bucket": "vendor", "amount": 81_000, "event_kind": "vendor_spend"}],
+            "operating_window": {
+                "ships": True,
+                "kind": "section",
+                "comparison": "yoy",
+                "subject": "Cost of revenue",
+                "compared_with": "last year",
+                "actual": 1_900_000,
+                "compared": 1_806_000,
+                "materiality": 10_000,
+                "lines": [{"label": "5000 Cloud hosting", "actual": 640_000, "compared": 559_000}],
+                "heads": [{"department": "Engineering", "current": 18, "compared": 16}],
+            },
+        }
+    )
+    prose = write_standard_paragraph(build_revenue_evidence(section))
+    assert "Cost of revenue is $1.90m against $1.81m last year." in prose
+    assert "Cloud hosting is $640.00k against $559.00k last year." in prose
+    assert "Engineering headcount is 18 against 16 last year." in prose
+    assert "Clearwater" not in prose
+
+
+def test_an_open_quarter_comparison_still_names_the_prior_quarter() -> None:
+    stamp = build_section_stamp(
+        section_id="rd",
+        comparison="qoq",
+        parent_actual=1_000_000,
+        parent_compared=900_000,
+        lines=[],
+        heads=[],
+        materiality=10_000,
+    )
+    assert stamp is not None
+    assert stamp["compared_with"] == "the prior quarter"
+    assert "Research and development is $1.00m against $900.00k in the prior quarter." in section_operating_clause(stamp, money)

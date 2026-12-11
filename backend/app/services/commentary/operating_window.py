@@ -54,11 +54,164 @@ def operating_clause(stamp: dict[str, Any] | None, *, money: Money) -> str:
     if not isinstance(stamp, dict) or not stamp.get("ships"):
         return ""
     kind = str(stamp.get("kind") or "")
+    if kind == "section":
+        return section_operating_clause(stamp, money)
     if kind == "budget":
         return _budget_clause(stamp, money)
     if kind in {"ytd", "qoq"}:
         return _trend_clause(stamp, money)
     return ""
+
+
+SECTION_SUBJECTS = {
+    "cogs": "Cost of revenue",
+    "sm": "Sales and marketing",
+    "rd": "Research and development",
+    "ga": "General and administrative",
+}
+SECTION_COMPARED = {
+    "budget": "the budget",
+    "yoy": "last year",
+    "ytd": "last year",
+    "qoq": "the prior quarter",
+}
+
+
+def build_section_stamp(
+    *,
+    section_id: str,
+    comparison: str,
+    parent_actual: float | None,
+    parent_compared: float | None,
+    lines: list[dict[str, Any]],
+    heads: list[dict[str, Any]],
+    materiality: float,
+) -> dict[str, Any] | None:
+    """One cost section against the comparison already on its lines. No customer names."""
+    subject = SECTION_SUBJECTS.get(section_id)
+    compared_with = SECTION_COMPARED.get(comparison)
+    if not subject or not compared_with:
+        return None
+    ready = [
+        item
+        for item in lines
+        if _num(item.get("actual")) is not None and _num(item.get("compared")) is not None and str(item.get("label") or "").strip()
+    ]
+    if parent_actual is None and parent_compared is None and not ready and not heads:
+        return None
+    return {
+        "ships": True,
+        "kind": "section",
+        "comparison": comparison,
+        "subject": subject,
+        "compared_with": compared_with,
+        "actual": parent_actual,
+        "compared": parent_compared,
+        "materiality": materiality,
+        "lines": ready,
+        "heads": [head for head in heads if _num(head.get("current")) is not None and _num(head.get("compared")) is not None],
+    }
+
+
+def section_operating_clause(stamp: dict[str, Any] | None, money: Money) -> str:
+    """The cost conversation: the section, the lines that moved, headcount, then marketing on sales."""
+    if not isinstance(stamp, dict) or stamp.get("kind") != "section":
+        return ""
+    subject = str(stamp.get("subject") or "").strip()
+    compared = str(stamp.get("compared_with") or "").strip()
+    if not subject or not compared:
+        return ""
+    materiality = float(stamp.get("materiality") or 0.0)
+    actual = _num(stamp.get("actual"))
+    other = _num(stamp.get("compared"))
+    gaps: list[tuple[float, str, dict[str, Any]]] = []
+    inline: list[str] = []
+    for item in stamp.get("lines") or []:
+        if not isinstance(item, dict):
+            continue
+        label = _plain_label(str(item.get("label") or ""))
+        now = _num(item.get("actual"))
+        then = _num(item.get("compared"))
+        if not label or now is None or then is None:
+            continue
+        if _in_line(now, then, materiality):
+            inline.append(label)
+            continue
+        gaps.append((abs(now - then), label, item))
+    gaps.sort(key=lambda row: (-row[0], row[1].casefold()))
+    parent_inline = actual is not None and other is not None and _in_line(actual, other, materiality)
+    bits: list[str] = []
+    if actual is not None and other is not None and parent_inline and not gaps:
+        bits.append(f"{subject} is in line with {compared}")
+    elif actual is not None and other is not None:
+        bits.append(f"{subject} is {money(actual)} {_against_value(money(other), compared)}")
+    used_heads: set[str] = set()
+    for _, label, item in gaps[:4]:
+        now = _num(item.get("actual"))
+        then = _num(item.get("compared"))
+        if now is None or then is None:
+            continue
+        sentence = f"{label} is {money(now)} {_against_value(money(then), compared)}"
+        head = _matching_head(stamp.get("heads") or [], label)
+        phrase = _head_phrase(head, compared) if head is not None else ""
+        if head is not None and phrase:
+            used_heads.add(str(head.get("department") or "").casefold())
+            sentence += ", and " + phrase[0].lower() + phrase[1:]
+        bits.append(sentence)
+    for head in stamp.get("heads") or []:
+        if not isinstance(head, dict):
+            continue
+        if str(head.get("department") or "").casefold() in used_heads:
+            continue
+        phrase = _head_phrase(head, compared)
+        if phrase:
+            bits.append(phrase)
+    if not gaps and inline and not parent_inline:
+        verb = "is" if len(inline) == 1 else "are"
+        bits.append(_join(inline[:3]) + f" {verb} in line with {compared}")
+    marketing = stamp.get("marketing")
+    if isinstance(marketing, dict):
+        if marketing.get("compared_with"):
+            efficiency = marketing_efficiency_sentence(marketing, money)
+        else:
+            efficiency = _marketing_versus_budget(marketing, money, materiality)
+        if efficiency:
+            bits.append(efficiency.rstrip("."))
+    if not bits:
+        return ""
+    return ". ".join(bits) + "."
+
+
+def _plain_label(label: str) -> str:
+    text = label.strip()
+    parts = text.split()
+    if parts and parts[0].isdigit():
+        text = " ".join(parts[1:]).strip()
+    return text or label.strip()
+
+
+def _matching_head(heads: list[Any], label: str) -> dict[str, Any] | None:
+    folded = label.casefold()
+    for head in heads:
+        if not isinstance(head, dict):
+            continue
+        department = str(head.get("department") or "").strip()
+        if department and department.casefold() in folded:
+            return head
+    return None
+
+
+def _head_phrase(head: dict[str, Any], compared: str) -> str:
+    department = str(head.get("department") or "Headcount").strip() or "Headcount"
+    current = _num(head.get("current"))
+    other = _num(head.get("compared"))
+    if current is None or other is None:
+        return ""
+    now = int(round(current))
+    then = int(round(other))
+    if abs(now - then) < 1:
+        return f"{department} headcount was unchanged at {now}"
+    return f"{department} headcount is {now} {_against_value(str(then), compared)}"
 
 
 def _budget_clause(stamp: dict[str, Any], money: Money) -> str:
@@ -451,19 +604,19 @@ def seasonality_sentence(raw: Any, money: Money) -> str:
         return ""
     amounts = [value for value in current if value is not None]
     bases = [value for value in baseline if value is not None]
-    names = labels
-    peak = max(range(len(amounts)), key=lambda index: amounts[index])
-    if peak not in (0, len(amounts) - 1) and amounts[peak] > amounts[0] and amounts[peak] > amounts[-1]:
-        return _hump_sentence(subject, whose, compared, names, amounts, bases, peak, money)
-    verb = "rose" if amounts[-1] > amounts[0] else "fell" if amounts[-1] < amounts[0] else "moved"
-    if compared == "in the budget":
-        tail = f"against a budget of {money(bases[0])} to {money(bases[-1])}"
-    else:
-        tail = f"against {money(bases[0])} to {money(bases[-1])} last year"
-    return (
-        f"{subject} is not following {whose}. "
-        f"It {verb} from {money(amounts[0])} in {names[0]} to {money(amounts[-1])} in {names[-1]}, {tail}"
-    )
+    bits = [f"{subject} is not following {whose}"]
+    level = _level_sentence(labels, amounts, bases)
+    if level:
+        bits.append(level)
+    bits.append(_period_sentence(sum(amounts), sum(bases), compared, money))
+    bits.extend(_quarter_bits(labels, amounts, bases, compared, money))
+    drivers = _driver_sentence(raw.get("drivers"), compared, money)
+    if drivers:
+        bits.append(drivers)
+    shape = _shape_detail(labels, amounts, bases, compared, money)
+    if shape:
+        bits.append(shape)
+    return ". ".join(bits)
 
 
 def _append_paths(bits: list[str], raw: Any, money: Money) -> None:
@@ -472,6 +625,117 @@ def _append_paths(bits: list[str], raw: Any, money: Money) -> None:
         sentence = seasonality_sentence(item, money)
         if sentence:
             bits.append(sentence)
+
+
+def _standing(now: float, then: float) -> str:
+    side = _side(now, then)
+    if side == "above":
+        return "higher"
+    if side == "below":
+        return "lower"
+    return "in line"
+
+
+def _level_sentence(labels: list[str], current: list[float], baseline: list[float]) -> str:
+    sides = [_side(now, then) for now, then in zip(current, baseline)]
+    above = [labels[index] for index, side in enumerate(sides) if side == "above"]
+    below = [labels[index] for index, side in enumerate(sides) if side == "below"]
+    if above and not below:
+        return "It is running higher"
+    if below and not above:
+        return "It is running lower"
+    if not above and not below:
+        return ""
+    if len(below) <= 2 and len(above) > len(below):
+        return f"It is running higher except in {_join(below)}"
+    if len(above) <= 2 and len(below) > len(above):
+        return f"It is running lower except in {_join(above)}"
+    if len(above) <= 3 and len(below) <= 3:
+        return f"It is higher in {_join(above)}, and lower in {_join(below)}"
+    return f"It is higher in {len(above)} of the {len(sides)} months and lower in {len(below)}"
+
+
+def _period_sentence(total: float, baseline: float, compared: str, money: Money) -> str:
+    return (
+        f"Over the period it is {_standing(total, baseline)}, "
+        f"{money(total)} {_against_value(money(baseline), compared)}"
+    )
+
+
+def _quarter_bits(
+    labels: list[str],
+    current: list[float],
+    baseline: list[float],
+    compared: str,
+    money: Money,
+) -> list[str]:
+    import calendar
+
+    month_index = {name: index for index, name in enumerate(calendar.month_name) if name}
+    groups: dict[int, list[int]] = {1: [], 2: [], 3: [], 4: []}
+    for index, label in enumerate(labels):
+        month = month_index.get(label)
+        if month is None:
+            return []
+        groups[(month - 1) // 3 + 1].append(index)
+    names = {1: "First quarter", 2: "Second quarter", 3: "Third quarter", 4: "Fourth quarter"}
+    bits: list[str] = []
+    for quarter in range(1, 5):
+        indexes = groups[quarter]
+        if len(indexes) != 3:
+            continue
+        now = sum(current[index] for index in indexes)
+        then = sum(baseline[index] for index in indexes)
+        bits.append(
+            f"{names[quarter]} is {_standing(now, then)}, "
+            f"{money(now)} {_against_value(money(then), compared)}"
+        )
+    return bits
+
+
+def _driver_sentence(raw: Any, compared: str, money: Money) -> str:
+    ranked: list[tuple[float, str]] = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        now = _num(item.get("current"))
+        then = _num(item.get("baseline"))
+        if not label or now is None or then is None:
+            continue
+        standing = _standing(now, then)
+        if standing == "in line":
+            continue
+        ranked.append((abs(now - then), f"{label} is {standing}, {money(now)} against {money(then)}"))
+    if not ranked:
+        return ""
+    ranked.sort(key=lambda row: row[0], reverse=True)
+    phrases = [phrase if index == 0 else phrase[:1].lower() + phrase[1:] for index, (_, phrase) in enumerate(ranked)]
+    if compared == "last year":
+        tail = "last year"
+    elif compared == "in the budget":
+        tail = "in the budget"
+    else:
+        tail = f"in {compared}"
+    return _join(phrases) + " " + tail
+
+
+def _shape_detail(
+    labels: list[str],
+    current: list[float],
+    baseline: list[float],
+    compared: str,
+    money: Money,
+) -> str:
+    peak = max(range(len(current)), key=lambda index: current[index])
+    if peak not in (0, len(current) - 1) and current[peak] > current[0] and current[peak] > current[-1]:
+        return _hump_detail(labels, current, baseline, compared, peak, money)
+    verb = "rose" if current[-1] > current[0] else "fell" if current[-1] < current[0] else "moved"
+    if compared == "in the budget":
+        tail = f"against a budget of {money(baseline[0])} to {money(baseline[-1])}"
+    else:
+        tail = f"against {money(baseline[0])} to {money(baseline[-1])} last year"
+    return f"It {verb} from {money(current[0])} in {labels[0]} to {money(current[-1])} in {labels[-1]}, {tail}"
 
 
 def _path_aligns(current: list[float], baseline: list[float], point_limit: float) -> bool:
@@ -494,13 +758,11 @@ def _side(now: float, then: float) -> str:
     return "above" if now > then else "below"
 
 
-def _hump_sentence(
-    subject: str,
-    whose: str,
-    compared: str,
+def _hump_detail(
     labels: list[str],
     current: list[float],
     baseline: list[float],
+    compared: str,
     peak: int,
     money: Money,
 ) -> str:
@@ -511,10 +773,7 @@ def _hump_sentence(
     high = list(range(peak, end_high + 1))
     while len(high) > 1 and sides[high[-1]] != "above":
         high.pop()
-    parts = [
-        f"{subject} is not following {whose}",
-        _month_against(labels[0], current[0], baseline[0], compared, money, opening=True),
-    ]
+    parts = [_month_against(labels[0], current[0], baseline[0], compared, money, opening=True)]
     if len(high) == 1:
         parts.append(_month_against(labels[high[0]], current[high[0]], baseline[high[0]], compared, money))
     else:
