@@ -2809,65 +2809,50 @@ def _attach_prior_unusual_events(
 
 
 def _attach_headcount_facts(section: RevenueSectionIn, db: Any, org: uuid.UUID) -> RevenueSectionIn:
-    """Intra-row heads on department lines (Actual or Budget scenario by comparison)."""
+    """Actual headcount is the payroll register. Budget and forecast stay on their own files."""
     if (section.section_id or "").strip().lower() not in FLUX_SECTION_IDS | {"revenue"}:
         return section
     if not section.period:
         return section
-    from app.services.reporting.export.data_collector import _load_headcount
+    from app.services.commentary.operating_window import closed_quarter_months
     from app.services.reporting.period_utils import prior_period, to_period
+    from app.services.workforce.register_headcount import section_headcount
 
     period = to_period(section.period)
     kind = (section.comparison_kind or "").strip().lower()
-    # A single month's headcount is the MoM or budget comparison. YoY needs the
-    # same month last year. A quarter is not one month's roster.
-    if kind not in {"mom", "budget", "yoy"}:
+    if kind not in {"mom", "yoy", "ytd", "qoq", "qtd", "budget", "forecast"}:
+        return section
+    if kind == "qoq" and not closed_quarter_months(period):
         return section
     if kind == "mom":
-        start = prior_period(period)
-    elif kind == "yoy":
-        start = _year_ago(period)
+        other = prior_period(period)
+    elif kind in {"yoy", "ytd"}:
+        other = _year_ago(period)
+    elif kind == "qoq":
+        other = prior_period(closed_quarter_months(period)[0])
+    elif kind == "qtd":
+        other = _shift_months(period, -3)
     else:
-        start = period
-    if kind == "budget":
-        loaded_rows = list(_load_headcount(db, org, period, period))
-        rows = [row for row in loaded_rows if getattr(row, "department", None)]
-    else:
-        loaded_rows = list(_load_headcount(db, org, start, start))
-        if start != period:
-            loaded_rows.extend(_load_headcount(db, org, period, period))
-        rows = [
-            row
-            for row in loaded_rows
-            if str(getattr(row, "scenario", "") or "") == "Actual" and getattr(row, "department", None)
-        ]
-    if not rows:
+        other = period
+    section_id = (section.section_id or "").strip().lower()
+    current_counts = section_headcount(db, org, period, section_id)
+    if current_counts is None or not other:
         return section
-    by_dept: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        dept = str(row.department or "").strip()
-        if not dept:
-            continue
-        key = dept.casefold()
-        bucket = by_dept.setdefault(key, {"department": dept, "current": None, "base": None, "hires": None})
-        row_period = to_period(str(row.period)[:7])
-        heads = _number(row.headcount)
-        scenario = str(getattr(row, "scenario", "") or "")
-        if kind == "budget":
-            if scenario == "Actual":
-                bucket["current"] = heads
-            elif scenario == "Budget":
-                bucket["base"] = heads
-            continue
-        if row_period == period:
-            bucket["current"] = heads
-            if kind == "mom":
-                bucket["hires"] = _number(row.hires)
-        elif row_period == start and kind in {"mom", "yoy"}:
-            bucket["base"] = heads
+    if kind in {"budget", "forecast"}:
+        other_counts = _scenario_headcount(db, org, period, "Budget" if kind == "budget" else "Forecast")
+    else:
+        other_counts = section_headcount(db, org, other, section_id) or {}
+    names = set(current_counts) | set(other_counts)
+    by_dept = {
+        dept.casefold(): {
+            "department": dept,
+            "current": current_counts.get(dept, 0),
+            "base": other_counts.get(dept) if kind in {"budget", "forecast"} else other_counts.get(dept, 0),
+        }
+        for dept in names
+    }
     if not by_dept:
         return section
-
     lines: list[RevenueLineIn] = []
     for line in section.lines:
         label = str(line.label or "").strip()
@@ -2876,26 +2861,48 @@ def _attach_headcount_facts(section: RevenueSectionIn, db: Any, org: uuid.UUID) 
             if key == label.casefold() or key in label.casefold() or label.casefold() in key:
                 match = bucket
                 break
-        if match is None or match.get("current") is None:
-            lines.append(line)
+        facts = [fact for fact in line.facts if str(fact.label or "").strip().casefold() != "headcount"]
+        if match is None or match.get("base") is None:
+            lines.append(line.model_copy(update={"facts": facts}))
             continue
-        if kind in {"yoy", "budget"} and match.get("base") is None:
-            lines.append(line)
-            continue
-        facts = list(line.facts)
-        labels = {str(fact.label or "").strip().casefold() for fact in facts}
-        if "headcount" not in labels:
-            facts.append(
-                RevenueFactIn(
-                    label="headcount",
-                    current=match["current"],
-                    base=match.get("base") if kind in {"mom", "yoy", "budget"} else None,
-                )
+        facts.append(
+            RevenueFactIn(
+                label="headcount",
+                current=match["current"],
+                base=match["base"],
             )
-        if match.get("hires") is not None and abs(match["hires"] or 0) >= 1 and "hires" not in labels:
-            facts.append(RevenueFactIn(label="hires", current=match["hires"]))
+        )
         lines.append(line.model_copy(update={"facts": facts}))
     return section.model_copy(update={"lines": lines})
+
+
+def _shift_months(period: str, offset: int) -> str:
+    year, month = int(period[:4]), int(period[5:7])
+    month += offset
+    while month < 1:
+        month += 12
+        year -= 1
+    while month > 12:
+        month -= 12
+        year += 1
+    return f"{year:04d}-{month:02d}"
+
+
+def _scenario_headcount(db: Any, org: uuid.UUID, period: str, scenario: str) -> dict[str, int]:
+    """Heads from the budget file or the forecast file. A missing department stays missing."""
+    from app.services.reporting.export.data_collector import _load_headcount
+    from app.services.reporting.period_utils import to_period
+
+    counts: dict[str, int] = {}
+    for row in _load_headcount(db, org, period, period):
+        if str(getattr(row, "scenario", "") or "") != scenario:
+            continue
+        if to_period(str(row.period)[:7]) != period:
+            continue
+        department = str(row.department or "").strip()
+        if department and row.headcount is not None:
+            counts[department] = int(row.headcount)
+    return counts
 
 
 def _attach_marketing_channel_events(

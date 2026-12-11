@@ -1,0 +1,48 @@
+"""Payroll register is the actual headcount. Cost of revenue follows the account."""
+
+from app.services.workforce.register_headcount import (
+    is_person_row,
+    person_counts_by_month,
+    section_counts_from_rows,
+)
+
+
+def _person(employee_id: str, department: str, account: str) -> dict:
+    return {
+        "period": "2026-07",
+        "employee_id": employee_id,
+        "employee_name": employee_id,
+        "department": department,
+        "gl_account": account,
+    }
+
+
+def test_a_department_stub_is_not_a_person() -> None:
+    stub = {
+        "period": "2026-06",
+        "employee_id": "HC-2026-06-Sales",
+        "employee_name": "Headcount plan · Sales",
+        "department": "Sales",
+        "gl_account": "6100",
+    }
+    assert is_person_row(stub) is False
+    assert person_counts_by_month([stub, _person("EMP-1", "Sales", "6100")]) == {"2026-07": {"Sales": 1}}
+
+
+def test_cost_of_revenue_counts_the_account_not_the_whole_department() -> None:
+    rows = (
+        [_person(f"CS-C{i}", "Customer Success", "5020") for i in range(12)]
+        + [_person(f"CS-O{i}", "Customer Success", "61xx") for i in range(20)]
+        + [_person(f"SU-C{i}", "Support", "5010") for i in range(17)]
+        + [_person(f"SU-O{i}", "Support", "61xx") for i in range(6)]
+    )
+    attributes = {
+        "5020": {"statement": "Income Statement", "statement_category": "Cost of Revenue", "account_group": "COGS"},
+        "5010": {"statement": "Income Statement", "statement_category": "Cost of Revenue", "account_group": "COGS"},
+    }
+    assert section_counts_from_rows(rows, "2026-07", "cogs", attributes) == {
+        "Customer Success": 12,
+        "Support": 17,
+    }
+    assert person_counts_by_month(rows)["2026-07"] == {"Customer Success": 32, "Support": 23}
+    assert section_counts_from_rows(rows, "2026-07", "sm", attributes) == {}

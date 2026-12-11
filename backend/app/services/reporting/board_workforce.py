@@ -1,9 +1,11 @@
 """
 Board Workforce tab payload.
 
-Head counts come from the employee roster (headcount plan when no roster is loaded), payroll
-dollars from the GL only, quota capacity from the headcount plan, open reqs from the
-requisitions file and ramp curves from the hiring ramp assumptions. Two checks sit beside GL
+Closed months with a person-level payroll register count that register. A stub
+row is not a person. Months after the close stay on the forecast roster, which
+has to start from the last closed register. Payroll dollars come from the GL
+only, quota capacity from the headcount plan, open reqs from the requisitions
+file and ramp curves from the hiring ramp assumptions. Two checks sit beside GL
 payroll: the payroll register must tie to the GL payroll it posted (commissions and the payroll
 tax on them post from the commission build); roster cost is current pay for every month on
 staff, a run-rate reasonableness check.
@@ -311,6 +313,73 @@ def _payroll_check(
     return {"span": span, "rows": rows, "register_loaded": reg is not None}
 
 
+def _apply_register_actuals(
+    heads: dict[str, list[int]],
+    total: list[int],
+    roster: list[RosterEmployee],
+    months: list[date],
+    close: date,
+    close_idx: int,
+    register: list[dict[str, Any]] | None,
+) -> tuple[dict[str, list[Any]], list[Any], bool, dict[str, Any] | None]:
+    """Replace closed months with the payroll register when it names people.
+
+    Months after the close stay on the forecast roster. A closed month whose
+    register is only department stubs is left empty, so the roster is not shown
+    as the actual. The tie says whether the forecast roster's close month is
+    the same people count as the register.
+    """
+    if register is None:
+        return heads, total, False, None
+    from app.services.workforce.register_headcount import person_counts_by_month
+
+    counted = person_counts_by_month(register)
+    roster_at_close = {
+        dept: sum(1 for person in roster if person.department == dept and on_roster(person, close))
+        for dept in {person.department for person in roster}
+    }
+    close_key = f"{close:%Y-%m}"
+    close_counts = counted.get(close_key)
+    for idx, month in enumerate(months):
+        if month > close:
+            continue
+        counts = counted.get(f"{month:%Y-%m}")
+        if counts is None:
+            for series in heads.values():
+                if idx < len(series):
+                    series[idx] = None
+            if idx < len(total):
+                total[idx] = None
+            continue
+        for dept, series in heads.items():
+            if idx < len(series):
+                series[idx] = counts.get(dept, 0)
+        for dept, people in counts.items():
+            if dept in heads:
+                continue
+            series = [None] * len(months)
+            series[idx] = people
+            heads[dept] = series
+        if idx < len(total):
+            total[idx] = sum(counts.values())
+    tie = None
+    if close_counts is not None:
+        gaps = []
+        names = set(close_counts) | set(roster_at_close)
+        for dept in sorted(names):
+            actual = close_counts.get(dept, 0)
+            forward = roster_at_close.get(dept, 0)
+            if actual != forward:
+                gaps.append({"department": dept, "actual": actual, "forecast": forward})
+        tie = {
+            "actual": sum(close_counts.values()),
+            "forecast": sum(roster_at_close.values()),
+            "matches": not gaps,
+            "departments": gaps,
+        }
+    return heads, total, close_counts is not None and close_idx >= 0, tie
+
+
 def workforce_board_payload(
     *,
     as_of_period: str,
@@ -389,6 +458,9 @@ def workforce_board_payload(
         if close_idx < len(quota_ramped):
             quota_ramped[close_idx] = 0
         check_months = [month for month in check_months if month != close]
+    heads, total, close_from_register, close_tie = _apply_register_actuals(
+        heads, total, roster, months, close, close_idx, register
+    )
     roster_rows = _roster_rows(roster, roster_as_of) if heads_kind == "roster" else []
 
     return {
@@ -400,7 +472,11 @@ def workforce_board_payload(
         "heads_budget_total": budget_total,
         "hires_total": hires_total,
         "exits_total": exits_total,
-        "heads_source": roster_source if heads_kind == "roster" else heads_kind,
+        "heads_source": "actual_payroll_register" if close_from_register else (
+            roster_source if heads_kind == "roster" else heads_kind
+        ),
+        "heads_forward_source": roster_source,
+        "close_headcount_tie": close_tie,
         "payroll": payroll_total,
         "payroll_by_team": by_team,
         "payroll_parts": parts,
@@ -494,7 +570,10 @@ def _roster_covers(roster: list[RosterEmployee], month: date) -> bool:
 
 
 def history_heads(db: Session, organization_id: uuid.UUID, periods: list[str]) -> dict[str, int]:
-    """Total heads per closed month: actual roster when loaded, otherwise actual headcount plan.
+    """Total heads per closed month from the payroll register when it names people.
+
+    A month that is only a department stub is omitted. With no person rows, the
+    actual roster is used, otherwise the actual headcount plan.
 
     Also returns the month before the window when that opening is known. The overview charts
     use it as the first year's BOP. A roster that reaches the first month supplies last
@@ -502,6 +581,15 @@ def history_heads(db: Session, organization_id: uuid.UUID, periods: list[str]) -
     """
     if not periods:
         return {}
+    try:
+        from app.services.workforce.register_headcount import person_counts_by_month
+
+        loaded = _load_register(db, organization_id)
+        counted = person_counts_by_month(loaded) if isinstance(loaded, list) and loaded else {}
+    except Exception:
+        counted = {}
+    if counted:
+        return {period: sum(counted[period].values()) for period in periods if period in counted}
     first = period_to_date(periods[0])
     opening = period_to_date(prior_period(periods[0]))
     months = [opening] + [period_to_date(p) for p in periods]
