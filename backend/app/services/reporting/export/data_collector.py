@@ -235,7 +235,40 @@ def _load_headcount(db: Session, organization_id: uuid.UUID, start: str, end: st
     for scenario in ("Actual", "Forecast"):
         if not _has_heads(out, scenario):
             out.extend(_roster_headcount_rows(db, organization_id, start, end, scenario))
-    return out
+    return _actual_headcount_from_register(db, organization_id, start, end, out)
+
+
+def _actual_headcount_from_register(
+    db: Session,
+    organization_id: uuid.UUID,
+    start: str,
+    end: str,
+    rows: list[HeadcountRow],
+) -> list[HeadcountRow]:
+    """Actual months are the payroll register. Budget and forecast rows stay on their own sources."""
+    from app.services.workforce.register_headcount import fetch_register_rows, person_counts_by_month
+
+    loaded = fetch_register_rows(db, organization_id)
+    if not loaded:
+        return rows
+    counted = person_counts_by_month(loaded)
+    if not counted:
+        return rows
+    kept = [row for row in rows if str(row.scenario) in {"Budget", "Forecast"}]
+    for period, departments in counted.items():
+        if period < start or period > end:
+            continue
+        for department, people in departments.items():
+            kept.append(
+                HeadcountRow(
+                    scenario="Actual",
+                    period=period,
+                    department=department,
+                    headcount=Decimal(people),
+                    source_table="actual_payroll_register",
+                )
+            )
+    return kept
 
 
 def collect_reporting_bundle(

@@ -3831,7 +3831,7 @@ function renderWorkforce(area) {
   const hcVar = closeHc!=null && budHc!=null ? closeHc - budHc : null;
   const hcAdds = closeHc!=null && decHc!=null ? decHc - closeHc : null;
   const sub = w.loaded
-    ? `Employee roster heads · GL payroll · headcount plan quota · ${closeHc} people at ${CLOSE_LABEL} · ${w.reqs.length} open reqs`
+    ? `${w.d.heads_source === 'actual_payroll_register' ? 'Payroll register through ' + CLOSE_MO + ' · forecast roster after' : 'Employee roster heads'} · GL payroll · headcount plan quota · ${closeHc ?? '—'} people at ${CLOSE_LABEL} · ${w.reqs.length} open reqs${w.d.close_headcount_tie && w.d.close_headcount_tie.matches === false ? ' · forecast roster at close does not match the register' : ''}`
     : 'No workforce data loaded';
   area.innerHTML = `<div class="slide">
   <div class="slide-title">Workforce Intelligence</div>
@@ -3868,7 +3868,7 @@ function wfBuildTab(name) {
   const el = document.getElementById('wfContent');
   if(!el) return;
   const w = boardWf();
-  if(!w.months.length) { el.innerHTML = wfEmpty('No workforce data loaded. Load the Employees, Headcount Plan and GL files.'); return; }
+  if(!w.months.length) { el.innerHTML = wfEmpty('No workforce data loaded. Load the payroll register, the forecast roster for open months, and the GL.'); return; }
   if(name==='overview') wfOverview(el, w);
   else if(name==='bridge') wfBridge(el, w);
   else if(name==='capacity') wfCapacity(el, w);
@@ -3896,7 +3896,7 @@ function wfOverview(el, w) {
   <div class="two-col">
     <div class="card">
       <div class="card-title">Headcount by department — all 12 months</div>
-      <div class="card-sub">${w.closeIdx >= 0 && w.payroll[w.closeIdx] == null ? `Stacked · employee roster · through ${wfMo(w.months[Math.max(0, w.closeIdx - 1)])} loaded · ${CLOSE_MO} waits for the file · after ${CLOSE_MO} forecast` : `Stacked · employee roster · Jan–${CLOSE_MO} actual · after ${CLOSE_MO} forecast`}</div>
+      <div class="card-sub">${w.d.heads_source === 'actual_payroll_register' ? `Stacked · payroll register through ${CLOSE_MO} · forecast roster after ${CLOSE_MO}` : (w.closeIdx >= 0 && w.payroll[w.closeIdx] == null ? `Stacked · employee roster · through ${wfMo(w.months[Math.max(0, w.closeIdx - 1)])} loaded · ${CLOSE_MO} waits for the file · after ${CLOSE_MO} forecast` : `Stacked · employee roster · Jan–${CLOSE_MO} actual · after ${CLOSE_MO} forecast`)}</div>
       <div class="legend">${w.depts.map((d,i)=>`<span class="li"><span class="ls" style="background:${wfColor(d,i)}"></span>${d}</span>`).join('')}</div>
       <div class="chart-wrap" style="height:200px"><canvas id="wfHCStack" role="img" aria-label="Stacked headcount by department. Total ${first} in ${w.labels[0]} and ${last} in ${w.labels[w.labels.length-1]}.">Headcount ${first} to ${last}.</canvas></div>
     </div>

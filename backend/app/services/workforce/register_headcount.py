@@ -1,0 +1,270 @@
+"""Actual headcount from the payroll register.
+
+A closed month counts when the register has one row per person. A row whose id
+starts with ``HC-`` is a department stub, not a person, and is not a headcount.
+The department count is every person in the department. A statement section
+counts only the people whose GL account maps to that section, the same way the
+income statement maps the account. ``61xx`` is not an account, so those people
+stay in the department count and off the statement.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from typing import Any
+
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from app.services.dashboard.query_utils import fetch_table_rows, table_exists
+from app.services.reporting.gl_income_statement import classify_gl_line, fetch_gl_pl_rows
+from app.services.workforce.payroll_policies import REGISTER_TABLES
+
+STATEMENT_LINES = frozenset({"cogs", "sm", "rd", "ga"})
+
+
+def is_person_row(row: dict[str, Any]) -> bool:
+    """True for a paid person. False for a one-row-per-department stub."""
+    employee_id = str(row.get("employee_id") or "").strip()
+    name = str(row.get("employee_name") or "").strip()
+    department = str(row.get("department") or "").strip()
+    if not employee_id or not department:
+        return False
+    if employee_id.upper().startswith("HC-"):
+        return False
+    if name.lower().startswith("headcount plan"):
+        return False
+    return True
+
+
+def _period(row: dict[str, Any]) -> str:
+    text = str(row.get("period") or "")[:7]
+    return text if len(text) == 7 else ""
+
+
+def person_counts_by_month(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """``{YYYY-MM: {department: people}}`` for person rows only."""
+    counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for row in rows:
+        if not is_person_row(row):
+            continue
+        period = _period(row)
+        if not period:
+            continue
+        counts[period][str(row.get("department") or "").strip()] += 1
+    return {period: dict(departments) for period, departments in counts.items()}
+
+
+def periods_on_register(rows: list[dict[str, Any]]) -> set[str]:
+    return {period for row in rows if (period := _period(row))}
+
+
+def fetch_register_rows(db: Session, organization_id: uuid.UUID) -> list[dict[str, Any]] | None:
+    """Register rows, or ``None`` when the table is not loaded."""
+    table = REGISTER_TABLES["Actual"]
+    try:
+        if not table_exists(db, table):
+            return None
+        rows = fetch_table_rows(db, table, organization_id)
+    except SQLAlchemyError:
+        db.rollback()
+        return None
+    return rows if isinstance(rows, list) else None
+
+
+def account_attributes(db: Session, organization_id: uuid.UUID) -> dict[str, dict[str, Any]]:
+    """One GL attribute set per account, so a person follows that account's statement line."""
+    try:
+        rows = fetch_gl_pl_rows(db, organization_id, "Actual")
+    except SQLAlchemyError:
+        db.rollback()
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        account = str(row.get("account_number") or "").strip()
+        if account and account not in found:
+            found[account] = row
+    return found
+
+
+def statement_line(account: str, department: str, attributes: dict[str, dict[str, Any]]) -> str | None:
+    """P&L section for one person. Unknown accounts, including ``61xx``, are not a section."""
+    meta = attributes.get(str(account or "").strip())
+    if not meta:
+        return None
+    line = classify_gl_line(
+        {
+            "statement": meta.get("statement"),
+            "statement_category": meta.get("statement_category"),
+            "category": meta.get("category"),
+            "account_group": meta.get("account_group"),
+            "mapped_line": meta.get("mapped_line"),
+            "department": department,
+        }
+    )
+    if line not in STATEMENT_LINES:
+        return None
+    return line
+
+
+def section_counts_from_rows(
+    rows: list[dict[str, Any]],
+    period: str,
+    section_id: str,
+    attributes: dict[str, dict[str, Any]],
+) -> dict[str, int]:
+    """People in ``period`` whose account maps to ``section_id``, by department."""
+    target = section_id.strip().lower()
+    key = period[:7]
+    counts: dict[str, int] = defaultdict(int)
+    for row in rows:
+        if not is_person_row(row) or _period(row) != key:
+            continue
+        department = str(row.get("department") or "").strip()
+        line = statement_line(str(row.get("gl_account") or ""), department, attributes)
+        if line == target:
+            counts[department] += 1
+    return dict(counts)
+
+
+def section_headcount(
+    db: Session,
+    organization_id: uuid.UUID,
+    period: str,
+    section_id: str,
+) -> dict[str, int] | None:
+    """Section counts for one month, including months after the close.
+
+    Closed months count the payroll register. A later month starts from the last
+    register and adds open requisitions by planned start. ``None`` only when the
+    register table is missing. An empty dict means that month has no people on
+    this section. The headcount plan and the forecast roster are not a fallback.
+    """
+    return section_counts_for_month(db, organization_id, period, section_id)
+
+
+def next_month(period: str) -> str:
+    year, month = int(period[:4]), int(period[5:7])
+    if month == 12:
+        return f"{year + 1:04d}-01"
+    return f"{year:04d}-{month + 1:02d}"
+
+
+def person_close(rows: list[dict[str, Any]]) -> str | None:
+    months = list(person_counts_by_month(rows))
+    return max(months) if months else None
+
+
+def req_is_open(row: dict[str, Any]) -> bool:
+    status = str(row.get("status") or row.get("approved_status") or "").strip().lower()
+    if status not in {"open", "approved"}:
+        return False
+    if "approved_flag" in row:
+        flag = str(row.get("approved_flag") or "").strip().lower()
+        if flag and flag not in {"yes", "y", "true", "1"}:
+            return False
+    return True
+
+
+def req_start_month(row: dict[str, Any]) -> str:
+    return str(row.get("planned_start_date") or row.get("target_hire_date") or "")[:7]
+
+
+def req_in_snapshot(row: dict[str, Any], close: str) -> bool:
+    """A row dated as a close snapshot counts only for that close."""
+    as_of = str(row.get("as_of") or "")[:7]
+    if len(as_of) == 7:
+        return as_of == close
+    period = str(row.get("period") or "")[:7]
+    start = req_start_month(row)
+    if len(period) == 7 and len(start) == 7 and period != start:
+        return period == close
+    return True
+
+
+def hires_in_month(
+    reqs: list[dict[str, Any]],
+    month: str,
+    close: str,
+    *,
+    include: Any = None,
+) -> dict[str, int]:
+    """Open roles that add a person in ``month``.
+
+    A role dated in the close month, or earlier, that is still open is hired in
+    the first month after the close. It is not counted again after that.
+    """
+    if month <= close:
+        return {}
+    first = next_month(close)
+    adds: dict[str, int] = defaultdict(int)
+    for row in reqs:
+        if not req_is_open(row) or not req_in_snapshot(row, close):
+            continue
+        if include is not None and not include(row):
+            continue
+        start = req_start_month(row)
+        department = str(row.get("department") or "").strip()
+        if len(start) != 7 or not department:
+            continue
+        if start == month or (month == first and start <= close):
+            adds[department] += 1
+    return dict(adds)
+
+
+def counts_after_close(
+    base: dict[str, int],
+    reqs: list[dict[str, Any]],
+    close: str,
+    month: str,
+    *,
+    include: Any = None,
+) -> dict[str, int]:
+    """Headcount in ``month`` from the close register plus open requisitions."""
+    if month <= close:
+        return dict(base)
+    running = dict(base)
+    cursor = next_month(close)
+    while cursor <= month:
+        for department, count in hires_in_month(reqs, cursor, close, include=include).items():
+            running[department] = running.get(department, 0) + count
+        if cursor == month:
+            break
+        cursor = next_month(cursor)
+    return running
+
+
+def fetch_open_reqs(db: Session, organization_id: uuid.UUID) -> list[dict[str, Any]]:
+    try:
+        if not table_exists(db, "actual_open_requisitions"):
+            return []
+        rows = fetch_table_rows(db, "actual_open_requisitions", organization_id)
+    except SQLAlchemyError:
+        db.rollback()
+        return []
+    return rows if isinstance(rows, list) else []
+
+
+def section_counts_for_month(
+    db: Session,
+    organization_id: uuid.UUID,
+    period: str,
+    section_id: str,
+) -> dict[str, int] | None:
+    rows = fetch_register_rows(db, organization_id)
+    if rows is None:
+        return None
+    close = person_close(rows)
+    if not close:
+        return {}
+    month = period[:7]
+    attributes = account_attributes(db, organization_id)
+    if month <= close:
+        return section_counts_from_rows(rows, month, section_id, attributes)
+    base = section_counts_from_rows(rows, close, section_id, attributes)
+
+    def on_section(row: dict[str, Any]) -> bool:
+        return statement_line(str(row.get("gl_account") or ""), str(row.get("department") or ""), attributes) == section_id.strip().lower()
+
+    return counts_after_close(base, fetch_open_reqs(db, organization_id), close, month, include=on_section)

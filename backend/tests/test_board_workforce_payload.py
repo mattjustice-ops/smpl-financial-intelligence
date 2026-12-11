@@ -335,6 +335,35 @@ def test_empty_close_month_holds_the_prior_roster_until_the_file_loads() -> None
     assert p["payroll_check"]["span"] == "2026-06 to 2026-06"
 
 
+def test_closed_months_count_the_payroll_register_and_later_months_stay_on_the_roster() -> None:
+    register = [
+        {"period": "2026-06", "employee_id": "HC-2026-06-Sales", "employee_name": "Headcount plan · Sales",
+         "department": "Sales", "gl_account": "6100"},
+        {"period": "2026-07", "employee_id": "EMP-1", "employee_name": "Ada", "department": "Sales", "gl_account": "6100"},
+        {"period": "2026-07", "employee_id": "EMP-2", "employee_name": "Bea", "department": "Sales", "gl_account": "6100"},
+        {"period": "2026-07", "employee_id": "EMP-3", "employee_name": "Cy", "department": "Customer Success", "gl_account": "5020"},
+    ]
+    p = _payload(
+        as_of_period="2026-07",
+        roster=[
+            _emp("E1", "Sales", "2025-03-01"),
+            _emp("E2", "Sales", "2026-08-01"),
+            _emp("C1", "Customer Success", "2025-01-01"),
+        ],
+        plan=[_plan("2026-08", "Sales", 9, "1", "1")],
+        register=register,
+    )
+    assert p["heads_source"] == "actual_payroll_register"
+    assert p["heads_forward_source"] == "forecast_employees"
+    assert p["heads"]["Sales"][5] is None
+    assert p["heads"]["Sales"][6] == 2
+    assert p["heads"]["Customer Success"][6] == 1
+    assert p["heads"]["Sales"][7] == 2
+    assert p["summary"]["close_hc"] == 3
+    assert p["close_headcount_tie"]["actual"] == 3
+    assert p["close_headcount_tie"]["matches"] is False
+
+
 def test_nothing_loaded_gives_empty_payload() -> None:
     p = workforce_board_payload(
         as_of_period="2026-06", roster=[], budget_roster=[], plan=[], budget_plan=[],
