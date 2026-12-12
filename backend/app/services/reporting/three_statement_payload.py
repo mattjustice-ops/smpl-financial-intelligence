@@ -639,7 +639,11 @@ def build_cash_bridge_data(
         ("cash_floor", ("cash_floor",)),
     )
     allowed = set(period_range(start_period, end_period))
+    # Prior-year collections sit on the same bridge. Actual keeps them so a year-to-date
+    # comparison can sum both windows. Budget and forecast stay on the fiscal year.
+    actual_allowed = set(period_range(f"{int(start_period[:4]) - 1}-01", end_period))
     for scenario, prefix in (("Actual", "actual"), ("Forecast", "forecast"), ("Budget", "budget")):
+        period_ok = actual_allowed if scenario == "Actual" else allowed
         rows = _read_statement_table(db, organization_id, f"{prefix}_cash_flow_bridge")
         by_period: dict[str, dict[str, float | None]] = {}
         for raw in rows:
@@ -647,7 +651,7 @@ def build_cash_bridge_data(
             if not period_raw:
                 continue
             period = to_period(str(period_raw))
-            if period not in allowed:
+            if period not in period_ok:
                 continue
             bucket: dict[str, float | None] = {}
             for dst, aliases in field_specs:

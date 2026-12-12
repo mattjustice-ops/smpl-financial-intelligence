@@ -4901,7 +4901,7 @@ function _sPipeline(el) {
   const SD = boardSalesData();
   const pipe = SD.pipeline || {};
   const fc = SD.pipeline_fc || {};
-  const loadedAct = Object.keys(pipe).filter(p=>p<=CLOSE_MONTH).sort();
+  const loadedAct = Object.keys(pipe).filter(p => p <= CLOSE_MONTH && p.slice(0, 4) === String(CLOSE_MONTH).slice(0, 4)).sort();
   const act = boardAxisThroughClose(loadedAct);
   const fcP = Object.keys(fc).filter(p=>p>CLOSE_MONTH).sort();
   const range = _sRange(loadedAct);
