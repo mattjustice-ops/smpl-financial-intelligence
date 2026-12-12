@@ -2665,10 +2665,48 @@
     return Math.round(rate) + "%";
   }
 
+  function pipelineBook() {
+    if (typeof global.boardSalesData !== "function") return {};
+    var sales = global.boardSalesData() || {};
+    return sales.pipeline || {};
+  }
+
+  function pipelineSpan(periods) {
+    var book = pipelineBook();
+    if (!periods || !periods.length) return null;
+    var created = 0;
+    var won = 0;
+    for (var index = 0; index < periods.length; index += 1) {
+      var row = book[periods[index]];
+      if (!row || row.created == null || row.won == null) return null;
+      created += Number(row.created);
+      won += Number(row.won);
+    }
+    return { created: created, won: won };
+  }
+
+  function pipelineSentence(win) {
+    var current = pipelineSpan(win.current);
+    if (!current) return "";
+    var here = spanLabel(win, "current");
+    var prior = spanLabel(win, "base") || "the prior period";
+    var base = pipelineSpan(win.base);
+    function bit(label, now, then) {
+      if (then == null) return label + " was " + moneyPhrase(now);
+      var move = Math.abs(now - then) >= 1000;
+      return label + " was " + moneyPhrase(now) + (move ? (now < then ? ", down from " : ", up from ") : ", in line with ") + moneyPhrase(then) + " in " + prior;
+    }
+    var text = "In " + here + ", " + bit("new pipeline", current.created, base && base.created);
+    text += ", and " + bit("closed won", current.won, base && base.won);
+    return text + ".";
+  }
+
   function gtmMovement(win) {
-    if (typeof global.boardGtmSummary !== "function" || !win) return "";
-    var summary = global.boardGtmSummary(win);
-    if (!summary || !summary.keys || !summary.keys.length) return "";
+    if (!win) return "";
+    var summary = typeof global.boardGtmSummary === "function" ? global.boardGtmSummary(win) : null;
+    if (!summary || !summary.keys || !summary.keys.length || summary.basePipe == null || summary.baseMqls == null) {
+      return pipelineSentence(win);
+    }
     function dollars(value) {
       if (value == null) return null;
       return summary.dollars ? Number(value) : Number(value) * 1e6;
