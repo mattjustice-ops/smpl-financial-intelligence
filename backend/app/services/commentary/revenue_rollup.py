@@ -1871,24 +1871,18 @@ def _shift_year(period: str, years: int) -> str:
     return f"{int(year) + years}-{month}"
 
 
-def _attach_customer_stock(
-    section: RevenueSectionIn,
-    db: Any,
-    org: uuid.UUID,
-    materiality: float,
-) -> RevenueSectionIn:
-    """YoY: cite ending ARR by customer against the same month last year.
+def yoy_customer_stamp(db: Any, org: uuid.UUID, period: str, materiality: float) -> dict[str, Any] | None:
+    """Year-over-year customer ending ARR. The same stamp the revenue section cites.
 
-    Year to date uses the movement trend, not this month's stock. A missing
-    side leaves the stamp empty so the sentence does not invent a customer count.
+    A missing side, or a stock that does not foot ending ARR, does not become a
+    customer count. Monthly waterfall movements are not substituted.
     """
     from app.services.commentary.customer_comparison import compare_customer_stocks
 
-    kind = (section.comparison_kind or "").strip().lower()
-    if (section.section_id or "").strip().lower() != "revenue" or kind != "yoy":
-        return section
-    period = (section.period or "").strip()[:7]
+    period = (period or "").strip()[:7]
     year_ago = _year_ago(period)
+    if not period or not year_ago:
+        return None
     book_now = _subscription_book_rows(db, org, period)
     book_then = _subscription_book_rows(db, org, year_ago)
     if book_now and book_then:
@@ -1928,10 +1922,35 @@ def _attach_customer_stock(
     if marketing:
         stamp = {**stamp, "marketing": marketing}
     if not stamp.get("customers") and not compared and not cohort and not marketing:
+        return None
+    return stamp
+
+
+def _attach_customer_stock(
+    section: RevenueSectionIn,
+    db: Any,
+    org: uuid.UUID,
+    materiality: float,
+) -> RevenueSectionIn:
+    """YoY: cite ending ARR by customer against the same month last year.
+
+    Year to date uses the movement trend, not this month's stock. A missing
+    side leaves the stamp empty so the sentence does not invent a customer count.
+    """
+    kind = (section.comparison_kind or "").strip().lower()
+    if (section.section_id or "").strip().lower() != "revenue" or kind != "yoy":
+        return section
+    period = (section.period or "").strip()[:7]
+    stamp = yoy_customer_stamp(db, org, period, materiality)
+    if not stamp:
         return section
     update: dict[str, Any] = {"customer_comparison": stamp}
     if stamp.get("customers"):
-        update["customer_arr_history"] = {"ships": True, "status": "pass", "source": source}
+        update["customer_arr_history"] = {
+            "ships": True,
+            "status": "pass",
+            "source": stamp.get("source") or "ending_arr_stock",
+        }
     return section.model_copy(update=update)
 
 
