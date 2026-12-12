@@ -3424,7 +3424,7 @@
         var nbPrior = Math.abs(dollarsM(baseBook.nb));
         var nbDelta = nb - nbPrior;
         if (Math.abs(nbDelta) >= 1000 || nb >= 1000) {
-          customerLines.push("New business ARR " + (nbDelta < 0 ? "decreased " : "increased ") + moneyPhrase(Math.abs(nbDelta)) + allowedPercent(nbDelta, nbPrior) + " from " + baseMonth + " to " + moneyPhrase(nb) + ". It counts new logos, winbacks and first-year expansion, net of first-year contraction and no-starts.");
+          customerLines.push("New business ARR " + (nbDelta < 0 ? "decreased " : "increased ") + moneyPhrase(Math.abs(nbDelta)) + allowedPercent(nbDelta, nbPrior) + " from " + baseMonth + " to " + moneyPhrase(nb) + ".");
         }
       }
       if (book.exp != null && baseBook.exp != null) {
@@ -3777,9 +3777,9 @@
       });
   }
 
-  function comparisonTakeaway(item) {
+  function comparisonTakeaway(item, options) {
     if (!item || !item.available) return item && item.note ? item.note : "";
-    var story = monthRead(item, null);
+    var story = monthRead(item, null, options);
     if (!story || !story.length) return "";
     var first = String(story[0]);
     var head = first.split("\n")[0];
@@ -3788,18 +3788,18 @@
     return first;
   }
 
-  function monthRead(item, host) {
+  function monthRead(item, host, options) {
+    options = options || (host && host._storyOptions) || {};
     var pieces = monthPieces(item, host);
     var win = windowFor(item);
     loadDiscussionEvents(win, host);
     var rows = buildIncome(item, statementOf(item, "income_statement"));
     if (!win || !rows.length) return pieces;
-    // Richer AI overview for every comparison (MoM, QoQ, YoY, YTD, Budget, Forecast).
-    // Customer/flux enrichment still only attaches for MoM/forecast single-month; others draft from statement facts.
+    // The executive tabs keep this commentary. They do not replace the opening with a second overview.
     if (win.id && win.current && win.current.length) {
-      if (host) requestPeriodOverview(item, rows, win, host);
+      if (host && !options.engineOnly) requestPeriodOverview(item, rows, win, host);
       var story = shipsToday(item, rows, win);
-      if (story.length) return applyPeriodOverview(story);
+      if (story.length) return options.engineOnly ? story : applyPeriodOverview(story);
     }
     var opening = periodHeading(win);
     var growth = growthParagraph(rows, win);
@@ -5754,7 +5754,7 @@
     } else if (options.mode === "lead") {
       body =
         '<div style="font-size:13.5px;line-height:1.6;color:var(--text);white-space:pre-wrap">' +
-        esc(comparisonTakeaway(item) || item.note || "This comparison is not loaded.") +
+        esc(comparisonTakeaway(item, options) || item.note || "This comparison is not loaded.") +
         "</div>" +
         '<button type="button" data-open-discussion="' +
         esc(item.id) +
@@ -6156,6 +6156,33 @@
       });
   }
 
+  function boardCompanyBrief() {
+    var item = comparison();
+    if (!item || !item.available) return null;
+    var bodies = {};
+    (monthRead(item, null, { engineOnly: true }) || []).forEach(function (block) {
+      var text = String(block || "");
+      var split = text.indexOf("\n");
+      if (split < 0) return;
+      bodies[text.slice(0, split)] = text.slice(split + 1);
+    });
+    function take(name) {
+      return firstSentence(bodies[name] || "");
+    }
+    var drivers = [];
+    var risks = [];
+    [take("ARR and customers"), take("Revenue"), take("Retention"), take("Spending and profit"), take("Go to market")].filter(Boolean).forEach(function (sentence) {
+      var costUp = /decreased|declined| grew |higher operating expenses/.test(sentence) && !/^Churn was/.test(sentence);
+      (costUp ? risks : drivers).push(sentence);
+    });
+    return {
+      drivers: drivers,
+      risks: risks,
+      actions: [take("Cash"), take("Workforce")].filter(Boolean),
+    };
+  }
+
+  global.boardCompanyBrief = boardCompanyBrief;
   global.boardMountStatementStory = mount;
   global.boardDownloadStatementStory = download;
   global.boardStatementReviewOpenCount = openCount;
