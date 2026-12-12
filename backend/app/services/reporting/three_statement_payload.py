@@ -279,17 +279,6 @@ _OPPORTUNITY_METRIC = {
     "churn": "arr_churn",
     "reactivation": "arr_react",
 }
-# A renewal keeps the same ARR. It is already in the open subscriptions, so it is not a movement and not a gap.
-_FLAT_OPPORTUNITY_TYPES = frozenset({"renewal", "renewed"})
-
-
-def _month_end(period: str) -> str:
-    import calendar
-
-    year, month = int(period[:4]), int(period[5:7])
-    return f"{period}-{calendar.monthrange(year, month)[1]:02d}"
-
-
 def _assemble_actual_arr(
     movements: dict[str, dict[str, float]],
     unmapped: dict[str, float],
@@ -337,93 +326,15 @@ def _assemble_actual_arr(
 
 
 def actual_arr_by_period(db: Session, organization_id: uuid.UUID) -> dict[str, dict[str, float | None]]:
-    """Actual ARR by month from ``actual_opportunities`` and ``actual_subscriptions``."""
-    import json
+    """Actual ARR by month from the waterfall the close wrote.
 
-    org = str(organization_id)
-    movements: dict[str, dict[str, float]] = {}
-    unmapped: dict[str, float] = {}
-    if table_exists(db, "actual_opportunities"):
-        for period, otype, amount in db.execute(
-            text(
-                """
-                select left(cast(period as text), 7),
-                       lower(trim(coalesce(opportunity_type, ''))),
-                       coalesce(sum(cast(nullif(cast(amount_arr as text), '') as numeric)), 0)
-                from actual_opportunities
-                where organization_id = :org
-                group by 1, 2
-                """
-            ),
-            {"org": org},
-        ):
-            if not period:
-                continue
-            value = float(amount or 0)
-            otype = str(otype or "")
-            if otype in _FLAT_OPPORTUNITY_TYPES:
-                continue
-            metric = _OPPORTUNITY_METRIC.get(otype)
-            if metric is None:
-                if abs(value) >= 0.005:
-                    unmapped[str(period)] = unmapped.get(str(period), 0.0) + value
-                continue
-            movements.setdefault(str(period), {})[metric] = value
-
-    endings: dict[str, float] = {}
-    if table_exists(db, "actual_subscriptions"):
-        bounds = db.execute(
-            text(
-                """
-                select min(left(contract_start_date::text, 7)),
-                       max(left(coalesce(nullif(contract_end_date::text, ''), contract_start_date::text), 7))
-                from actual_subscriptions
-                where organization_id = :org
-                """
-            ),
-            {"org": org},
-        ).one()
-        first, last = bounds[0], bounds[1]
-        if first and last and len(str(first)) == 7 and len(str(last)) == 7:
-            ends = [
-                {"period": period, "month_end": _month_end(period)}
-                for period in period_range(str(first), str(last))
-            ]
-            for period, amount in db.execute(
-                text(
-                    """
-                    select e.period, coalesce(sum(cast(s.current_arr as numeric)), 0)
-                    from json_to_recordset(cast(:ends as json)) as e(period text, month_end text)
-                    join actual_subscriptions s
-                      on s.organization_id = :org
-                     and left(s.contract_start_date::text, 10) <= e.month_end
-                     and (
-                        s.contract_end_date is null
-                        or s.contract_end_date::text = ''
-                        or left(s.contract_end_date::text, 10) >= e.month_end
-                     )
-                    group by e.period
-                    """
-                ),
-                {"org": org, "ends": json.dumps(ends)},
-            ):
-                endings[str(period)] = float(amount or 0)
-    if table_exists(db, "actual_customer_arr_history"):
-        for period, amount in db.execute(
-            text(
-                """
-                select left(period::text, 7),
-                       coalesce(sum(cast(nullif(ending_arr::text, '') as numeric)), 0)
-                from actual_customer_arr_history
-                where organization_id = :org
-                group by 1
-                """
-            ),
-            {"org": org},
-        ):
-            if period and str(period) not in endings:
-                endings[str(period)] = float(amount or 0)
-    return _assemble_actual_arr(movements, unmapped, endings)
+    The opportunities are added once, when the close builds ``actual_mrr_waterfall``.
+    The board, the history, retention, and the forecast handoff read that table.
+    Budget and forecast read their own waterfall tables the same way.
+    """
+    return _aggregate_mrr_by_period(
+        _read_statement_table(db, organization_id, "actual_mrr_waterfall")
+    )
 
 
 def _aggregate_mrr_by_period(rows: list[dict[str, Any]]) -> dict[str, dict[str, float | None]]:
@@ -550,12 +461,9 @@ def build_arr_waterfall_table(
     start_period: str,
     end_period: str,
 ) -> dict[str, list[float | None]]:
-    """Board ARR table. Actual months sum the opportunities and the subscriptions open at
-    month-end. Later months are the forecast movements rolled from that close.
-
-    ``Unmapped`` and ``Tie gap`` are present when an actual month has a deal with no
-    movement type, or the open subscriptions do not equal the prior book plus the named
-    movements. ``Budget_<row>`` rows carry the loaded Budget file.
+    """Board ARR table. Actual months are the waterfall the close wrote. Later months
+    are the forecast waterfall rolled from that close. ``Budget_<row>`` rows are the
+    budget waterfall.
     """
     periods = period_range(start_period, end_period)
     actual_mrr = actual_arr_by_period(db, organization_id)
@@ -912,17 +820,14 @@ def build_retention_block(
     start_period: str,
     end_period: str,
 ) -> dict[str, dict[str, dict[str, float | None]]]:
-    """Monthly NRR and GRR. Actual sums the opportunities. Forecast and Budget use their loaded files.
+    """Monthly NRR and GRR. Actual, Forecast, and Budget each use their own waterfall.
 
     Actual runs through ``as_of``, Forecast after it, Budget the whole range. A month whose
     movements are not loaded is absent.
     """
     out: dict[str, dict[str, dict[str, float | None]]] = {}
-    actual_detail = actual_arr_by_period(db, organization_id)
     for scenario, table in RETENTION_TABLES:
-        by_period = actual_detail if scenario == "Actual" else _aggregate_mrr_by_period(
-            _read_statement_table(db, organization_id, table)
-        )
+        by_period = _aggregate_mrr_by_period(_read_statement_table(db, organization_id, table))
         rows: dict[str, dict[str, float | None]] = {}
         for period in period_range(start_period, end_period):
             if (scenario == "Actual" and period > as_of) or (scenario == "Forecast" and period <= as_of):
