@@ -1456,6 +1456,29 @@ def build_outlook_api_payload(
     except Exception:
         logging.getLogger(__name__).exception("statement commentary skipped for %s", as_of)
         commentary = None
+    if commentary:
+        try:
+            from app.services.commentary.comparison_sources import attach_comparison_sources
+
+            attach_comparison_sources(
+                commentary,
+                ts=outlook.get("TS_DATA"),
+                history=outlook.get("HISTORY"),
+                workforce=workforce,
+                waterfalls={
+                    "Actual": actual_arr_by_period(db, organization_id),
+                    "Budget": _aggregate_mrr_by_period(
+                        _read_statement_table(db, organization_id, "budget_mrr_waterfall")
+                    ),
+                    "Forecast": _aggregate_mrr_by_period(
+                        _read_statement_table(db, organization_id, "forecast_mrr_waterfall")
+                    ),
+                },
+                db=db,
+                organization_id=organization_id,
+            )
+        except Exception:
+            logging.getLogger(__name__).exception("comparison sources skipped for %s", as_of)
 
     ts = outlook.get("TS_DATA") if isinstance(outlook.get("TS_DATA"), dict) else {}
     open_periods = [p for p in (close_periods or []) if p > as_of] or [

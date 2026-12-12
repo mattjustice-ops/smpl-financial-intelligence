@@ -2969,7 +2969,7 @@
     return lead + "." + (detail ? " " + detail : "") + " " + method;
   }
 
-  function workforceSentence(win, book, baseBook, month, baseMonth) {
+  function workforceSentence(win, book, baseBook, month, baseMonth, sourced) {
     var current = null;
     var prior = null;
     if (typeof global.boardWorkforce === "function" && win.base && win.base.length) {
@@ -2984,6 +2984,10 @@
       }
       current = at(win.current[win.current.length - 1], heads);
       prior = at(win.base[win.base.length - 1], priorHeads);
+    }
+    if (sourced && sourced.current != null) {
+      current = sourced.current;
+      prior = sourced.prior == null ? null : sourced.prior;
     }
     var bits = [];
     if (current != null && prior != null && current !== prior) {
@@ -3361,6 +3365,34 @@
     return overviewSentences(netNewArrBridge(input));
   }
 
+  function bridgeFromSources(win, arr) {
+    function side(block) {
+      if (!block || block.opening == null || block.ending == null) return null;
+      return {
+        opening: Number(block.opening),
+        ending: Number(block.ending),
+        components: {
+          new_business: Number(block.new_business),
+          expansion: Number(block.expansion),
+          contraction: Number(block.contraction),
+          churn: Number(block.churn),
+          reactivation: Number(block.reactivation || 0),
+        },
+      };
+    }
+    var current = side(arr && arr.current);
+    var prior = side(arr && arr.base);
+    if (!current || !prior) return "";
+    return overviewSentences(netNewArrBridge({
+      comparison: { current: spanLabel(win, "current"), prior: spanLabel(win, "base") },
+      current: current.components,
+      prior: prior.components,
+      ending_arr: { current: current.ending, prior: current.opening },
+      opening_arr_prior: prior.opening,
+      prior_ending: prior.ending,
+    }));
+  }
+
   function firstSentence(text) {
     var value = String(text || "");
     var current = "";
@@ -3457,6 +3489,20 @@
     return inChart ? arrWindow(periods) : null;
   }
 
+  function sourceBook(side) {
+    if (!side) return null;
+    function millions(value) { return value == null ? null : Number(value) / 1e6; }
+    return {
+      bop: millions(side.opening),
+      eop: millions(side.ending),
+      nb: millions(side.new_business),
+      exp: millions(side.expansion),
+      react: millions(side.reactivation),
+      con: millions(side.contraction),
+      churn: millions(side.churn),
+    };
+  }
+
   function shipsToday(item, rows, win) {
     var month = spanLabel(win, "current");
     var baseMonth = (win.id === "budget" || win.id === "forecast") ? comparisonName(win) : spanLabel(win, "base");
@@ -3466,16 +3512,33 @@
     var ebitda = anyRow(rows, "ebitda");
     var gross = anyRow(rows, "gross_profit");
     var opex = anyRow(rows, "total_opex");
-    var book = movementBook(win.current, win, "Actual");
-    var baseScenario = win.id === "budget" ? "Budget" : win.id === "forecast" ? "Forecast" : "Actual";
-    var baseBook = movementBook(win.base, win, baseScenario);
-    var overviewLead = arrBridgeSentence(win);
+    var sources = item && item.sources;
+    var sourcedArr = sources && sources.arr;
+    var book;
+    var baseBook;
+    if (sourcedArr && win.id !== "yoy") {
+      book = sourceBook(sourcedArr.current);
+      baseBook = sourceBook(sourcedArr.base);
+    } else if (sources && win.id === "yoy") {
+      book = null;
+      baseBook = null;
+    } else {
+      book = movementBook(win.current, win, "Actual");
+      var baseScenario = win.id === "budget" ? "Budget" : win.id === "forecast" ? "Forecast" : "Actual";
+      baseBook = movementBook(win.base, win, baseScenario);
+    }
+    var overviewLead = sources && sources.arr && sources.arr.current && sources.arr.base
+      ? bridgeFromSources(win, sources.arr)
+      : arrBridgeSentence(win);
     var cashLine = lineById((((statementOf(item, "balance_sheet") || {}).lines) || []), "cash");
     var cfoLine = lineById((((statementOf(item, "cash_flow") || {}).lines) || []), "cfo");
 
     var events = storedCustomerEvents(win);
     var nameCustomers = win.id === "mom" && win.current.length === 1;
-    if (book && baseBook) {
+    if (sources && sources.customer_story && win.id === "yoy") {
+      headlines.push(firstSentence(sources.customer_story));
+      paragraphs.push(sectionBlock("ARR and customers", sources.customer_story));
+    } else if (book && baseBook) {
       var customerLines = [];
       if (book.nb != null && baseBook.nb != null) {
         var nb = Math.abs(dollarsM(book.nb));
@@ -3572,6 +3635,7 @@
       }
       revenueSentences.push(grossText + ".");
     }
+    if (sources && sources.path_story) revenueSentences.push(sources.path_story);
     if (revenueSentences.length) {
       headlines.push(firstSentence(revenueSentences.join(" ")));
       paragraphs.push(sectionBlock("Revenue", revenueSentences.join(" ")));
@@ -3688,7 +3752,7 @@
       headlines.push(firstSentence(market));
       paragraphs.push(sectionBlock("Go to market", market));
     }
-    var workforce = workforceSentence(win, book, baseBook, month, baseMonth);
+    var workforce = workforceSentence(win, book, baseBook, month, baseMonth, sources && sources.headcount);
     if (workforce) {
       headlines.push(firstSentence(workforce));
       paragraphs.push(sectionBlock("Workforce", workforce));

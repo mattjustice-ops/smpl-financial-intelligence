@@ -138,6 +138,25 @@ def quarter_label(period: str) -> str:
     return f"Q{(month - 1) // 3 + 1} {year}"
 
 
+def comparison_windows(close: str) -> list[tuple[str, list[str], list[str], str, bool]]:
+    """Each discussion comparison: id, current periods, base periods, base scenario, account detail.
+
+    Forecast is included. The caller still omits its statements when no forecast is loaded.
+    """
+    prior = shift_month(close, -1)
+    year_ago = shift_month(close, -12)
+    this_quarter = quarter_months(close)
+    last_quarter = quarter_months(shift_month(this_quarter[0], -1))
+    return [
+        ("mom", [close], [prior], "Actual", True),
+        ("qoq", this_quarter, last_quarter, "Actual", False),
+        ("yoy", [close], [year_ago], "Actual", False),
+        ("ytd", _year_to_date(close), _year_to_date(year_ago), "Actual", False),
+        ("budget", [close], [close], "Budget", True),
+        ("forecast", [close], [close], "Forecast", False),
+    ]
+
+
 def money(amount: float) -> str:
     sign = "-" if amount < 0 else ""
     return f"{sign}${abs(amount):,.2f}"
@@ -869,33 +888,11 @@ def build_statement_commentary(
 ) -> dict[str, Any]:
     """Comparisons for one close month. Blank means the amount is not loaded."""
     books = ts or {}
-    prior = shift_month(close, -1)
-    this_quarter = quarter_months(close)
-    last_quarter = quarter_months(shift_month(this_quarter[0], -1))
-    year_ago = shift_month(close, -12)
-    specs = (
-        ("mom", comparison_label("mom", close), [close], [prior], "Actual", True),
-        (
-            "qoq",
-            comparison_label("qoq", close),
-            this_quarter,
-            last_quarter,
-            "Actual",
-            False,
-        ),
-        ("yoy", comparison_label("yoy", close), [close], [year_ago], "Actual", False),
-        (
-            "ytd",
-            comparison_label("ytd", close),
-            _year_to_date(close),
-            _year_to_date(year_ago),
-            "Actual",
-            False,
-        ),
-        ("budget", comparison_label("budget", close), [close], [close], "Budget", True),
-    )
     comparisons: list[dict[str, Any]] = []
-    for comparison_id, label, current_periods, base_periods, scenario, detail in specs:
+    for comparison_id, current_periods, base_periods, scenario, detail in comparison_windows(close):
+        if comparison_id == "forecast":
+            continue
+        label = comparison_label(comparison_id, close)
         statements = _comparison_statements(
             comparison=comparison_id,
             ts=books,
