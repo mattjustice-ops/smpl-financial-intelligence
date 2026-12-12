@@ -359,7 +359,11 @@ context.SMPL_CUSTOMER_EVENTS = [
   { bucket: "Expansion", customer: "Evergreen Solutions 603", amount: 197020, others: 8, others_amount: 278360, outcome: "occurred" },
   { bucket: "Churn", customer: "Evergreen Analytics 595", amount: 13091, others: 0, others_amount: 0, outcome: "occurred" },
 ];
-context.fetch = function () { return new Promise(function () {}); };
+let overviewCalls = 0;
+context.fetch = function (url) {
+  if (String(url).includes("period-overview")) overviewCalls += 1;
+  return new Promise(function () {});
+};
 context.TS_DATA = {
   Actual: {
     is: {
@@ -397,8 +401,14 @@ context.boardWaterfallMonthM = function (table, monthIdx) {
 context.boardExecKpis = function () { return { nrr: 1.007 }; };
 context.boardWorkforce = function () { return { heads_total: [0, 0, 0, 0, 220, 222] }; };
 const monthHost = { innerHTML: "", setAttribute() {}, querySelectorAll() { return []; }, querySelector() { return null; } };
-context.boardMountStatementStory(monthHost, { mode: "read" });
+context.boardMountStatementStory(monthHost, { mode: "read", engineOnly: true });
 const monthText = monthHost.innerHTML.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+assert(overviewCalls === 0, "the executive discussion does not ask for a second overview");
+const brief = context.boardCompanyBrief();
+assert(brief && brief.drivers.join(" ").includes("Revenue increased"), JSON.stringify(brief));
+assert(brief.risks.join(" ").includes("New business ARR decreased"), JSON.stringify(brief));
+assert(brief.risks.join(" ").includes("Operating expenses grew"), JSON.stringify(brief));
+assert(!brief.actions.join(" ").includes("Review the"), JSON.stringify(brief));
 assert(monthText.includes("Overview"), monthText);
 assert(monthText.includes("In June, ARR grew $1.25M to $81.72M, compared with May's $1.17M gain. Lower churn more than offset slower new business and expansion."), monthText);
 const overviewHtml = (monthHost.innerHTML.match(/<p class="disc-overview"[^>]*>([^<]*)<\/p>/) || [])[1] || "";

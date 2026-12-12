@@ -633,7 +633,7 @@ function renderDiscussion(area) {
     '<div class="slide-sub">The executive summary from the Reporting Engine · ' + stamp + '</div>' +
     '<div id="discussionStory"></div></div>';
   if (window.boardMountStatementStory) {
-    boardMountStatementStory(document.getElementById('discussionStory'), {mode:'read'});
+    boardMountStatementStory(document.getElementById('discussionStory'), {mode:'read', engineOnly:true});
   }
 }
 
@@ -691,6 +691,12 @@ function renderExec(area) {
   const drivers = k.drivers || [];
   const nnRoot = fM1(k.nn);
   const execFind = boardExecFindings(k);
+  const brief = typeof boardCompanyBrief === 'function' ? boardCompanyBrief() : null;
+  if (brief) {
+    if (brief.drivers.length) execFind.drivers = brief.drivers;
+    if (brief.risks.length) execFind.risks = brief.risks;
+    if (brief.actions.length) execFind.actions = brief.actions;
+  }
   const execWf = typeof boardWaterfallMonthM === 'function' && typeof boardWfTable === 'function' ? boardWaterfallMonthM(boardWfTable(), k.idx) : null;
   const nnVarLbl = k.nnVar != null ? fV1(k.nnVar) + ' vs bud' : '—';
   const nnVarClr = k.nnVar != null && k.nnVar < 0 ? 'var(--red)' : 'var(--teal)';
@@ -916,7 +922,7 @@ function renderExec(area) {
   </div>
 
 </div>`;
-  if (window.boardMountStatementStory) boardMountStatementStory(document.getElementById('execStory'), {mode:'lead'});
+  if (window.boardMountStatementStory) boardMountStatementStory(document.getElementById('execStory'), {mode:'lead', engineOnly:true});
 }
 
 // ─── ARR ──────────────────────────────────────────────────────────────────
