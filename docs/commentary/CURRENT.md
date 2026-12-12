@@ -1,9 +1,9 @@
 # Active commentary spine rung
 
-**Current branch to build:** `spine/m2-g9-multi-comparison`
+**Current branch:** `spine/m2-g9-multi-comparison` is closed. Next, not started: `spine/m2-g10-exec-tabs`.
 
-**Status:** Milestone 2, goal 9 (multi-comparison) — **Active.**  
-`spine/m2-g8-review-queue` is done (merged). Missing feeds and tie breaks are on the reporting screen. The screen does not ask an owner.
+**Status:** Milestone 2, goal 9 (multi-comparison) — **Done.** Merged [#753](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/753), [#754](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/754), and [#756](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/756).  
+`spine/m2-g8-review-queue` is done (merged). Missing feeds and tie breaks are on the reporting screen. The screen does not ask an owner. The executive tabs are the next rung. They are not started.
 
 **M1 baseline (compare here as M2 progresses):** [baselines/m1-campfire-floor/](baselines/m1-campfire-floor/README.md) — July live Why + gate fixture paragraphs frozen at [#720](https://github.com/mattjustice-ops/smpl-financial-intelligence/pull/720).
 
