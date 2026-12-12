@@ -2720,7 +2720,7 @@
     var nb = summary.nb == null ? null : Number(summary.nb);
     if (nb != null && won != null && Math.abs(nb - won) >= 1000) {
       var gap = nb - won;
-      method.push("Channel closed won counts new business deals booked, so it was " + moneyPhrase(Math.abs(gap)) + (gap > 0 ? " below" : " above") + " new business ARR, which also counts the wider first-year activity defined above.");
+      method.push("Channel closed won counts new business deals booked, so it was " + moneyPhrase(Math.abs(gap)) + (gap > 0 ? " below" : " above") + " new business ARR.");
     }
     if (summary.conv != null) {
       method.push("The MQL-to-opportunity rate was " + gtmPercent(summary.conv * 100) + " for the company; every channel uses that rate until customer data carries one of its own.");
@@ -2973,15 +2973,17 @@
     var current = null;
     var prior = null;
     if (typeof global.boardWorkforce === "function" && win.base && win.base.length) {
-      var heads = (global.boardWorkforce() || {}).heads_total || [];
+      var workforce = global.boardWorkforce() || {};
+      var heads = workforce.heads_total || [];
+      var priorHeads = win.id === "budget" ? (workforce.heads_budget_total || []) : heads;
       var closeYear = String(global.CLOSE_MONTH || "").slice(0, 4);
-      function at(period) {
+      function at(period, list) {
         if (!period || String(period).slice(0, 4) !== closeYear) return null;
         var index = parseInt(String(period).slice(5, 7), 10) - 1;
-        return heads[index] != null ? heads[index] : null;
+        return list[index] != null ? list[index] : null;
       }
-      current = at(win.current[win.current.length - 1]);
-      prior = at(win.base[win.base.length - 1]);
+      current = at(win.current[win.current.length - 1], heads);
+      prior = at(win.base[win.base.length - 1], priorHeads);
     }
     var bits = [];
     if (current != null && prior != null && current !== prior) {
@@ -3073,7 +3075,39 @@
     };
   }
 
-  function waterfallSide(periods, win) {
+  function scenarioWaterfallDollars(period, scenario) {
+    if (scenario !== "Budget" && scenario !== "Forecast") return null;
+    if (typeof global.boardWfTable !== "function") return null;
+    var wf = global.boardWfTable();
+    if (!wf) return null;
+    var idx = parseInt(String(period).slice(5, 7), 10) - 1;
+    if (!(idx >= 0)) return null;
+    var prefix = scenario + "_";
+    function read(label) {
+      var row = wf[prefix + String(label).replace(/ /g, "_")];
+      return row && row[idx] != null ? Number(row[idx]) : null;
+    }
+    var bop = read("Beginning");
+    var eop = read("Ending");
+    var nb = read("New Business");
+    var exp = read("Expansion");
+    var churn = read("Churn");
+    var con = read("Contraction");
+    if (bop == null || eop == null || nb == null || exp == null || churn == null || con == null) return null;
+    var react = read("Reactivation");
+    return {
+      bop: Math.round(bop),
+      eop: Math.round(eop),
+      nb: Math.round(nb),
+      exp: Math.round(exp),
+      react: react == null ? 0 : Math.round(react),
+      churn: Math.abs(Math.round(churn)),
+      con: Math.abs(Math.round(con)),
+    };
+  }
+
+  function waterfallSide(periods, win, scenario) {
+    scenario = scenario || "Actual";
     var year = String((win.current && win.current[win.current.length - 1]) || "").slice(0, 4);
     var components = { new_business: 0, expansion: 0, contraction: 0, churn: 0, reactivation: 0 };
     var opening = null;
@@ -3082,7 +3116,9 @@
     if (!list.length || !year) return null;
     for (var i = 0; i < list.length; i++) {
       var period = String(list[i]);
-      var month = period.slice(0, 4) === year ? chartWaterfallDollars(period) : historyWaterfallDollars(period);
+      var month = scenario === "Actual"
+        ? (period.slice(0, 4) === year ? chartWaterfallDollars(period) : historyWaterfallDollars(period))
+        : scenarioWaterfallDollars(period, scenario);
       if (!month) return null;
       if (opening == null) opening = month.bop;
       ending = month.eop;
@@ -3400,17 +3436,39 @@
     }).join("");
   }
 
+  function movementBook(periods, win, scenario) {
+    scenario = scenario || "Actual";
+    var side = waterfallSide(periods, win, scenario);
+    if (side) {
+      function millions(value) { return value == null ? null : value / 1e6; }
+      return {
+        bop: millions(side.opening),
+        eop: millions(side.ending),
+        nb: millions(side.components.new_business),
+        exp: millions(side.components.expansion),
+        react: millions(side.components.reactivation),
+        con: millions(side.components.contraction),
+        churn: millions(side.components.churn),
+      };
+    }
+    if (scenario !== "Actual") return null;
+    var chartYear = String((win && win.current && win.current[win.current.length - 1]) || "").slice(0, 4);
+    var inChart = chartYear && (periods || []).every(function (period) { return String(period).slice(0, 4) === chartYear; });
+    return inChart ? arrWindow(periods) : null;
+  }
+
   function shipsToday(item, rows, win) {
     var month = spanLabel(win, "current");
-    var baseMonth = spanLabel(win, "base");
+    var baseMonth = (win.id === "budget" || win.id === "forecast") ? comparisonName(win) : spanLabel(win, "base");
     var paragraphs = [];
     var headlines = [];
     var revenue = anyRow(rows, "revenue");
     var ebitda = anyRow(rows, "ebitda");
     var gross = anyRow(rows, "gross_profit");
     var opex = anyRow(rows, "total_opex");
-    var book = arrWindow(win.current);
-    var baseBook = arrWindow(win.base);
+    var book = movementBook(win.current, win, "Actual");
+    var baseScenario = win.id === "budget" ? "Budget" : win.id === "forecast" ? "Forecast" : "Actual";
+    var baseBook = movementBook(win.base, win, baseScenario);
     var overviewLead = arrBridgeSentence(win);
     var cashLine = lineById((((statementOf(item, "balance_sheet") || {}).lines) || []), "cash");
     var cfoLine = lineById((((statementOf(item, "cash_flow") || {}).lines) || []), "cfo");
@@ -3423,7 +3481,9 @@
         var nb = Math.abs(dollarsM(book.nb));
         var nbPrior = Math.abs(dollarsM(baseBook.nb));
         var nbDelta = nb - nbPrior;
-        if (Math.abs(nbDelta) >= 1000 || nb >= 1000) {
+        if (Math.abs(nbDelta) < 1000 && (nb >= 1000 || nbPrior >= 1000)) {
+          customerLines.push("New business ARR was " + moneyPhrase(nb) + ", in line with " + baseMonth + ".");
+        } else if (Math.abs(nbDelta) >= 1000) {
           customerLines.push("New business ARR " + (nbDelta < 0 ? "decreased " : "increased ") + moneyPhrase(Math.abs(nbDelta)) + allowedPercent(nbDelta, nbPrior) + " from " + baseMonth + " to " + moneyPhrase(nb) + ".");
         }
       }
@@ -3431,7 +3491,9 @@
         var exp = Math.abs(dollarsM(book.exp));
         var expPrior = Math.abs(dollarsM(baseBook.exp));
         var expDelta = exp - expPrior;
-        if (Math.abs(expDelta) >= 1000 || exp >= 1000) {
+        if (Math.abs(expDelta) < 1000 && (exp >= 1000 || expPrior >= 1000)) {
+          customerLines.push("Expansion ARR from existing customers was " + moneyPhrase(exp) + ", in line with " + baseMonth + ".");
+        } else if (Math.abs(expDelta) >= 1000) {
           var expansion = "Expansion ARR from existing customers was " + (expDelta < 0 ? "down " : "up ") + moneyPhrase(Math.abs(expDelta)) + allowedPercent(expDelta, expPrior) + " at " + moneyPhrase(exp) + ".";
           if (nameCustomers) {
             var customers = namedCustomerPhrase(eventFor(events, "Expansion"), "expansion", exp, month);
@@ -3449,7 +3511,9 @@
         var churn = Math.abs(dollarsM(book.churn));
         var churnPrior = Math.abs(dollarsM(baseBook.churn));
         var churnDelta = churn - churnPrior;
-        if (Math.abs(churnDelta) >= 1000 || churn >= 1000) {
+        if (Math.abs(churnDelta) < 1000 && (churn >= 1000 || churnPrior >= 1000)) {
+          retention.push("Churn was " + moneyPhrase(churn) + " in " + month + ", in line with " + baseMonth);
+        } else if (Math.abs(churnDelta) >= 1000) {
           var churnText = "Churn was " + moneyPhrase(churn) + " in " + month;
           if (nameCustomers) {
             var churnCustomers = namedCustomerPhrase(eventFor(events, "Churn"), "churn", churn, month);
@@ -3464,7 +3528,9 @@
         var contractionPrior = Math.abs(dollarsM(baseBook.con));
         var contractionDelta = contraction - contractionPrior;
         if (Math.abs(contractionDelta) >= 1000) {
-          retention.push("contraction " + (contractionDelta < 0 ? "decreased " : "increased ") + moneyPhrase(Math.abs(contractionDelta)) + " to " + moneyPhrase(contraction));
+          var contractionText = "contraction " + (contractionDelta < 0 ? "decreased " : "increased ") + moneyPhrase(Math.abs(contractionDelta));
+          if (contraction >= 1000) contractionText += " to " + moneyPhrase(contraction);
+          retention.push(contractionText);
         }
       }
       if (retention.length) paragraphs.push(sectionBlock("Retention", retention.join(", and ") + "."));
