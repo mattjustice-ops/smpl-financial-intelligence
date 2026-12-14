@@ -2,7 +2,7 @@
 
 Living list of holes, deferred work, and known data debt.  
 **Rule:** Platform stays honest. Data fixes happen later unless Matt prioritizes them.  
-Last updated: **2026-12-08**.
+Last updated: **2026-12-14**.
 
 ---
 
@@ -27,6 +27,7 @@ Last updated: **2026-12-08**.
 | D5 | Opening ARR **$52.0M** documentation | Data / docs | Still **unconfirmed** whether documented like $75M. |
 | D6 | Commission Actual ASC 340-40 completeness | DW | Budget path richer than Actual verification; no DW audit yet (deferred with Forecast work). |
 | D7 | Loan schedule / full asset register completeness | DW | **Unconfirmed** vs journal progress Oct 15. |
+| D8 | **Channel pipeline, closed won, and MQLs are loaded for July 2026 only** | DW / `actual_marketing_pipeline` | July is $3.08M pipeline, $914.04k closed won, 348 MQLs, 86 opportunities, across 11 channels. No earlier actual month is in that file. Year-to-date pipeline uses the pipeline waterfall. Do not repeat July's MQLs as the year. |
 
 ---
 
@@ -34,7 +35,7 @@ Last updated: **2026-12-08**.
 
 | ID | Item | When |
 |---|---|---|
-| F1 | Commentary **M2** climb (`CURRENT.md`) | Active now |
+| F1 | Commentary **M2** board climb is paused after goal 10 (`CURRENT.md`). Deck is G11, workbook is G12, gate is G13. | When the climb resumes |
 | F2 | **Forecast engine** must **generate** commission (and related) DW outputs from forecasted bookings / pipeline / quotas; simpler OK | **After M2** |
 | F3 | Inventory what a **new forecast version** exports/creates into DW | With F2 |
 | F4 | Update `COMMISSION_CAPITALIZATION_DESIGN.md` status header (stale “nothing built”) | With DOC_STATUS / Part 2 hygiene |

@@ -2,7 +2,7 @@
 
 **Branch that closes the spine:** `spine/m2-g13-product-gate`
 
-This file is the acceptance stub. Fill checks as M2 rungs land. The MD&A deck is G11 and the variance workbook is G12; this gate checks them.
+The board commentary climb is paused after goal 10. This gate is not green. The MD&A deck is G11 and the variance workbook is G12; this gate checks them when the climb resumes.
 
 ## Product done-when (two closes)
 

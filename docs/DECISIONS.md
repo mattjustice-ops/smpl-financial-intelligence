@@ -36,6 +36,7 @@ Source pack: principles-layer handoff Part 1 (2026-10-05→15) + Part 1B (throug
 | 2026-12-09 | Extra ledger batches are folded into the original month. The month total does not change. | Actual, budget, and forecast each had later edits sitting beside the original lines. The board was already adding them. | A second labeled copy of the same month |
 | 2026-12-10 | Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped. | A file load was rebuilding ARR, deferred revenue, the cash bridge, and the insight packs before the operator said the load was finished. | Building the close on every CSV and every API load |
 | 2026-12-10 | Accrued expenses (2050) are a liability. | The account is already on the file. The balance sheet was dropping that credit, so a file that sums to zero still showed Does not tie. | A formula that invents the other side of a revenue or expense change |
+| 2026-12-14 | Board commentary pauses after goal 10. Executive tabs use the reporting sources. The MD&A deck, the variance workbook, and the product gate wait until the climb is picked up. | The board the customer sits in is the commentary product for now. The deck and the workbook are a later leave-behind, not a second story. | Treating G11–G13 as part of the current climb |
 
 ## Owner conflict resolutions (2026-12-07) — index
 
