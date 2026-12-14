@@ -223,7 +223,9 @@ def _path_story(
             sentence = seasonality_sentence(described, money)
             if sentence:
                 bits.append(sentence)
-    return " ".join(bits)
+    if not bits:
+        return ""
+    return ". ".join(bits) + "."
 
 
 def _movement_drivers(current: dict, base: dict) -> list[dict[str, float | str]]:

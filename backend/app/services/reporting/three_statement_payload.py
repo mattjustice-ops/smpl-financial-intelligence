@@ -236,6 +236,17 @@ def _row_field_value(raw: dict[str, Any], *aliases: str) -> float | None:
     return None
 
 
+def _loaded_collections(raw: dict[str, Any]) -> float | None:
+    """A blank collections month stays blank. The invoice column's zero is not a loaded month."""
+    primary = _row_field_value(raw, "cash_collections", "collections")
+    if primary is not None:
+        return primary
+    invoice = _row_field_value(raw, "cash_collections_from_invoices")
+    if invoice is None or invoice == 0:
+        return None
+    return invoice
+
+
 def _period_dict_from_field_specs(
     rows: list[dict[str, Any]],
     field_specs: tuple[tuple[str, tuple[str, ...]], ...],
@@ -655,7 +666,7 @@ def build_cash_bridge_data(
                 continue
             bucket: dict[str, float | None] = {}
             for dst, aliases in field_specs:
-                val = _row_field_value(raw, *aliases)
+                val = _loaded_collections(raw) if dst == "collections" else _row_field_value(raw, *aliases)
                 if val is not None:
                     bucket[dst] = val
             if bucket:

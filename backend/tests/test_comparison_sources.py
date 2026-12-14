@@ -76,4 +76,5 @@ def test_year_over_year_keeps_the_customer_story_beside_the_waterfall():
     assert "customer_story" not in by_id["budget"]
     assert by_id["budget"]["headcount"]["prior"] == 210
     assert by_id["mom"]["arr"]["base"]["new_business"] == 30
-    assert "Revenue" in by_id["ytd"]["path_story"]
+    assert by_id["ytd"]["path_story"].startswith("Revenue")
+    assert by_id["ytd"]["path_story"].endswith(".")
