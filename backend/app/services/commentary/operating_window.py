@@ -529,7 +529,7 @@ def _channel_sentence(raw: Any, compared: str) -> str:
 def _against_value(shown: str, compared: str) -> str:
     if compared == "last year":
         return f"against {shown} last year"
-    if compared == "the budget":
+    if compared in {"the budget", "in the budget"}:
         return f"against {shown} in the budget"
     return f"against {shown} in {compared}"
 

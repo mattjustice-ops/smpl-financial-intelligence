@@ -218,14 +218,33 @@ def _path_story(
                 compared_with=compared,
                 subject="Net new ARR",
             )
-            if described and current and base:
-                described["drivers"] = _movement_drivers(current, base)
+            drivers = _path_drivers(kind, current, base, waterfalls, months, baseline_months, net_new_series)
+            if described and drivers:
+                described["drivers"] = drivers
             sentence = seasonality_sentence(described, money)
             if sentence:
                 bits.append(sentence)
     if not bits:
         return ""
     return ". ".join(bits) + "."
+
+
+def _path_drivers(
+    kind: str,
+    current: dict | None,
+    base: dict | None,
+    waterfalls: dict | None,
+    months: list[str],
+    baseline_months: list[str],
+    net_new_series: dict | None,
+) -> list[dict[str, float | str]]:
+    """Movement totals for the same months the path covers. A budget path is the year, not the close month."""
+    if kind == "budget":
+        current = arr_window((waterfalls or {}).get("Actual"), months)
+        base = arr_window(net_new_series, baseline_months)
+    if not current or not base:
+        return []
+    return _movement_drivers(current, base)
 
 
 def _movement_drivers(current: dict, base: dict) -> list[dict[str, float | str]]:

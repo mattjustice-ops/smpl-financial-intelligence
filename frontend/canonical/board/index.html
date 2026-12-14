@@ -1607,15 +1607,18 @@ function gtmSpendReady(periods, scenario) {
 function boardGtmForWindow(win) {
   if (!win || !win.current || !win.current.length || !gtmMonthsBlock()) return null;
   var baseScenario = win.scenario || 'Actual';
-  if (!gtmWindowReady('Actual', win.current) || !gtmWindowReady(baseScenario, win.base || [])) return null;
+  var currentReady = gtmWindowReady('Actual', win.current);
+  var baseReady = gtmWindowReady(baseScenario, win.base || []);
+  if (!currentReady || (!baseReady && win.id !== 'mom' && win.id !== 'forecast')) return null;
   var current = gtmChannelStats(gtmSumChannels('Actual', win.current));
-  var base = gtmChannelStats(gtmSumChannels(baseScenario, win.base || []));
+  var base = baseReady ? gtmChannelStats(gtmSumChannels(baseScenario, win.base || [])) : { keys: [] };
   var spendAct = gtmSpendReady(win.current, 'Actual') ? gtmSpendTotal(win.current, 'Actual') : { loaded: false, total: null };
   var spendBase = gtmSpendReady(win.base || [], baseScenario) ? gtmSpendTotal(win.base || [], baseScenario) : { loaded: false, total: null };
   var currentTitle = gtmSpanTitle(win.current, 'Actual');
   var baseTitle = gtmSpanTitle(win.base || [], win.scenario || 'Actual');
   return {
     window: true,
+    oneSided: !baseReady,
     dollars: true,
     ch: current.ch,
     keys: current.keys,

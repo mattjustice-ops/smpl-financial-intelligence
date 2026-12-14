@@ -2665,14 +2665,15 @@
     return Math.round(rate) + "%";
   }
 
-  function pipelineBook() {
+  function pipelineBook(scenario) {
     if (typeof global.boardSalesData !== "function") return {};
     var sales = global.boardSalesData() || {};
+    if (scenario === "Forecast") return sales.pipeline_fc || {};
     return sales.pipeline || {};
   }
 
-  function pipelineSpan(periods) {
-    var book = pipelineBook();
+  function pipelineSpan(periods, scenario) {
+    var book = pipelineBook(scenario);
     if (!periods || !periods.length) return null;
     var created = 0;
     var won = 0;
@@ -2686,11 +2687,11 @@
   }
 
   function pipelineSentence(win) {
-    var current = pipelineSpan(win.current);
+    var current = pipelineSpan(win.current, "Actual");
     if (!current) return "";
     var here = spanLabel(win, "current");
     var prior = spanLabel(win, "base") || "the prior period";
-    var base = pipelineSpan(win.base);
+    var base = pipelineSpan(win.base, win.scenario || "Actual");
     function bit(label, now, then) {
       if (then == null) return label + " was " + moneyPhrase(now);
       var move = Math.abs(now - then) >= 1000;
@@ -2704,7 +2705,7 @@
   function gtmMovement(win) {
     if (!win) return "";
     var summary = typeof global.boardGtmSummary === "function" ? global.boardGtmSummary(win) : null;
-    if (!summary || !summary.keys || !summary.keys.length || summary.basePipe == null || summary.baseMqls == null) {
+    if (!summary || !summary.keys || !summary.keys.length || ((summary.basePipe == null || summary.baseMqls == null) && !summary.oneSided)) {
       return pipelineSentence(win);
     }
     function dollars(value) {
@@ -2723,17 +2724,23 @@
       var pipeMove = Math.abs(pipe - basePipe) >= 1000;
       var pipeBit = "new pipeline was " + moneyPhrase(pipe) + (pipeMove ? (pipe < basePipe ? ", down from " : ", up from ") : ", in line with ") + moneyPhrase(basePipe) + " in " + prior;
       lead.push("Across " + summary.keys.length + " channels, " + pipeBit);
+    } else if (pipe != null && summary.oneSided) {
+      lead.push("Across " + summary.keys.length + " channels, new pipeline was " + moneyPhrase(pipe));
     }
     if (won != null && baseWon != null) {
       var wonMove = Math.abs(won - baseWon) >= 1000;
       var wonBit = "closed won was " + moneyPhrase(won) + (wonMove ? (won < baseWon ? ", down from " : ", up from ") : ", in line with ") + moneyPhrase(baseWon) + " in " + prior;
       lead.push(wonBit);
+    } else if (won != null && summary.oneSided) {
+      lead.push("closed won was " + moneyPhrase(won));
     }
     if (summary.mqls != null && summary.baseMqls != null) {
       var mqlNow = Math.round(summary.mqls);
       var mqlThen = Math.round(summary.baseMqls);
       var mqlBit = "MQLs were " + mqlNow.toLocaleString() + (mqlNow === mqlThen ? ", in line with " : (mqlNow > mqlThen ? ", up from " : ", down from ")) + mqlThen.toLocaleString() + " in " + prior;
       lead.push(mqlBit);
+    } else if (summary.mqls != null && summary.oneSided) {
+      lead.push("MQLs were " + Math.round(summary.mqls).toLocaleString());
     }
     var opening = "";
     if (lead.length === 1) opening = lead[0];
@@ -3027,7 +3034,7 @@
       prior = sourced.prior == null ? null : sourced.prior;
     }
     var atNow = pointLabel(win, "current");
-    var atThen = pointLabel(win, "base");
+    var atThen = (win.id === "budget" || win.id === "forecast") ? spanLabel(win, "base") : pointLabel(win, "base");
     var bits = [];
     if (current != null && prior != null && current !== prior) {
       var delta = current - prior;
@@ -3077,6 +3084,8 @@
     if (win.id === "qoq") return "Q" + Math.ceil(parseInt(end.slice(5, 7), 10) / 3);
     if (win.id === "ytd") return side === "base" ? "the same months last year" : "the year to date";
     if (win.id === "yoy") return proseMonth(end) + " " + end.slice(0, 4);
+    if (side === "base" && win.id === "budget") return "the budget";
+    if (side === "base" && win.id === "forecast") return "the forecast";
     return proseMonth(end);
   }
 
