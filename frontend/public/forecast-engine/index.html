@@ -1005,8 +1005,10 @@ function getDisplayCFS(p){
 function outlookDataReady(){
   return window.SMPLOutlook && window.SMPLOutlook.getOutlookTsData && window.SMPLOutlook.getOutlookTsData();
 }
+var hz='6p6', curTab='overview', reqActive={}, charts={};
 const HORIZON={};
 function fcBuildHorizon(){
+  if(!Array.isArray(ALL_P)||!ALL_P.length) return;
   HORIZON['3p9']={act:ALL_P.slice(0,3),fc:ALL_P.slice(3),label:'Jan-Mar Actual · Apr-Dec Forecast'};
   HORIZON['6p6']={act:ACT_P,fc:FC_P,label:`Jan-${CLOSE_MO_LABEL} Actual · ${FC_START_LABEL}-Dec Forecast`};
   HORIZON['9p3']={act:ALL_P.slice(0,9),fc:ALL_P.slice(9),label:'Jan-Sep Actual · Oct-Dec Forecast'};
@@ -1027,7 +1029,6 @@ function fcApplyCloseMonth(cm){
 const DEPT_COLORS={Sales:'#185FA5',Marketing:'#BA7517','R&D':'#1D9E75',Product:'#534AB7','Customer Success':'#0F6E56',Support:'#888780','G&A':'#A32D2D',Finance:'#64748B'};
 
 // \u2500\u2500 STATE \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-let hz='6p6', curTab='overview', reqActive={}, charts={};
 window._fcOvGrain = window._fcOvGrain || 'm';
 window._fcOvShowPrior = window._fcOvShowPrior !== false;
 // \u2500\u2500 FORMATTERS \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
@@ -10092,7 +10093,7 @@ async function fcLoadVersionList(){
 }
 
 // \u2500\u2500 INIT \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-updLabels();
+if(getCloseMonth()) updLabels();
 
 // ─── SKIN ENGINE (shared with Board Platform) ───────────────────────────────
 (function () {
