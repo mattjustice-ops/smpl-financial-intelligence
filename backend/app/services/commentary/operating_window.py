@@ -584,6 +584,52 @@ def describe_seasonality(
     }
 
 
+def _board_level(subject: str, level: str, compared: str) -> str:
+    """The discussion already states the period total. This line is only the shape."""
+    than = "the budget" if compared == "in the budget" else "last year"
+    if level.startswith("It is running higher"):
+        return f"{subject} is running higher than {than}{level[len('It is running higher'):]}"
+    if level.startswith("It is running lower"):
+        return f"{subject} is running lower than {than}{level[len('It is running lower'):]}"
+    if level.startswith("It is "):
+        return f"{subject} is {level[len('It is '):]}"
+    return ""
+
+
+def board_path_sentence(raw: Any, money: Money) -> str:
+    """Quarters and the month shape for the discussion.
+
+    The section already states the period total and the movements. This does not
+    repeat them, and it does not say the path is off last year when the months
+    are simply higher or lower.
+    """
+    if not isinstance(raw, dict):
+        return ""
+    subject = str(raw.get("subject") or "Revenue").strip() or "Revenue"
+    compared = str(raw.get("compared_with") or "last year").strip()
+    whose = "the budget's path" if compared == "in the budget" else "last year's path"
+    if raw.get("similar"):
+        return f"{subject} is following {whose}"
+    current = [_num(value) for value in raw.get("current") or []]
+    baseline = [_num(value) for value in raw.get("baseline") or []]
+    labels = [str(label) for label in raw.get("labels") or []]
+    if (
+        any(value is None for value in current + baseline)
+        or not labels
+        or len(current) != len(baseline)
+        or len(current) != len(labels)
+    ):
+        return ""
+    amounts = [value for value in current if value is not None]
+    bases = [value for value in baseline if value is not None]
+    bits = [_board_level(subject, _level_sentence(labels, amounts, bases), compared)]
+    bits.extend(_quarter_bits(labels, amounts, bases, compared, money))
+    shape = _shape_detail(labels, amounts, bases, compared, money)
+    if shape:
+        bits.append(shape)
+    return ". ".join(bit for bit in bits if bit)
+
+
 def seasonality_sentence(raw: Any, money: Money) -> str:
     if not isinstance(raw, dict):
         return ""

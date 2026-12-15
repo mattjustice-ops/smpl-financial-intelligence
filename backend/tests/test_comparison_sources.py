@@ -99,7 +99,7 @@ def test_budget_path_movements_are_the_year_not_the_close_month():
     text = _path_story({}, {}, "budget", "2026-06", **kwargs)
     assert revenue == ""
     assert arr.startswith("Net new ARR")
+    assert "not following" not in arr
     assert "in in the budget" not in text
-    assert "$51.00M" in arr
-    assert "$51.00m" not in text
+    assert "$10.00M" in arr
     assert "$999" not in text
