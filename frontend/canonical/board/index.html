@@ -2432,11 +2432,12 @@ function boardWalkTable(walk) {
   if (!walk) return '';
   var mo = window.MO12 || [];
   var label = function (p) { return mo[parseInt(p.slice(5), 10) - 1] || p; };
-  var walkM = function (v) {
-    if (v == null || Number.isNaN(Number(v))) return '—';
-    var millions = Number(v) / 1e6;
-    return (millions < 0 ? '-$' : '$') + Math.abs(millions).toFixed(1) + 'M';
-  };
+    var walkM = function (v) {
+      if (v == null || Number.isNaN(Number(v))) return '—';
+      var n = Math.round(Number(v) * 100) / 100;
+      var sign = n < 0 ? '-' : '';
+      return sign + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    };
   var lines = [
     ['Beginning cash', 'beginning', false],
     ['Collections', 'collections', false],
@@ -2461,7 +2462,7 @@ function boardWalkTable(walk) {
     var balance = line[1] === 'beginning' || line[1] === 'ending';
     var cells = walk.funded.map(function (m) {
       var v = m[line[1]];
-      var show = line[2] ? (v ? -Math.abs(v) : 0) : v;
+        var show = v == null ? null : (line[2] ? -Number(v) : v);
       var cls = !m.closed ? 'fc-col' : 'act-col';
       if (!balance && show < 0) cls += ' ts-neg';
       else if (!balance && show > 0) cls += ' ts-pos';
@@ -2479,7 +2480,7 @@ function boardWalkTable(walk) {
   var runway = walk.runwayMonths != null ? walk.runwayMonths.toFixed(1) + ' months of runway from the close' : 'runway is not a cash decline';
   var hole = walk.breach ? 'Unfunded cash crosses the floor in ' + label(walk.breach) + '.' : 'Unfunded cash stays above the floor through December.';
   var funded = rounds.length ? (walk.fundedBreach ? ' With the round, the floor is crossed in ' + label(walk.fundedBreach) + '.' : ' With the round, cash stays above the floor through December.') : ' Confirm the round on the forecast cash tab and this walk updates.';
-  return '<div class="card" style="margin-bottom:12px"><div class="card-title">Sources and uses — full year ($M)</div><div class="card-sub">Close cash ' + walkM(walk.juneCash) + ' · operating burn ' + burn + ' · ' + runway + '. ' + hole + funded + '</div><div style="overflow-x:auto"><table class="ts-tbl"><thead><tr><th>Line</th>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div></div>';
+  return '<div class="card" style="margin-bottom:12px"><div class="card-title">Sources and uses — full year</div><div class="card-sub">Close cash ' + walkM(walk.juneCash) + ' · operating burn ' + burn + ' · ' + runway + '. ' + hole + funded + '</div><div style="overflow-x:auto"><table class="ts-tbl"><thead><tr><th>Line</th>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div></div>';
 }
 function renderCash(area) {
   var cm = CLOSE_MONTH;

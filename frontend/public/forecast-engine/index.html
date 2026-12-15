@@ -7174,19 +7174,25 @@ function fcWalkTable(walk){
     var fc=m.period>getCloseMonth();
     return '<th class="'+(fc?'fc-col':'act-col')+'">'+periodLabel(m.period)+'<div style="font-size:8.5px;margin-top:1px;opacity:.7">'+(fc?'Fcst':'Act')+'</div></th>';
   }).join('');
+  function walkDollars(v){
+    if(v==null||Number.isNaN(Number(v))) return '—';
+    var n=Math.round(Number(v)*100)/100;
+    var sign=n<0?'-':'';
+    return sign+'$'+Math.abs(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  }
   var body=lines.map(function(line){
     var cells=walk.funded.map(function(m){
       var v=m[line[1]];
-      var show=line[2] ? (v ? -Math.abs(v) : 0) : v;
+      var show=v==null?null:(line[2]?-Number(v):v);
       var cls=m.period>getCloseMonth()?'fc-col':'';
-      return '<td class="'+cls+'">'+(show==null?'—':stmtFmtVal(show))+'</td>';
+      return '<td class="'+cls+'">'+(show==null?'—':walkDollars(show))+'</td>';
     }).join('');
     var tot=line[1]==='ending'||line[1]==='beginning';
     return '<tr class="'+(tot?'ts-tot':'ts-indent')+'"><td>'+line[0]+'</td>'+cells+'</tr>';
   }).join('');
   if(fcFinRounds.length){
     body+='<tr class="ts-indent"><td>Ending cash, no round</td>'+walk.unfunded.map(function(m){
-      return '<td class="'+(m.period>getCloseMonth()?'fc-col':'')+'">'+(m.ending==null?'—':stmtFmtVal(m.ending))+'</td>';
+      return '<td class="'+(m.period>getCloseMonth()?'fc-col':'')+'">'+(m.ending==null?'—':walkDollars(m.ending))+'</td>';
     }).join('')+'</tr>';
   }
   return '<div style="overflow-x:auto"><table class="ts-tbl"><thead><tr><th>Sources and uses</th>'+head+'</tr></thead><tbody>'+body+'</tbody></table></div>';
