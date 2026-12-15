@@ -278,9 +278,31 @@ def test_build_sales_payload_monthly_rollups() -> None:
     assert payload["monthly"]["2026-02"]["attained"] == 95000.0
     assert payload["regions"]["West"]["ytd_attained"] == 185000.0
     assert len(payload["reps"]) == 1
+    assert payload["reps"][0]["ytd_q"] == 200000.0
     assert payload["regions"]["West"]["close_quota"] == 100000.0
     assert payload["regions"]["West"]["close_attained"] == 95000.0
     assert "budget_fc" not in payload
+
+
+def test_sales_ytd_starts_at_the_board_year() -> None:
+    org_id = uuid.uuid4()
+    db = _FakeSession(
+        regclass={"actual_sales_quotas"},
+        rows_by_table={
+            "actual_sales_quotas": [
+                _quota_row(org_id, "2025-12", emp="R1", region="West", quota="80000", attained="70000", annual="800000"),
+                _quota_row(org_id, "2026-01", emp="R1", region="West", quota="66666.67", attained="50000", annual="800000"),
+            ]
+        },
+    )
+    payload = build_sales_payload(
+        db, org_id, start_period="2026-01", as_of_period="2026-07", end_period="2026-12"
+    )
+    rep = payload["reps"][0]
+    assert rep["ytd_q"] == 66666.67
+    assert rep["ytd_a"] == 50000.0
+    assert rep["annual_q"] == 800000.0
+    assert "2025-12" not in payload["monthly"]
 
 
 def _quota_row(org_id, period, *, emp, region, role="Account Executive", quota="100000", attained="90000", annual=None):
