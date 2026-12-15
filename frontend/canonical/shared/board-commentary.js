@@ -3037,13 +3037,27 @@
     }
     var atNow = pointLabel(win, "current");
     var atThen = (win.id === "budget" || win.id === "forecast") ? spanLabel(win, "base") : pointLabel(win, "base");
+    if (win.id === "ytd" && win.current && win.current.length) {
+      var openPeriod = sourced && sourced.prior_period ? String(sourced.prior_period) : monthAdd(win.current[0], -1);
+      var openHeads = sourced && sourced.prior_period && sourced.prior != null ? sourced.prior : headsOn(openPeriod);
+      if (openHeads != null && openPeriod) {
+        prior = openHeads;
+        atThen = proseMonth(openPeriod) + " " + openPeriod.slice(0, 4);
+      } else {
+        prior = null;
+      }
+    }
     var bits = [];
     if (current != null && prior != null && current !== prior) {
       var delta = current - prior;
       bits.push("Headcount " + (delta > 0 ? "grew by " + delta : "was down by " + Math.abs(delta)) + " from " + prior + " in " + atThen + " to " + current + " in " + atNow);
     } else if (current != null && prior != null) {
       bits.push("Headcount was " + current + " in " + atNow + ", the same as " + atThen);
-    } else if (current != null && win.id !== "yoy" && win.id !== "ytd") bits.push("Headcount was " + current + " in " + atNow);
+    } else if (current != null && win.id === "ytd") {
+      bits.push("Headcount was " + current + " in " + atNow);
+    } else if (current != null && win.id !== "yoy") {
+      bits.push("Headcount was " + current + " in " + atNow);
+    }
     var laborInput = typeof global.boardLaborCostBridge === "function" ? global.boardLaborCostBridge() : null;
     var laborText = "";
     if (laborInput && current != null && (win.id === "mom" || win.id === "budget")) {
@@ -3109,6 +3123,27 @@
   function balanceAmount(win, scenario, period, keys) {
     if (!win || !win.src || !period) return null;
     return periodAmount(win.src, scenario, "bs", period, keys);
+  }
+
+  function openingBalance(win, keys) {
+    if (!win || win.id !== "ytd" || !win.current || !win.current.length) return null;
+    var period = monthAdd(win.current[0], -1);
+    var amount = balanceAmount(win, "Actual", period, keys);
+    if (amount == null) return null;
+    return { period: period, amount: Number(amount) };
+  }
+
+  function headsOn(period) {
+    if (!period || typeof global.boardWorkforce !== "function") return null;
+    var workforce = global.boardWorkforce() || {};
+    var months = workforce.months || [];
+    var totals = workforce.heads_total || [];
+    var index = months.indexOf(String(period));
+    if (index >= 0 && totals[index] != null) return Number(totals[index]);
+    var history = global.SMPL_OUTLOOK_PAYLOAD && global.SMPL_OUTLOOK_PAYLOAD.HISTORY;
+    var heads = history && history.heads;
+    if (heads && heads[period] != null) return Number(heads[period]);
+    return null;
   }
 
   function deferredMovement(win, side) {
@@ -3895,9 +3930,9 @@
             walked = true;
           }
         }
-        if (!walked && cashLine.comparison_amount != null && Math.abs(cashVariance) >= 10000) {
+        if (!walked && cashLine.comparison_amount != null && Math.abs(cashVariance) >= 10000 && win.id !== "ytd") {
           cashBits.push("Cash at " + pointLabel(win, "current") + " was " + moneyPhrase(cashLine.current) + ", from " + moneyPhrase(cashLine.comparison_amount) + " " + placedPoint(win, "base") + ".");
-        } else if (walked && cashLine.comparison_amount != null) {
+        } else if (walked && cashLine.comparison_amount != null && win.id !== "ytd") {
           cashBits.push("Cash was " + moneyPhrase(cashLine.comparison_amount) + " " + placedPoint(win, "base") + ".");
         }
       }
@@ -3920,7 +3955,11 @@
     var balanceBits = [];
     if (receivables && receivables.current != null) {
       var arText = "Receivables at " + pointLabel(win, "current") + " were " + moneyPhrase(receivables.current);
-      if (receivables.comparison_amount != null && receivables.variance != null && Math.round(Number(receivables.variance))) {
+      var arOpen = openingBalance(win, ["ar", "accounts_receivable"]);
+      if (arOpen && Math.round(Number(receivables.current) - arOpen.amount)) {
+        var arDelta = Number(receivables.current) - arOpen.amount;
+        arText += ", " + (arDelta < 0 ? "down " : "up ") + moneyPhrase(Math.abs(arDelta)) + " from " + moneyPhrase(arOpen.amount) + " at " + proseMonth(arOpen.period) + " " + arOpen.period.slice(0, 4);
+      } else if (win.id !== "ytd" && receivables.comparison_amount != null && receivables.variance != null && Math.round(Number(receivables.variance))) {
         arText += ", " + (Number(receivables.variance) < 0 ? "down " : "up ") + moneyPhrase(Math.abs(receivables.variance)) + " from " + moneyPhrase(receivables.comparison_amount) + " " + placedPoint(win, "base");
       }
       if (revenue && revenue.current && win.current.length === 1) {
@@ -3929,7 +3968,11 @@
       }
       balanceBits.push(arText);
     }
-    if (deferred && deferred.current != null && deferred.variance != null && Math.abs(Number(deferred.variance)) >= 1000) {
+    var deferredOpen = openingBalance(win, DEFERRED_KEYS);
+    if (deferredOpen && deferred && deferred.current != null && Math.abs(Number(deferred.current) - deferredOpen.amount) >= 1000) {
+      var drDelta = Number(deferred.current) - deferredOpen.amount;
+      balanceBits.push("deferred revenue at " + pointLabel(win, "current") + " was " + moneyPhrase(deferred.current) + ", " + (drDelta < 0 ? "down " : "up ") + moneyPhrase(Math.abs(drDelta)) + " from " + moneyPhrase(deferredOpen.amount) + " at " + proseMonth(deferredOpen.period) + " " + deferredOpen.period.slice(0, 4));
+    } else if (win.id !== "ytd" && deferred && deferred.current != null && deferred.variance != null && Math.abs(Number(deferred.variance)) >= 1000) {
       balanceBits.push("deferred revenue at " + pointLabel(win, "current") + " was " + moneyPhrase(deferred.current) + (deferred.comparison_amount != null ? ", " + (Number(deferred.variance) < 0 ? "down " : "up ") + moneyPhrase(Math.abs(deferred.variance)) + " from " + moneyPhrase(deferred.comparison_amount) + " " + placedPoint(win, "base") : ""));
     }
     if (balanceBits.length) cashBits.push(balanceBits.join(", and ") + ".");
