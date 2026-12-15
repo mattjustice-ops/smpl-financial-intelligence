@@ -2697,6 +2697,9 @@
       var move = Math.abs(now - then) >= 1000;
       return label + " was " + moneyPhrase(now) + (move ? (now < then ? ", down from " : ", up from ") : ", in line with ") + moneyPhrase(then) + " in " + prior;
     }
+    if (base && Math.abs(current.created - current.won) < 1 && Math.abs(base.created - base.won) < 1) {
+      return "In " + here + ", " + bit("new pipeline and closed won", current.created, base.created).replace(" was ", " were both ") + ".";
+    }
     var text = "In " + here + ", " + bit("new pipeline", current.created, base && base.created);
     text += ", and " + bit("closed won", current.won, base && base.won);
     return text + ".";
@@ -3452,7 +3455,9 @@
     var prior = evidence.comparison.prior;
     var first = "";
     if (net.current > 0 && net.prior > 0) {
-      first = "In " + month + ", ARR grew " + bridgeMoney(net.current) + " to " + bridgeMoney(evidence.facts.ending_arr.current) + ", compared with " + prior + "'s " + bridgeMoney(net.prior) + " gain.";
+      var gain = bridgeMoney(net.prior);
+      var compared = /^the /i.test(prior) ? "a " + gain + " gain in " + prior : prior + "'s " + gain + " gain";
+      first = "In " + month + ", ARR grew " + bridgeMoney(net.current) + " to " + bridgeMoney(evidence.facts.ending_arr.current) + ", compared with " + compared + ".";
     }
     var words = offsetInWords(evidence);
     if (!first) return words;
@@ -3698,6 +3703,16 @@
       }
       if (retention.length) paragraphs.push(sectionBlock("Retention", retention.join(", and ") + "."));
     }
+    if (sources && sources.arr_path) {
+      var arrPlaced = false;
+      paragraphs.forEach(function (block, index) {
+        if (!arrPlaced && String(block).indexOf("ARR and customers\n") === 0) {
+          paragraphs[index] += " " + sources.arr_path;
+          arrPlaced = true;
+        }
+      });
+      if (!arrPlaced) paragraphs.push(sectionBlock("ARR and customers", sources.arr_path));
+    }
 
     var classes = revenueClasses(rows);
     var revenueSentences = [];
@@ -3735,7 +3750,8 @@
       }
       revenueSentences.push(grossText + ".");
     }
-    if (sources && sources.path_story) revenueSentences.push(sources.path_story);
+    if (sources && sources.revenue_path) revenueSentences.push(sources.revenue_path);
+    else if (sources && sources.path_story && !sources.arr_path) revenueSentences.push(sources.path_story);
     if (revenueSentences.length) {
       headlines.push(firstSentence(revenueSentences.join(" ")));
       paragraphs.push(sectionBlock("Revenue", revenueSentences.join(" ")));
@@ -3751,6 +3767,7 @@
       if (functionRows.length) {
         var lead = functionRows[0];
         var leadLabel = readLabel(lead.label);
+        leadLabel = leadLabel.charAt(0).toUpperCase() + leadLabel.slice(1);
         var share = revenue && revenue.current && revenue.comparison_amount && lead.comparison_amount
           ? ", or " + (Number(lead.current) / Number(revenue.current) * 100).toFixed(1) + "% of revenue against " + (Number(lead.comparison_amount) / Number(revenue.comparison_amount) * 100).toFixed(1) + "% in " + baseMonth
           : "";
@@ -3818,6 +3835,13 @@
           }
           cashBits.push(cashText + ".");
         }
+      } else if (win.current.length > 1 && pointLabel(win, "current") !== pointLabel(win, "base") && Math.abs(cashVariance) >= 10000 && cashLine.current != null && cashLine.comparison_amount != null) {
+        var stockText = "Cash at " + pointLabel(win, "current") + " was " + moneyPhrase(cashLine.current) + ", " + (cashVariance > 0 ? "up " : "down ") + moneyPhrase(Math.abs(cashVariance)) + " from " + moneyPhrase(cashLine.comparison_amount) + " at " + pointLabel(win, "base");
+        if (Math.abs(Number(cfo.current)) >= 10000) {
+          stockText += ". Operating cash flow was " + moneyPhrase(cfo.current) + " in " + month;
+          if (cfo.comparison_amount != null) stockText += ", from " + moneyPhrase(cfo.comparison_amount) + " in " + baseMonth;
+        }
+        cashBits.push(stockText + ".");
       }
     }
     var collections = collectionSpan(win, "current");
@@ -3831,8 +3855,8 @@
         if (baseCollections != null) collectionText += ", from " + moneyPhrase(baseCollections) + " in " + baseMonth;
         moneyBits.push(collectionText);
       }
-      if (billings) moneyBits.push((collections != null ? "calculated" : "Calculated") + " billings were " + moneyPhrase(billings.current) + " in " + month + ", from " + moneyPhrase(billings.base) + " in " + baseMonth + ", revenue plus the change in deferred revenue");
-      cashBits.push(moneyBits.join(" and ") + ".");
+      if (billings) moneyBits.push("Calculated billings, revenue plus the change in deferred revenue, were " + moneyPhrase(billings.current) + " in " + month + ", from " + moneyPhrase(billings.base) + " in " + baseMonth);
+      cashBits.push(moneyBits.join(". ") + ".");
     }
     var receivables = stockRow(item, win, "ar", ["ar", "accounts_receivable"]);
     var balanceBits = [];

@@ -1,6 +1,6 @@
 """Executive comparisons cite the reporting engine's sources."""
 
-from app.services.commentary.comparison_sources import _path_story, arr_window, attach_comparison_sources
+from app.services.commentary.comparison_sources import _path_parts, _path_story, arr_window, attach_comparison_sources
 from app.services.reporting.statement_commentary import build_statement_commentary
 
 
@@ -76,6 +76,8 @@ def test_year_over_year_keeps_the_customer_story_beside_the_waterfall():
     assert "customer_story" not in by_id["budget"]
     assert by_id["budget"]["headcount"]["prior"] == 210
     assert by_id["mom"]["arr"]["base"]["new_business"] == 30
+    assert by_id["ytd"]["revenue_path"].startswith("Revenue")
+    assert "Net new ARR" not in by_id["ytd"]["revenue_path"]
     assert by_id["ytd"]["path_story"].startswith("Revenue")
     assert by_id["ytd"]["path_story"].endswith(".")
 
@@ -88,15 +90,16 @@ def test_budget_path_movements_are_the_year_not_the_close_month():
 
     actual = {month: row(10_000_000 if month != "2026-06" else 1_000_000) for month in months}
     budget = {month: row(20_000_000) for month in months}
-    text = _path_story(
-        {},
-        {},
-        "budget",
-        "2026-06",
+    kwargs = dict(
         current={"new_business": 999, "expansion": 0, "contraction": 0, "churn": 0},
         base={"new_business": 1, "expansion": 0, "contraction": 0, "churn": 0},
         waterfalls={"Actual": actual, "Budget": budget},
     )
+    revenue, arr = _path_parts({}, {}, "budget", "2026-06", **kwargs)
+    text = _path_story({}, {}, "budget", "2026-06", **kwargs)
+    assert revenue == ""
+    assert arr.startswith("Net new ARR")
     assert "in in the budget" not in text
-    assert "$51.00m" in text
+    assert "$51.00M" in arr
+    assert "$51.00m" not in text
     assert "$999" not in text

@@ -93,7 +93,7 @@ def attach_comparison_sources(
                 story = _customer_story(db, organization_id, close, comparison)
             if story:
                 sources["customer_story"] = story
-        path = _path_story(
+        revenue_path, arr_path = _path_parts(
             books,
             prior_books,
             kind,
@@ -102,6 +102,11 @@ def attach_comparison_sources(
             base=sources.get("arr", {}).get("base") if sources.get("arr") else None,
             waterfalls=waterfalls,
         )
+        if revenue_path:
+            sources["revenue_path"] = revenue_path
+        if arr_path:
+            sources["arr_path"] = arr_path
+        path = " ".join(part for part in (revenue_path, arr_path) if part)
         if path:
             sources["path_story"] = path
         counted = _headcount(workforce or {}, heads, kind, current_periods, base_periods)
@@ -168,7 +173,24 @@ def _net_new_months(series: dict | None, periods: list[str]) -> list[float] | No
     return amounts
 
 
-def _path_story(
+def _discussion_money(amount: float) -> str:
+    """Same dollar voice as the executive discussion: $11.07M / $734.67k."""
+    absolute = abs(float(amount))
+    if absolute >= 1_000_000:
+        body = f"${absolute / 1_000_000:,.2f}M"
+    elif absolute >= 1000:
+        body = f"${absolute / 1000:,.2f}k"
+    else:
+        body = f"${absolute:,.2f}"
+    return body
+
+
+def _closed(text: str) -> str:
+    text = text.strip().rstrip(".")
+    return f"{text}." if text else ""
+
+
+def _path_parts(
     ts: dict,
     history: dict,
     kind: str,
@@ -177,11 +199,10 @@ def _path_story(
     current: dict | None,
     base: dict | None,
     waterfalls: dict | None,
-) -> str:
-    from app.services.commentary.standard_writer import money
-
+) -> tuple[str, str]:
+    """Revenue path and net-new path as separate sentences, in the discussion's dollar voice."""
     if kind not in {"ytd", "budget"}:
-        return ""
+        return "", ""
     months = year_to_date_months(close)
     if kind == "budget":
         baseline_months = list(months)
@@ -193,7 +214,7 @@ def _path_story(
         baseline_scenario = "Actual"
         compared = "last year"
         net_new_series = (waterfalls or {}).get("Actual")
-    bits: list[str] = []
+    revenue = ""
     revenue_now = _monthly(ts, history, months, "Actual")
     revenue_then = _monthly(ts, history, baseline_months, baseline_scenario)
     if revenue_now and revenue_then:
@@ -204,9 +225,8 @@ def _path_story(
             compared_with=compared,
             subject="Revenue",
         )
-        sentence = seasonality_sentence(described, money)
-        if sentence:
-            bits.append(sentence)
+        revenue = _closed(seasonality_sentence(described, _discussion_money))
+    arr = ""
     if net_new_series is not None:
         now = _net_new_months((waterfalls or {}).get("Actual"), months)
         then = _net_new_months(net_new_series, baseline_months)
@@ -221,12 +241,30 @@ def _path_story(
             drivers = _path_drivers(kind, current, base, waterfalls, months, baseline_months, net_new_series)
             if described and drivers:
                 described["drivers"] = drivers
-            sentence = seasonality_sentence(described, money)
-            if sentence:
-                bits.append(sentence)
-    if not bits:
-        return ""
-    return ". ".join(bits) + "."
+            arr = _closed(seasonality_sentence(described, _discussion_money))
+    return revenue, arr
+
+
+def _path_story(
+    ts: dict,
+    history: dict,
+    kind: str,
+    close: str,
+    *,
+    current: dict | None,
+    base: dict | None,
+    waterfalls: dict | None,
+) -> str:
+    revenue, arr = _path_parts(
+        ts,
+        history,
+        kind,
+        close,
+        current=current,
+        base=base,
+        waterfalls=waterfalls,
+    )
+    return " ".join(part for part in (revenue, arr) if part)
 
 
 def _path_drivers(
