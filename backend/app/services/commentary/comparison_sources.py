@@ -128,6 +128,7 @@ def _customer_story(db: Any, organization_id: Any, close: str, comparison: dict[
         stamp,
         revenue_current=revenue.get("current"),
         revenue_prior=revenue.get("comparison_amount"),
+        money_fn=_discussion_money,
     )
 
 
