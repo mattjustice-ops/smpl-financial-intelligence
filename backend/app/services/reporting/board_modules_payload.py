@@ -321,10 +321,12 @@ def _carries_quota(row: dict[str, Any]) -> bool:
     return (_loaded(row, "annual_quota_arr", "annual_quota") or Decimal("0")) > 0 or value_any(row, *_QUOTA_KEYS) > 0
 
 
-def _aggregate_sales_rows(rows: list[dict[str, Any]], *, close_period: str) -> dict[str, Any]:
-    """Quota carriers only, on ramped quota. Monthly and regional totals are the closers (Bookings ARR quota)
-    when the file names quota types, since pipeline and expansion quotas measure different things; roles and reps
-    keep every quota type."""
+def _aggregate_sales_rows(rows: list[dict[str, Any]], *, start_period: str, close_period: str) -> dict[str, Any]:
+    """Quota carriers only, on ramped quota, for start_period through the close.
+
+    Monthly and regional totals are the closers (Bookings ARR quota) when the file names quota types, since
+    pipeline and expansion quotas measure different things. Roles and reps keep every quota type. A month
+    before start_period is not part of this year-to-date."""
     rows = [r for r in rows if _carries_quota(r)]
     team_type = TEAM_QUOTA_TYPE if any(_quota_type(r) == TEAM_QUOTA_TYPE for r in rows) else None
     monthly: dict[str, dict[str, Any]] = defaultdict(lambda: {"reps": set(), "quota": Decimal("0"), "attained": Decimal("0")})
@@ -344,7 +346,7 @@ def _aggregate_sales_rows(rows: list[dict[str, Any]], *, close_period: str) -> d
 
     for row in rows:
         period = _parse_quota_period(_row_get(row, "quota_period", "period"))
-        if not period or period > close_period:
+        if not period or period < start_period or period > close_period:
             continue
         rep_id = str(_row_get(row, "employee_id", "rep_id", "owner_rep_id") or "Unassigned")
         quota = value_any(row, *_QUOTA_KEYS)
@@ -515,8 +517,8 @@ def build_sales_payload(
     if not actual_rows and table_exists(db, "sales_quotas"):
         actual_rows = fetch_table_rows(db, "sales_quotas", organization_id)
 
-    actual = _aggregate_sales_rows(actual_rows, close_period=as_of_period)
-    budget = _aggregate_sales_rows(budget_rows, close_period=end_period) if budget_rows else None
+    actual = _aggregate_sales_rows(actual_rows, start_period=start_period, close_period=as_of_period)
+    budget = _aggregate_sales_rows(budget_rows, start_period=start_period, close_period=end_period) if budget_rows else None
 
     if not actual["monthly_raw"]:
         return {}

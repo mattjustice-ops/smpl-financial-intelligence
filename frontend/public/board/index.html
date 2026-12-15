@@ -4795,6 +4795,24 @@ function _buildSTab(name) {
   else if(name==='commissions') _sComm(el);
 }
 
+const _sQuotaGroups = [
+  {key:'Bookings ARR', title:'Account executives', standard:'Bookings quota. New business closed.'},
+  {key:'Pipeline ARR', title:'Sales development', standard:'Pipeline quota. Pipeline created.'},
+  {key:'Expansion ARR', title:'Customer success', standard:'Expansion quota. Expansion closed.'},
+];
+function _sChartKey(key) { return String(key || 'Other').replace(/[^A-Za-z0-9]+/g, ''); }
+function _sGroupReps(reps) {
+  const known = new Set(_sQuotaGroups.map(g => g.key));
+  const groups = _sQuotaGroups.map(g => Object.assign({}, g, {reps: (reps || []).filter(r => r.quota_type === g.key)}));
+  const other = (reps || []).filter(r => !known.has(r.quota_type));
+  if (other.length) groups.push({key:'Other', title:'Other quota', standard:'Quota on the file.', reps: other});
+  return groups.filter(g => g.reps.length);
+}
+function _sTierChart(id, reps) {
+  const dist = _sBuckets(reps);
+  _smk(id,{type:'bar',data:{labels:Object.keys(dist.bkts),datasets:[{data:Object.values(dist.bkts),backgroundColor:['#D85A3099','#BA751799','#185FA599','#1D9E7599','#0F6E5699'],borderRadius:4}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{font:{size:9}},grid:{display:false}},y:{ticks:{stepSize:1,font:{size:9}},grid:{color:'rgba(0,0,0,0.04)'},min:0}}}});
+}
+
 function _sOverview(el) {
   const SD = boardSalesData();
   const loaded = Object.keys(SD.monthly || {}).filter(p=>p<=CLOSE_MONTH).sort();
@@ -4805,7 +4823,7 @@ function _sOverview(el) {
   const roleTypes = roles.filter(r => SD.roles[r].quota_type).map(r => `${_sRoleShort(r)} on ${SD.roles[r].quota_type}`).join(', ');
   const team = boardSalesKpis().team;
   const regs = Object.keys(SD.regions || {});
-  const dist = _sBuckets(SD.reps || []);
+  const groups = _sGroupReps(SD.reps || []);
   el.innerHTML = `
   <div class="two-col">
     <div class="card">
@@ -4826,9 +4844,14 @@ function _sOverview(el) {
       <div class="chart-wrap" style="height:170px"><canvas id="sRegC" role="img" aria-label="YTD attained versus quota by loaded region.">YTD attainment by region.</canvas></div>
     </div>
     <div class="card">
-      <div class="card-title">Rep performance distribution</div>
-      <div class="card-sub">How many reps in each attainment tier · YTD${dist.missing?` · ${dist.missing} with no ramped quota yet`:''}</div>
-      <div class="chart-wrap" style="height:170px"><canvas id="sDistC" role="img" aria-label="Count of reps in each YTD attainment tier.">Rep attainment distribution.</canvas></div>
+      <div class="card-title">Quota by group</div>
+      <div class="card-sub">YTD ${range}. A group with no attained dollars is not drawn as a miss.</div>
+      ${groups.map(g => {
+        const quota = g.reps.reduce((t,r) => t + (r.ytd_q || 0), 0);
+        const loaded = g.reps.some(r => r.ytd_a);
+        const note = !loaded ? 'Attained is not on these rows.' : (g.key === 'Bookings ARR' ? 'Closed-won is split by quota. The deal owners are not these reps.' : 'Attained is on the row.');
+        return `<div style="font-size:12px;margin-top:10px;color:var(--text)">${g.title} · ${g.reps.length} · YTD quota ${_sf(quota,0)}</div><div class="card-sub">${note}</div>`;
+      }).join('')}
     </div>
   </div>`;
   setTimeout(()=>{
@@ -4840,7 +4863,7 @@ function _sOverview(el) {
     ]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom',labels:{font:{size:9},boxWidth:10}}},scales:{x:{ticks:{font:{size:9}},grid:{display:false}},y:{ticks:{callback:v=>'$'+v.toFixed(1)+'M',font:{size:9}},grid:{color:'rgba(255,255,255,0.14)'}}}}});
 
     _smk('sRoleC',{type:'bar',data:{labels:roles.map(_sRoleShort),datasets:[
-      {label:'Attained',data:roles.map(r=>_sM(SD.roles[r].ytd_attained)),backgroundColor:'rgba(29,158,117,0.55)',borderColor:'#1D9E75',borderWidth:1.5,borderRadius:3},
+      {label:'Attained',data:roles.map(r=>SD.roles[r].ytd_attained ? _sM(SD.roles[r].ytd_attained) : null),backgroundColor:'rgba(29,158,117,0.55)',borderColor:'#1D9E75',borderWidth:1.5,borderRadius:3},
       {label:'Quota',  data:roles.map(r=>_sM(SD.roles[r].ytd_quota)),backgroundColor:'rgba(136,135,128,0.28)',borderColor:'rgba(136,135,128,0.8)',borderWidth:1.5,borderRadius:3},
     ]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom',labels:{font:{size:9},boxWidth:10}}},scales:{x:{ticks:{font:{size:9}},grid:{display:false}},y:{ticks:{callback:v=>'$'+v.toFixed(1)+'M',font:{size:9}},grid:{color:'rgba(255,255,255,0.14)'}}}}});
 
@@ -4849,7 +4872,6 @@ function _sOverview(el) {
       {label:'Quota',  data:regs.map(r=>_sM(SD.regions[r].ytd_quota)),backgroundColor:regs.map(()=>'rgba(136,135,128,0.28)'),borderColor:regs.map(()=>'rgba(136,135,128,0.8)'),borderWidth:1.5,borderRadius:3},
     ]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{font:{size:9}},grid:{display:false}},y:{ticks:{callback:v=>'$'+v.toFixed(1)+'M',font:{size:9}},grid:{color:'rgba(255,255,255,0.14)'}}}}});
 
-    _smk('sDistC',{type:'bar',data:{labels:Object.keys(dist.bkts),datasets:[{data:Object.values(dist.bkts),backgroundColor:['#D85A3099','#BA751799','#185FA599','#1D9E7599','#0F6E5699'],borderRadius:4}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{font:{size:9}},grid:{display:false}},y:{ticks:{stepSize:1,font:{size:9}},grid:{color:'rgba(0,0,0,0.04)'},min:0}}}});
   },50);
 }
 
@@ -5019,30 +5041,8 @@ function _sMap(el) {
   },50);
 }
 
-function _sReps(el) {
-  const SD = boardSalesData();
-  const reps = SD.reps || [];
-  const sorted=[...reps].sort((a,b)=>(b.pct==null?-Infinity:b.pct)-(a.pct==null?-Infinity:a.pct));
-  const loadedRep = Object.keys(SD.monthly || {}).filter(p=>p<=CLOSE_MONTH).sort();
-  const range = _sRange(loadedRep);
-  const gap = loadedRep.length && loadedRep[loadedRep.length - 1] < CLOSE_MONTH ? ` · ${CLOSE_MO} not loaded` : '';
-  const dist = _sBuckets(reps);
-  el.innerHTML = `
-  <div class="two-col" style="margin-bottom:12px">
-    <div class="card">
-      <div class="card-title">Rep YTD attainment — all ${sorted.length} reps</div>
-      <div class="card-sub">Sorted by attainment % · green ≥100%, amber 90-99%, red &lt;90%</div>
-      <div class="chart-wrap" style="height:260px"><canvas id="sRepBarC" role="img" aria-label="Horizontal bar chart of all ${sorted.length} reps sorted by YTD attainment percentage">${sorted.length} reps shown by attainment.</canvas></div>
-    </div>
-    <div class="card">
-      <div class="card-title">Attainment tier breakdown</div>
-      <div class="card-sub">Count of reps in each performance bucket · YTD${dist.missing?` · ${dist.missing} with no ramped quota yet`:''}</div>
-      <div class="chart-wrap" style="height:260px"><canvas id="sBktC" role="img" aria-label="Bar chart showing rep count in each attainment bucket">Performance distribution across 5 tiers.</canvas></div>
-    </div>
-  </div>
-  <div class="full-card">
-    <div class="card-title" style="margin-bottom:8px">Individual rep detail — YTD ${range}${gap}</div>
-    <table class="pl-tbl"><thead><tr>
+function _sRepTable(sorted, attainedLoaded) {
+  return `<table class="pl-tbl"><thead><tr>
       <th style="text-align:left;width:16%">Rep</th>
       <th class="al" style="width:18%">Role</th>
       <th class="al">Region</th>
@@ -5054,16 +5054,50 @@ function _sReps(el) {
         <td class="al"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${_sRegCol(r.region)};margin-right:4px;vertical-align:middle"></span>${_sRegDisp(r.region)}</td>
         <td>${_sf(r.annual_q,0)}</td>
         <td>${_sf(r.ytd_q,0)}</td>
-        <td>${_sf(r.ytd_a,0)}</td>
-        <td>${_pill(r.pct)}</td>
+        <td>${attainedLoaded ? _sf(r.ytd_a,0) : 'Not loaded'}</td>
+        <td>${attainedLoaded ? _pill(r.pct) : 'Not loaded'}</td>
       </tr>`).join('')}
-    </tbody></table>
+    </tbody></table>`;
+}
+
+function _sReps(el) {
+  const SD = boardSalesData();
+  const loadedRep = Object.keys(SD.monthly || {}).filter(p=>p<=CLOSE_MONTH).sort();
+  const range = _sRange(loadedRep);
+  const gap = loadedRep.length && loadedRep[loadedRep.length - 1] < CLOSE_MONTH ? ` · ${CLOSE_MO} not loaded` : '';
+  const groups = _sGroupReps(SD.reps || []).map(g => Object.assign({}, g, {
+    sorted: [...g.reps].sort((a,b)=>(b.ytd_q||0)-(a.ytd_q||0)),
+    attainedLoaded: g.reps.some(r => r.ytd_a),
+  }));
+  el.innerHTML = groups.map(g => {
+    const key = _sChartKey(g.key);
+    const note = !g.attainedLoaded
+      ? 'Attained is not on these rows. A blank is not a miss.'
+      : (g.key === 'Bookings ARR'
+        ? 'The bars are quota, not a ranking of who sold. Attained in the table is the company closed-won split by quota. The deal owners are not these reps.'
+        : 'Attained is on the row.');
+    return `
+  <div class="two-col" style="margin-bottom:12px">
+    <div class="card">
+      <div class="card-title">${g.title} — ${g.sorted.length}</div>
+      <div class="card-sub">${g.standard} · YTD quota ${range}${gap}</div>
+      <div class="chart-wrap" style="height:220px"><canvas id="sRepBar${key}" role="img" aria-label="${g.title} year-to-date quota."></canvas></div>
+    </div>
+    <div class="card">
+      <div class="card-title">${g.attainedLoaded ? 'How to read attained' : 'Attained not loaded'}</div>
+      <div class="card-sub">${note}</div>
+    </div>
+  </div>
+  <div class="full-card" style="margin-bottom:16px">
+    <div class="card-title" style="margin-bottom:8px">${g.title} — YTD ${range}${gap}</div>
+    ${_sRepTable(g.sorted, g.attainedLoaded)}
   </div>`;
+  }).join('') || '<div class="card-sub">No quota carriers loaded.</div>';
   setTimeout(()=>{
-    const pcts=sorted.map(r=>r.pct==null?null:+(r.pct*100).toFixed(1));
-    const cols=pcts.map(p=>p==null?'#88878099':p>=100?'#1D9E7599':p>=90?'#BA751799':'#D85A3099');
-    _smk('sRepBarC',{type:'bar',data:{labels:sorted.map(r=>r.name.replace('Actual ','')),datasets:[{data:pcts,backgroundColor:cols,borderColor:cols.map(c=>c.slice(0,7)),borderWidth:1,borderRadius:3}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{callback:v=>v+'%',font:{size:8}},grid:{color:'rgba(0,0,0,0.04)'}},y:{ticks:{font:{size:9}},grid:{display:false}}}}});
-    _smk('sBktC',{type:'bar',data:{labels:Object.keys(dist.bkts),datasets:[{data:Object.values(dist.bkts),backgroundColor:['#D85A3099','#BA751799','#185FA599','#1D9E7599','#0F6E5699'],borderRadius:4}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{font:{size:9}},grid:{display:false}},y:{ticks:{stepSize:1,font:{size:9}},grid:{color:'rgba(0,0,0,0.04)'},min:0}}}});
+    groups.forEach(g => {
+      const key = _sChartKey(g.key);
+      _smk('sRepBar'+key,{type:'bar',data:{labels:g.sorted.map(r=>r.name.replace('Actual ','')),datasets:[{data:g.sorted.map(r=>_sM(r.ytd_q,2)),backgroundColor:'rgba(24,95,165,0.55)',borderColor:'#185FA5',borderWidth:1,borderRadius:3}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{callback:v=>'$'+v+'M',font:{size:8}},grid:{color:'rgba(0,0,0,0.04)'}},y:{ticks:{font:{size:9}},grid:{display:false}}}}});
+    });
   },50);
 }
 
@@ -5098,13 +5132,13 @@ function _sComm(el) {
     </div>
   </div>
   <div class="full-card">
-    <div class="card-title" style="margin-bottom:10px">Commission leaderboard — ${sorted.length} of ${reps.length} quota carriers · YTD through ${CLOSE_LABEL}</div>
+    <div class="card-title" style="margin-bottom:10px">Commission paid — ${sorted.length} ${sorted.length===1?'person':'people'} with a payout on their employee id · YTD through ${CLOSE_LABEL}</div>
     <table class="pl-tbl"><thead><tr>
       <th style="text-align:left;width:5%">Rank</th>
       <th style="text-align:left;width:16%">Rep</th>
       <th class="al" style="width:18%">Role</th>
       <th class="al">Region</th>
-      <th>YTD Attained</th><th>Attainment</th><th>Commission YTD</th>
+      <th>YTD Attained</th><th>Quota attainment</th><th>Commission YTD</th>
     </tr></thead><tbody>
       ${sorted.map((r,i)=>`<tr>
         <td style="color:var(--text3);text-align:right">${i+1}</td>
