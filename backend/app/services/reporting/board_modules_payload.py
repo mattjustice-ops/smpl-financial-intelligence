@@ -559,7 +559,7 @@ def build_sales_payload(
         db,
         organization_id,
         scenario="Actual",
-        start_period=start_period,
+        start_period=f"{int(as_of_period[:4]) - 1}-01" if f"{int(as_of_period[:4]) - 1}-01" < start_period else start_period,
         end_period=as_of_period,
         as_of_period=as_of_period,
     )

@@ -2547,9 +2547,9 @@
     }
     var revenue = anyRow(rows, "revenue");
     var deferred = stockRow(item, win, "deferred_rev", ["deferred_rev", "deferred_revenue", "dr"]);
-    if (revenue && revenue.current != null && deferred && deferred.variance != null) {
-      var billings = Number(revenue.current) + Number(deferred.variance);
-      sentences.push("Calculated billings were " + moneyPhrase(billings) + ", revenue plus the change in deferred revenue.");
+    var billed = billingsPair(win, revenue);
+    if (billed) {
+      sentences.push("Calculated billings were " + moneyPhrase(billed.current) + " in " + spanLabel(win, "current") + ", from " + moneyPhrase(billed.base) + " in " + spanLabel(win, "base") + ", revenue plus the change in deferred revenue.");
     }
     if (deferred && deferred.current != null) sentences.push(movedFact("Deferred revenue", deferred.current, deferred.variance, null, win) + ".");
     var receivables = stockRow(item, win, "ar", ["ar", "accounts_receivable"]);
@@ -2665,45 +2665,88 @@
     return Math.round(rate) + "%";
   }
 
+  function pipelineBook(scenario) {
+    if (typeof global.boardSalesData !== "function") return {};
+    var sales = global.boardSalesData() || {};
+    if (scenario === "Forecast") return sales.pipeline_fc || {};
+    return sales.pipeline || {};
+  }
+
+  function pipelineSpan(periods, scenario) {
+    var book = pipelineBook(scenario);
+    if (!periods || !periods.length) return null;
+    var created = 0;
+    var won = 0;
+    for (var index = 0; index < periods.length; index += 1) {
+      var row = book[periods[index]];
+      if (!row || row.created == null || row.won == null) return null;
+      created += Number(row.created);
+      won += Number(row.won);
+    }
+    return { created: created, won: won };
+  }
+
+  function pipelineSentence(win) {
+    var current = pipelineSpan(win.current, "Actual");
+    if (!current) return "";
+    var here = spanLabel(win, "current");
+    var prior = spanLabel(win, "base") || "the prior period";
+    var base = pipelineSpan(win.base, win.scenario || "Actual");
+    function bit(label, now, then) {
+      if (then == null) return label + " was " + moneyPhrase(now);
+      var move = Math.abs(now - then) >= 1000;
+      return label + " was " + moneyPhrase(now) + (move ? (now < then ? ", down from " : ", up from ") : ", in line with ") + moneyPhrase(then) + " in " + prior;
+    }
+    var text = "In " + here + ", " + bit("new pipeline", current.created, base && base.created);
+    text += ", and " + bit("closed won", current.won, base && base.won);
+    return text + ".";
+  }
+
   function gtmMovement(win) {
-    if (typeof global.boardGtmSummary !== "function" || !win) return "";
-    var summary = global.boardGtmSummary(win);
-    if (!summary || !summary.keys || !summary.keys.length) return "";
+    if (!win) return "";
+    var summary = typeof global.boardGtmSummary === "function" ? global.boardGtmSummary(win) : null;
+    if (!summary || !summary.keys || !summary.keys.length || ((summary.basePipe == null || summary.baseMqls == null) && !summary.oneSided)) {
+      return pipelineSentence(win);
+    }
     function dollars(value) {
       if (value == null) return null;
       return summary.dollars ? Number(value) : Number(value) * 1e6;
     }
     var prior = spanLabel(win, "base") || "the prior period";
+    var here = spanLabel(win, "current");
     var pipe = dollars(summary.pipe);
     var won = dollars(summary.won);
     var basePipe = dollars(summary.basePipe);
     var baseWon = dollars(summary.baseWon);
     var paragraphs = [];
     var lead = [];
-    if (pipe != null) {
-      var pipeBit = "new pipeline ";
-      if (basePipe != null && Math.abs(pipe - basePipe) >= 1000) pipeBit += (pipe < basePipe ? "declined to " : "was up to ") + moneyPhrase(pipe) + " from " + moneyPhrase(basePipe) + " in " + prior;
-      else pipeBit += "was " + moneyPhrase(pipe);
+    if (pipe != null && basePipe != null) {
+      var pipeMove = Math.abs(pipe - basePipe) >= 1000;
+      var pipeBit = "new pipeline was " + moneyPhrase(pipe) + (pipeMove ? (pipe < basePipe ? ", down from " : ", up from ") : ", in line with ") + moneyPhrase(basePipe) + " in " + prior;
       lead.push("Across " + summary.keys.length + " channels, " + pipeBit);
+    } else if (pipe != null && summary.oneSided) {
+      lead.push("Across " + summary.keys.length + " channels, new pipeline was " + moneyPhrase(pipe));
     }
-    if (won != null) {
-      var wonBit = "closed won ";
-      if (baseWon != null && Math.abs(won - baseWon) >= 1000) wonBit += (won < baseWon ? "fell to " : "was up to ") + moneyPhrase(won) + " from " + moneyPhrase(baseWon);
-      else wonBit += "was " + moneyPhrase(won);
+    if (won != null && baseWon != null) {
+      var wonMove = Math.abs(won - baseWon) >= 1000;
+      var wonBit = "closed won was " + moneyPhrase(won) + (wonMove ? (won < baseWon ? ", down from " : ", up from ") : ", in line with ") + moneyPhrase(baseWon) + " in " + prior;
       lead.push(wonBit);
+    } else if (won != null && summary.oneSided) {
+      lead.push("closed won was " + moneyPhrase(won));
     }
-    if (summary.mqls != null) {
+    if (summary.mqls != null && summary.baseMqls != null) {
       var mqlNow = Math.round(summary.mqls);
-      var mqlThen = summary.baseMqls == null ? null : Math.round(summary.baseMqls);
-      var mqlBit = "MQLs were " + mqlNow.toLocaleString();
-      if (mqlThen != null && mqlNow !== mqlThen) mqlBit = "MQLs were " + (mqlNow > mqlThen ? "up to " : "down to ") + mqlNow.toLocaleString() + " from " + mqlThen.toLocaleString();
+      var mqlThen = Math.round(summary.baseMqls);
+      var mqlBit = "MQLs were " + mqlNow.toLocaleString() + (mqlNow === mqlThen ? ", in line with " : (mqlNow > mqlThen ? ", up from " : ", down from ")) + mqlThen.toLocaleString() + " in " + prior;
       lead.push(mqlBit);
+    } else if (summary.mqls != null && summary.oneSided) {
+      lead.push("MQLs were " + Math.round(summary.mqls).toLocaleString());
     }
     var opening = "";
     if (lead.length === 1) opening = lead[0];
     else if (lead.length === 2) opening = lead[0] + ", and " + lead[1];
     else if (lead.length > 2) opening = lead[0] + ", and " + lead[1] + ", while " + lead[2];
-    if (opening) opening = opening.charAt(0).toUpperCase() + opening.slice(1);
+    if (opening) opening = (here ? "In " + here + ", " : "") + opening.charAt(0).toLowerCase() + opening.slice(1);
     var top = summary.keys[0];
     var topPipe = summary.ch && summary.ch[top] ? dollars(summary.ch[top].pipe) : null;
     var support = [];
@@ -2720,10 +2763,10 @@
     var nb = summary.nb == null ? null : Number(summary.nb);
     if (nb != null && won != null && Math.abs(nb - won) >= 1000) {
       var gap = nb - won;
-      method.push("Channel closed won counts new business deals booked, so it was " + moneyPhrase(Math.abs(gap)) + (gap > 0 ? " below" : " above") + " new business ARR.");
+      method.push("Channel closed won in " + here + " counts new business deals booked, so it was " + moneyPhrase(Math.abs(gap)) + (gap > 0 ? " below" : " above") + " new business ARR.");
     }
     if (summary.conv != null) {
-      method.push("The MQL-to-opportunity rate was " + gtmPercent(summary.conv * 100) + " for the company; every channel uses that rate until customer data carries one of its own.");
+      method.push("The MQL-to-opportunity rate was " + gtmPercent(summary.conv * 100) + " for the company in " + here + "; every channel uses that rate until customer data carries one of its own.");
     }
     if (method.length) paragraphs.push(method.join(" "));
 
@@ -2732,8 +2775,9 @@
       var spendText = "Marketing program spend in the GL ";
       if (spend.bud != null && Math.abs(spend.act - spend.bud) >= 1000) {
         var delta = spend.act - spend.bud;
-        spendText += (delta > 0 ? "increased " : "decreased ") + moneyPhrase(Math.abs(delta)) + " to " + moneyPhrase(spend.act);
-      } else spendText += "was " + moneyPhrase(spend.act);
+        spendText += (delta > 0 ? "increased " : "decreased ") + moneyPhrase(Math.abs(delta)) + " to " + moneyPhrase(spend.act) + " in " + here + " from " + moneyPhrase(spend.bud) + " in " + prior;
+      } else if (spend.bud != null) spendText += "was " + moneyPhrase(spend.act) + " in " + here + ", in line with " + moneyPhrase(spend.bud) + " in " + prior;
+      else spendText += "was " + moneyPhrase(spend.act) + (here ? " in " + here : "");
       if (summary.cpl != null) spendText += ", or " + moneyPhrase(summary.cpl) + " per MQL";
       spendText += ". Spend is by GL account, so cost per MQL is by channel only where the account names the channel.";
       paragraphs.push(spendText);
@@ -2989,14 +3033,18 @@
       current = sourced.current;
       prior = sourced.prior == null ? null : sourced.prior;
     }
+    var atNow = pointLabel(win, "current");
+    var atThen = (win.id === "budget" || win.id === "forecast") ? spanLabel(win, "base") : pointLabel(win, "base");
     var bits = [];
     if (current != null && prior != null && current !== prior) {
       var delta = current - prior;
-      bits.push("Headcount " + (delta > 0 ? "grew by " + delta : "was down by " + Math.abs(delta)) + " from " + baseMonth + " to " + current);
-    } else if (current != null) bits.push("Headcount was " + current + " in " + month);
+      bits.push("Headcount " + (delta > 0 ? "grew by " + delta : "was down by " + Math.abs(delta)) + " from " + prior + " in " + atThen + " to " + current + " in " + atNow);
+    } else if (current != null && prior != null) {
+      bits.push("Headcount was " + current + " in " + atNow + ", the same as " + atThen);
+    } else if (current != null && win.id !== "yoy" && win.id !== "ytd") bits.push("Headcount was " + current + " in " + atNow);
     var laborInput = typeof global.boardLaborCostBridge === "function" ? global.boardLaborCostBridge() : null;
     var laborText = "";
-    if (laborInput && current != null) {
+    if (laborInput && current != null && (win.id === "mom" || win.id === "budget")) {
       var payload = {};
       Object.keys(laborInput).forEach(function (key) { payload[key] = laborInput[key]; });
       payload.page_headcount = current;
@@ -3008,12 +3056,25 @@
     return (headcount + (saved ? " " + saved : "")).trim();
   }
 
-  function monthCollections(win) {
-    var bridge = (global.SMPL_CASH_BRIDGE && global.SMPL_CASH_BRIDGE.Actual) ||
-      (global.SMPL_OUTLOOK_PAYLOAD && global.SMPL_OUTLOOK_PAYLOAD.CASH_BRIDGE && global.SMPL_OUTLOOK_PAYLOAD.CASH_BRIDGE.Actual) ||
-      {};
-    var row = bridge[win.current[win.current.length - 1]];
-    return row && row.collections != null ? Number(row.collections) : null;
+  function cashBridge(scenario) {
+    var named = global.SMPL_CASH_BRIDGE && global.SMPL_CASH_BRIDGE[scenario];
+    if (named) return named;
+    var payload = global.SMPL_OUTLOOK_PAYLOAD && global.SMPL_OUTLOOK_PAYLOAD.CASH_BRIDGE;
+    return (payload && payload[scenario]) || {};
+  }
+
+  function collectionSpan(win, side) {
+    var periods = (win && win[side]) || [];
+    if (!periods.length) return null;
+    var scenario = side === "base" ? (win.scenario || "Actual") : "Actual";
+    var bridge = cashBridge(scenario);
+    var total = 0;
+    for (var index = 0; index < periods.length; index += 1) {
+      var row = bridge[periods[index]];
+      if (!row || row.collections == null) return null;
+      total += Number(row.collections);
+    }
+    return total;
   }
 
   function spanLabel(win, side) {
@@ -3023,7 +3084,46 @@
     if (win.id === "qoq") return "Q" + Math.ceil(parseInt(end.slice(5, 7), 10) / 3);
     if (win.id === "ytd") return side === "base" ? "the same months last year" : "the year to date";
     if (win.id === "yoy") return proseMonth(end) + " " + end.slice(0, 4);
+    if (side === "base" && win.id === "budget") return "the budget";
+    if (side === "base" && win.id === "forecast") return "the forecast";
     return proseMonth(end);
+  }
+
+  function pointLabel(win, side) {
+    var periods = (side === "base" ? win.base : win.current) || [];
+    if (!periods.length) return "";
+    var end = String(periods[periods.length - 1]);
+    return proseMonth(end) + " " + end.slice(0, 4);
+  }
+
+  var DEFERRED_KEYS = ["deferred_rev", "deferred_revenue", "dr"];
+
+  function balanceAmount(win, scenario, period, keys) {
+    if (!win || !win.src || !period) return null;
+    return periodAmount(win.src, scenario, "bs", period, keys);
+  }
+
+  function deferredMovement(win, side) {
+    var periods = (win && win[side]) || [];
+    if (!periods.length) return null;
+    var scenario = side === "base" ? (win.scenario || "Actual") : "Actual";
+    var end = balanceAmount(win, scenario, periods[periods.length - 1], DEFERRED_KEYS);
+    var openPeriod = monthAdd(periods[0], -1);
+    var open = balanceAmount(win, scenario, openPeriod, DEFERRED_KEYS);
+    if (open == null && scenario !== "Actual") open = balanceAmount(win, "Actual", openPeriod, DEFERRED_KEYS);
+    if (end == null || open == null) return null;
+    return Number(end) - Number(open);
+  }
+
+  function billingsPair(win, revenue) {
+    if (!win || !revenue || revenue.current == null || revenue.comparison_amount == null) return null;
+    var currentMove = deferredMovement(win, "current");
+    var baseMove = deferredMovement(win, "base");
+    if (currentMove == null || baseMove == null) return null;
+    return {
+      current: Number(revenue.current) + currentMove,
+      base: Number(revenue.comparison_amount) + baseMove,
+    };
   }
 
   function roundHalfEven(value, digits) {
@@ -3703,7 +3803,7 @@
           ((part.amount > 0) === (cashVariance > 0) ? same : against).push(part);
         });
         if (same.length) {
-          var cashText = "Cash was " + (cashVariance > 0 ? "up " : "down ") + moneyPhrase(Math.abs(cashVariance)) + " in " + month + " to " + moneyPhrase(cashLine.current) + ", with " + same.map(function (part) {
+          var cashText = "Cash at " + pointLabel(win, "current") + " was " + moneyPhrase(cashLine.current) + ", " + (cashVariance > 0 ? "up " : "down ") + moneyPhrase(Math.abs(cashVariance)) + " from " + pointLabel(win, "base") + ", with " + same.map(function (part) {
             var bit = moneyPhrase(Math.abs(part.amount)) + " of " + part.label;
             if (part.prior != null && baseMonth) bit += (Number(part.amount) >= Number(part.prior) ? ", up from " : ", down from ") + moneyPhrase(part.prior) + " in " + baseMonth;
             return bit;
@@ -3720,19 +3820,27 @@
         }
       }
     }
-    var collections = monthCollections(win);
-    var deferred = stockRow(item, win, "deferred_rev", ["deferred_rev", "deferred_revenue", "dr"]);
-    var billings = revenue && revenue.current != null && deferred && deferred.variance != null ? Number(revenue.current) + Number(deferred.variance) : null;
-    if (collections != null || billings != null) {
+    var collections = collectionSpan(win, "current");
+    var baseCollections = collectionSpan(win, "base");
+    var deferred = stockRow(item, win, "deferred_rev", DEFERRED_KEYS);
+    var billings = billingsPair(win, revenue);
+    if (collections != null || billings) {
       var moneyBits = [];
-      if (collections != null) moneyBits.push("Collections were " + moneyPhrase(collections));
-      if (billings != null) moneyBits.push((collections != null ? "calculated" : "Calculated") + " billings were " + moneyPhrase(billings) + ", revenue plus the change in deferred revenue");
+      if (collections != null) {
+        var collectionText = "Collections were " + moneyPhrase(collections) + " in " + month;
+        if (baseCollections != null) collectionText += ", from " + moneyPhrase(baseCollections) + " in " + baseMonth;
+        moneyBits.push(collectionText);
+      }
+      if (billings) moneyBits.push((collections != null ? "calculated" : "Calculated") + " billings were " + moneyPhrase(billings.current) + " in " + month + ", from " + moneyPhrase(billings.base) + " in " + baseMonth + ", revenue plus the change in deferred revenue");
       cashBits.push(moneyBits.join(" and ") + ".");
     }
     var receivables = stockRow(item, win, "ar", ["ar", "accounts_receivable"]);
     var balanceBits = [];
     if (receivables && receivables.current != null) {
-      var arText = "Receivables " + (receivables.variance != null && Number(receivables.variance) < 0 ? "decreased " : "increased ") + (receivables.variance != null ? moneyPhrase(Math.abs(receivables.variance)) + " to " : "") + moneyPhrase(receivables.current);
+      var arText = "Receivables at " + pointLabel(win, "current") + " were " + moneyPhrase(receivables.current);
+      if (receivables.comparison_amount != null && receivables.variance != null && Math.round(Number(receivables.variance))) {
+        arText += ", " + (Number(receivables.variance) < 0 ? "down " : "up ") + moneyPhrase(Math.abs(receivables.variance)) + " from " + moneyPhrase(receivables.comparison_amount) + " at " + pointLabel(win, "base");
+      }
       if (revenue && revenue.current && win.current.length === 1) {
         arText += ", or " + Math.round(Number(receivables.current) / Number(revenue.current) * 30) + " days of revenue";
         if (receivables.comparison_amount != null && revenue.comparison_amount) arText += " against " + Math.round(Number(receivables.comparison_amount) / Number(revenue.comparison_amount) * 30) + " in " + baseMonth;
@@ -3740,7 +3848,7 @@
       balanceBits.push(arText);
     }
     if (deferred && deferred.current != null && deferred.variance != null && Math.abs(Number(deferred.variance)) >= 1000) {
-      balanceBits.push("deferred revenue finished at " + moneyPhrase(deferred.current) + ", " + (Number(deferred.variance) < 0 ? "down " : "up ") + moneyPhrase(Math.abs(deferred.variance)));
+      balanceBits.push("deferred revenue at " + pointLabel(win, "current") + " was " + moneyPhrase(deferred.current) + (deferred.comparison_amount != null ? ", " + (Number(deferred.variance) < 0 ? "down " : "up ") + moneyPhrase(Math.abs(deferred.variance)) + " from " + moneyPhrase(deferred.comparison_amount) + " at " + pointLabel(win, "base") : ""));
     }
     if (balanceBits.length) cashBits.push(balanceBits.join(", and ") + ".");
     if (cashBits.length) {

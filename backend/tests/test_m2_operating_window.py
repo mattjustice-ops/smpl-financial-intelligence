@@ -112,6 +112,19 @@ def test_budget_seasonality_uses_the_budget_path() -> None:
     assert text == "Revenue is following the budget's path"
 
 
+def test_a_budget_period_names_the_budget_once() -> None:
+    stamp = describe_seasonality(
+        [6_000_000, 7_000_000, 20_000_000],
+        [7_000_000, 8_000_000, 9_000_000],
+        ["January", "April", "July"],
+        compared_with="in the budget",
+    )
+    assert stamp is not None
+    text = seasonality_sentence(stamp, money)
+    assert "in in the budget" not in text
+    assert "against $24.00m in the budget" in text
+
+
 def test_july_is_not_a_closed_quarter() -> None:
     assert closed_quarter_months("2026-07") == []
     assert closed_quarter_months("2026-09") == ["2026-07", "2026-08", "2026-09"]

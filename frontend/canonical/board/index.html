@@ -1573,27 +1573,52 @@ function gtmNbTotal(periods) {
 
 function gtmConv(periods) {
   var funnel = (boardFunnelBlock() || {}).Actual || {};
+  var list = periods || [];
+  if (!list.length) return null;
   var mqls = 0;
   var opps = 0;
-  var have = false;
-  (periods || []).forEach(function (period) {
-    var cell = funnel[period] || {};
-    if (cell.mqls != null) { mqls += +cell.mqls; have = true; }
+  for (var index = 0; index < list.length; index += 1) {
+    var cell = funnel[list[index]] || {};
+    if (cell.mqls == null) return null;
+    mqls += +cell.mqls;
     if (cell.opportunities_created != null) opps += +cell.opportunities_created;
-  });
-  return have && mqls ? opps / mqls : null;
+  }
+  return mqls ? opps / mqls : null;
+}
+
+function gtmWindowReady(scenario, periods) {
+  var months = gtmMonthsBlock();
+  var block = months && months[scenario];
+  if (!block || !periods || !periods.length) return false;
+  for (var index = 0; index < periods.length; index += 1) {
+    var row = block[periods[index]];
+    if (!row || !Object.keys(row).length) return false;
+  }
+  return true;
+}
+
+function gtmSpendReady(periods, scenario) {
+  var ts = boardTsSource();
+  var block = (ts[scenario] && ts[scenario].gl_programs) || {};
+  if (!periods || !periods.length) return false;
+  return periods.every(function (period) { return !!block[period]; });
 }
 
 function boardGtmForWindow(win) {
   if (!win || !win.current || !win.current.length || !gtmMonthsBlock()) return null;
+  var baseScenario = win.scenario || 'Actual';
+  var currentReady = gtmWindowReady('Actual', win.current);
+  var baseReady = gtmWindowReady(baseScenario, win.base || []);
+  if (!currentReady || (!baseReady && win.id !== 'mom' && win.id !== 'forecast')) return null;
   var current = gtmChannelStats(gtmSumChannels('Actual', win.current));
-  var base = gtmChannelStats(gtmSumChannels(win.scenario || 'Actual', win.base || []));
-  var spendAct = gtmSpendTotal(win.current, 'Actual');
-  var spendBase = gtmSpendTotal(win.base || [], win.scenario || 'Actual');
+  var base = baseReady ? gtmChannelStats(gtmSumChannels(baseScenario, win.base || [])) : { keys: [] };
+  var spendAct = gtmSpendReady(win.current, 'Actual') ? gtmSpendTotal(win.current, 'Actual') : { loaded: false, total: null };
+  var spendBase = gtmSpendReady(win.base || [], baseScenario) ? gtmSpendTotal(win.base || [], baseScenario) : { loaded: false, total: null };
   var currentTitle = gtmSpanTitle(win.current, 'Actual');
   var baseTitle = gtmSpanTitle(win.base || [], win.scenario || 'Actual');
   return {
     window: true,
+    oneSided: !baseReady,
     dollars: true,
     ch: current.ch,
     keys: current.keys,
@@ -1623,8 +1648,7 @@ function boardGtmForWindow(win) {
 }
 
 function boardGtmSummary(win) {
-  var framed = boardGtmForWindow(win);
-  if (framed) return framed;
+  if (win) return boardGtmForWindow(win);
   const ch = boardGtmChannels();
   const keys = Object.keys(ch).sort((a,b) => (+ch[b].pipe || 0) - (+ch[a].pipe || 0));
   const sum = f => keys.reduce((s,k) => s + (+ch[k][f] || 0), 0);
@@ -4880,7 +4904,7 @@ function _sPipeline(el) {
   const SD = boardSalesData();
   const pipe = SD.pipeline || {};
   const fc = SD.pipeline_fc || {};
-  const loadedAct = Object.keys(pipe).filter(p=>p<=CLOSE_MONTH).sort();
+  const loadedAct = Object.keys(pipe).filter(p => p <= CLOSE_MONTH && p.slice(0, 4) === String(CLOSE_MONTH).slice(0, 4)).sort();
   const act = boardAxisThroughClose(loadedAct);
   const fcP = Object.keys(fc).filter(p=>p>CLOSE_MONTH).sort();
   const range = _sRange(loadedAct);
