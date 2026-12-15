@@ -24,6 +24,7 @@ from app.services.reporting.statement_commentary import (
 )
 
 _SHORT = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_MONEY = re.compile(r"[-−]?\$[\d,]+(?:\.\d+)?[kKmM]?")
 _VIEWS = ("IS", "MP", "GL", "BS", "CF")
 _META = {
     "mom": ("MOM", "MoM", "MoM"),
@@ -148,13 +149,14 @@ def _comparison(
     income = statements.get("income_statement") or {}
     balance = statements.get("balance_sheet") or {}
     cash = statements.get("cash_flow") or {}
+    dollars = _loaded_dollars(income) + _loaded_dollars(balance) + _loaded_dollars(cash)
     is_rows = _income_rows(
-        comparison_id, income, current_period, base_period, ts, history, reviews, when, "IS", analyses or {}
+        comparison_id, income, current_period, base_period, ts, history, reviews, when, "IS", analyses or {}, dollars
     )
     mp_rows = _clone(is_rows)
     gl_rows = _gl_rows(is_rows)
-    bs_rows = _balance_rows(comparison_id, balance, current_period, base_period, ts, history, reviews, when)
-    cf_rows = _cash_rows(comparison_id, cash, current_period, base_period, ts, history, reviews, when)
+    bs_rows = _balance_rows(comparison_id, balance, current_period, base_period, ts, history, reviews, when, dollars)
+    cf_rows = _cash_rows(comparison_id, cash, current_period, base_period, ts, history, reviews, when, dollars)
     views = {
         "IS": {"rows": is_rows, "na": None},
         "MP": {"rows": mp_rows, "na": None},
@@ -175,7 +177,11 @@ def _comparison(
                 in_scope += 1
                 if row["reviewedBy"]:
                     reviewed += 1
-    summary = _summary(is_rows, _cmp_name(comparison_id, base_period))
+    summary = _summary(
+        is_rows,
+        _cmp_name(comparison_id, base_period),
+        _discussion_text(income, comparison_id, close, dollars),
+    )
     return {
         "key": key,
         "short": short,
@@ -196,15 +202,111 @@ def _comparison(
 
 
 def _with_analysis(text: str, analyses: dict[tuple[str, str], str], comparison_id: str, line_id: str) -> tuple[str, bool]:
-    """An accepted paragraph is the cell. The calculated sentence remains only when no paragraph was accepted."""
+    """An accepted paragraph is the cell. Otherwise the cell is the engine sentence, already checked against the sheet."""
     paragraph = analyses.get((comparison_id, line_id), "")
     if paragraph:
         return paragraph, True
-    return (text if _clean(text) else ""), False
+    return text, bool(text)
+
+
+def _loaded_dollars(statement: dict) -> list[float]:
+    amounts: list[float] = []
+    for line in list(statement.get("lines") or []) + list(statement.get("detail_rows") or []):
+        for key in ("current", "comparison_amount", "variance"):
+            value = line.get(key)
+            if value is None:
+                continue
+            try:
+                amounts.append(abs(float(value)))
+            except (TypeError, ValueError):
+                continue
+    return amounts
+
+
+def _row_dollars(cur, cmp, extra) -> list[float]:
+    found = list(extra or [])
+    for cents in (cur, cmp, None if cur is None or cmp is None else cur - cmp):
+        if cents is None:
+            continue
+        found.append(abs(float(cents)) / 100.0)
+    return found
+
+
+def _token_value(token: str) -> tuple[float, float] | None:
+    body = token.lstrip("-−").replace("$", "").replace(",", "").strip()
+    step = 0.01
+    multiplier = 1.0
+    if body[-1:] in "kK":
+        multiplier = 1_000.0
+        step = 5.0
+        body = body[:-1]
+    elif body[-1:] in "mM":
+        multiplier = 1_000_000.0
+        step = 5_000.0
+        body = body[:-1]
+    try:
+        return abs(float(body) * multiplier), step
+    except ValueError:
+        return None
+
+
+def _quote_amounts(text: str, dollars: list[float]) -> str:
+    """Keep a sentence only when every dollar in it is already on the sheet."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return ""
+    for token in _MONEY.findall(cleaned):
+        parsed = _token_value(token)
+        if parsed is None:
+            return ""
+        value, step = parsed
+        if not any(abs(value - amount) <= step for amount in dollars):
+            return ""
+    return cleaned
+
+
+def _discussion_text(income: dict, comparison_id: str, close: str, dollars: list[float]) -> str:
+    """The executive discussion for this comparison. A section whose dollar is not on the sheet is left off."""
+    from app.services.commentary.discussion_sections import discussion_sections
+
+    lines: dict[str, dict] = {}
+    for line in income.get("lines") or []:
+        current = line.get("current")
+        if current is None:
+            continue
+        lines[str(line.get("id"))] = {
+            "current": float(current),
+            "comparison": line.get("comparison_amount"),
+            "variance": line.get("variance"),
+            "label": line.get("label"),
+        }
+    if not lines:
+        return ""
+    current_period, base_period = _dates(comparison_id, close)
+    month = month_label(current_period).split(" ")[0] if current_period else ""
+    if comparison_id == "budget":
+        base_month, base_point = "the budget", "the budget"
+    elif comparison_id == "forecast":
+        base_month, base_point = "the forecast", "the forecast"
+    elif comparison_id == "ytd":
+        base_month, base_point = "the same months last year", month_label(base_period) if base_period else "the same months last year"
+    else:
+        base_name = month_label(base_period).split(" ")[0] if base_period else "the comparison"
+        base_month, base_point = base_name, month_label(base_period) if base_period else base_name
+    point = month_label(current_period) if current_period else month
+    sections = discussion_sections(
+        month=month,
+        base_month=base_month,
+        point=point,
+        base_point=base_point,
+        lines=lines,
+    )
+    kept = [_quote_amounts(text, dollars) for _title, text in sections if text]
+    return " ".join(part for part in kept if part)
 
 
 def _income_rows(
-    comparison_id, statement, current_period, base_period, ts, history, reviews, when, view, analyses=None
+    comparison_id, statement, current_period, base_period, ts, history, reviews, when, view, analyses=None, dollars=None
 ) -> list[dict]:
     lines = list(statement.get("lines") or [])
     detail = list(statement.get("detail_rows") or [])
@@ -215,7 +317,7 @@ def _income_rows(
     rows: list[dict] = []
     for line in lines:
         line_id = str(line.get("id"))
-        children = _detail_nodes(by_line.get(line_id) or [], line_id, reviews, when, _cmp_name(comparison_id, base_period))
+        children = _detail_nodes(by_line.get(line_id) or [], line_id, reviews, when, _cmp_name(comparison_id, base_period), dollars)
         cur = _to_cents(line.get("current"))
         cmp = _to_cents(line.get("comparison_amount"))
         children = _hoist_same_name_wrapper(children, str(line.get("label") or line_id), cur, cmp)
@@ -227,18 +329,18 @@ def _income_rows(
             kind = "leaf"
         drivers = _line_drivers(line_id, found, children, cur, cmp)
         text, keep_analysis = _with_analysis(
-            _paragraph(str(line.get("label") or line_id), cur, cmp, drivers, _cmp_name(comparison_id, base_period)),
+            _quote_amounts(str(line.get("commentary") or ""), _row_dollars(cur, cmp, dollars)),
             analyses or {},
             comparison_id,
             line_id,
         )
-        rows.append(_row(line, line_id, 0, kind, child_refs, cur, cmp, drivers, text, reviews, when, keep_analysis))
+        rows.append(_row(line, line_id, 0, kind, child_refs, cur, cmp, drivers, text, reviews, when, keep_analysis or bool(text)))
         rows.extend(_flatten(children))
     _land_walk(rows)
     return rows
 
 
-def _detail_nodes(flat: list[dict], line_id: str, reviews: dict, when: str, period_name: str) -> list[dict]:
+def _detail_nodes(flat: list[dict], line_id: str, reviews: dict, when: str, period_name: str, dollars=None) -> list[dict]:
     """Direct children, each with its own descendants attached."""
     nodes: list[dict] = []
     stack: list[tuple[int, dict]] = []
@@ -261,18 +363,18 @@ def _detail_nodes(flat: list[dict], line_id: str, reviews: dict, when: str, peri
         else:
             nodes.append(node)
         stack.append((depth, node))
-    _finish_tree(nodes, line_id, reviews, when, period_name)
+    _finish_tree(nodes, line_id, reviews, when, period_name, dollars)
     return nodes
 
 
-def _finish_tree(nodes: list[dict], line_id: str, reviews: dict, when: str, period_name: str) -> None:
+def _finish_tree(nodes: list[dict], line_id: str, reviews: dict, when: str, period_name: str, dollars=None) -> None:
     """Children first, so a parent that sums can cite each child's sentence."""
     for node in nodes:
-        _finish_tree(node["child_nodes"], line_id, reviews, when, period_name)
-        _finish_detail(node, line_id, reviews, when, period_name)
+        _finish_tree(node["child_nodes"], line_id, reviews, when, period_name, dollars)
+        _finish_detail(node, line_id, reviews, when, period_name, dollars)
 
 
-def _finish_detail(node: dict, line_id: str, reviews: dict, when: str, period_name: str) -> None:
+def _finish_detail(node: dict, line_id: str, reviews: dict, when: str, period_name: str, dollars=None) -> None:
     raw = node["raw"]
     children = node["child_nodes"]
     if children and _sums_to(children, node["cur"], node["cmp"]):
@@ -296,9 +398,10 @@ def _finish_detail(node: dict, line_id: str, reviews: dict, when: str, period_na
         node["cur"],
         node["cmp"],
         drivers,
-        _paragraph(sentence, node["cur"], node["cmp"], drivers, period_name),
+        _quote_amounts(str(raw.get("commentary") or ""), _row_dollars(node["cur"], node["cmp"], dollars)),
         reviews,
         when,
+        True,
     )
 
 
@@ -328,7 +431,7 @@ def _gl_rows(is_rows: list[dict]) -> list[dict]:
     return _clone(is_rows)
 
 
-def _balance_rows(comparison_id, statement, current_period, base_period, ts, history, reviews, when) -> list[dict]:
+def _balance_rows(comparison_id, statement, current_period, base_period, ts, history, reviews, when, dollars=None) -> list[dict]:
     scenario = _scenario(comparison_id)
     rows = []
     lines = list(statement.get("lines") or []) or [{"id": line_id, "label": label, "review_required": False, "key": f"{comparison_id}|balance_sheet|{line_id}"} for line_id, label, _always in _BS_LINES]
@@ -341,12 +444,12 @@ def _balance_rows(comparison_id, statement, current_period, base_period, ts, his
         if cmp is None and comparison_id not in _MULTI:
             cmp = _to_cents(line.get("comparison_amount"))
         drivers = _drivers(cur, cmp, [])
-        text = _paragraph(str(line.get("label") or line_id), cur, cmp, drivers, _cmp_name(comparison_id, base_period))
-        rows.append(_row(line, line_id, 0, "leaf", [], cur, cmp, drivers, text, reviews, when))
+        text = _quote_amounts(str(line.get("commentary") or ""), _row_dollars(cur, cmp, dollars))
+        rows.append(_row(line, line_id, 0, "leaf", [], cur, cmp, drivers, text, reviews, when, bool(text)))
     return rows
 
 
-def _cash_rows(comparison_id, statement, current_period, base_period, ts, history, reviews, when) -> list[dict]:
+def _cash_rows(comparison_id, statement, current_period, base_period, ts, history, reviews, when, dollars=None) -> list[dict]:
     scenario = _scenario(comparison_id)
     current_periods, base_periods = _flow_windows(comparison_id, current_period)
     rows = []
@@ -367,8 +470,8 @@ def _cash_rows(comparison_id, statement, current_period, base_period, ts, histor
             cur = _to_cents(line.get("current"))
             cmp = _to_cents(line.get("comparison_amount"))
         drivers = _drivers(cur, cmp, [])
-        text = _paragraph(str(line.get("label") or line_id), cur, cmp, drivers, _cmp_name(comparison_id, base_period))
-        rows.append(_row(line, line_id, 0, "leaf", [], cur, cmp, drivers, text, reviews, when))
+        text = _quote_amounts(str(line.get("commentary") or ""), _row_dollars(cur, cmp, dollars))
+        rows.append(_row(line, line_id, 0, "leaf", [], cur, cmp, drivers, text, reviews, when, bool(text)))
     return rows
 
 
@@ -402,7 +505,7 @@ def _row(line, nid, level, kind, children, cur, cmp, drivers, text, reviews, whe
         "impact": None,
         "driversOk": _drivers_tie(drivers, 0 if var is None else var, var_shown),
         "rollOk": True,
-        "paraOk": bool(safe) or var_shown == 0,
+        "paraOk": bool(safe) or var_shown == 0 or not str(text or "").strip(),
     }
 
 
@@ -613,19 +716,22 @@ def _land_walk(rows: list[dict]) -> None:
         residual,
         0,
         _drivers(residual, 0, []),
-        _paragraph("Other lines", residual, 0, _drivers(residual, 0, []), "the comparison"),
+        "",
         {},
         "",
     )
     rows.append(gap)
 
 
-def _summary(rows: list[dict], period_name: str) -> dict:
+def _summary(rows: list[dict], period_name: str, discussion: str = "") -> dict:
     found = {row["nid"]: row for row in rows}
     net = found.get("net_income")
+    cited = [] if net is None else [{"label": driver["label"], "shown": driver["shown"]} for driver in net["drivers"]]
+    if discussion:
+        return {"text": discussion, "source": "discussion", "cited": cited}
     if net is None:
-        return {"text": "", "source": "Template", "cited": []}
-    return {"text": net["text"], "source": "Template", "cited": [{"label": driver["label"], "shown": driver["shown"]} for driver in net["drivers"]]}
+        return {"text": "", "source": "discussion", "cited": []}
+    return {"text": net["text"], "source": "discussion", "cited": cited}
 
 
 def _kpis(rows: list[dict]) -> list[dict]:
