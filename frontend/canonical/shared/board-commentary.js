@@ -2549,7 +2549,7 @@
     var deferred = stockRow(item, win, "deferred_rev", ["deferred_rev", "deferred_revenue", "dr"]);
     var billed = billingsPair(win, revenue);
     if (billed) {
-      sentences.push("Calculated billings were " + moneyPhrase(billed.current) + " in " + spanLabel(win, "current") + ", from " + moneyPhrase(billed.base) + " in " + spanLabel(win, "base") + ", revenue plus the change in deferred revenue.");
+      sentences.push(billingsClause(win, revenue, billed, spanLabel(win, "current"), spanLabel(win, "base")) + ".");
     }
     if (deferred && deferred.current != null) sentences.push(movedFact("Deferred revenue", deferred.current, deferred.variance, null, win) + ".");
     var receivables = stockRow(item, win, "ar", ["ar", "accounts_receivable"]);
@@ -3127,6 +3127,16 @@
       current: Number(revenue.current) + currentMove,
       base: Number(revenue.comparison_amount) + baseMove,
     };
+  }
+
+  function billingsClause(win, revenue, billings, here, prior) {
+    var since = win && win.current && win.current.length ? monthAdd(win.current[0], -1) : "";
+    var sinceName = since ? proseMonth(since) + " " + since.slice(0, 4) : "";
+    var move = Number(billings.current) - Number(revenue.current);
+    var piece = (move >= 0 ? "plus " : "less ") + moneyPhrase(Math.abs(move)) + " of deferred revenue" + (sinceName ? " since " + sinceName : "");
+    var text = "Calculated billings were " + moneyPhrase(billings.current) + " in " + here + ", revenue " + piece;
+    if (billings.base != null && prior) text += ", from " + moneyPhrase(billings.base) + " in " + prior;
+    return text;
   }
 
   function roundHalfEven(value, digits) {
@@ -3835,13 +3845,38 @@
           }
           cashBits.push(cashText + ".");
         }
-      } else if (win.current.length > 1 && pointLabel(win, "current") !== pointLabel(win, "base") && Math.abs(cashVariance) >= 10000 && cashLine.current != null && cashLine.comparison_amount != null) {
-        var stockText = "Cash at " + pointLabel(win, "current") + " was " + moneyPhrase(cashLine.current) + ", " + (cashVariance > 0 ? "up " : "down ") + moneyPhrase(Math.abs(cashVariance)) + " from " + moneyPhrase(cashLine.comparison_amount) + " at " + pointLabel(win, "base");
-        if (Math.abs(Number(cfo.current)) >= 10000) {
-          stockText += ". Operating cash flow was " + moneyPhrase(cfo.current) + " in " + month;
-          if (cfo.comparison_amount != null) stockText += ", from " + moneyPhrase(cfo.comparison_amount) + " in " + baseMonth;
+      } else if (win.current.length > 1 && pointLabel(win, "current") !== pointLabel(win, "base") && cashLine.current != null) {
+        var netChange = lineById(flows, "net_change");
+        var windowChange = netChange && netChange.current != null ? Number(netChange.current) : null;
+        var openPeriod = monthAdd((win.current || [])[0], -1);
+        var openCash = openPeriod ? balanceAmount(win, "Actual", openPeriod, ["cash"]) : null;
+        var walked = false;
+        if (windowChange != null && openCash != null && Math.abs(windowChange) >= 10000 && Math.abs(flowTotal - windowChange) < 10000 && Math.abs(Number(cashLine.current) - Number(openCash) - windowChange) < 10000) {
+          var walkSame = [];
+          var walkAgainst = [];
+          [{ label: "operating cash flow", amount: Number(cfo.current), prior: cfo.comparison_amount }, { label: "investment", amount: Number(cfi.current) }, { label: "financing", amount: Number(cff.current) }].forEach(function (part) {
+            if (Math.abs(part.amount) < 10000) return;
+            ((part.amount > 0) === (windowChange > 0) ? walkSame : walkAgainst).push(part);
+          });
+          if (walkSame.length) {
+            var walkText = "Cash at " + pointLabel(win, "current") + " was " + moneyPhrase(cashLine.current) + ", " + (windowChange > 0 ? "up " : "down ") + moneyPhrase(Math.abs(windowChange)) + " from " + moneyPhrase(openCash) + " at " + proseMonth(openPeriod) + " " + openPeriod.slice(0, 4) + ", with " + walkSame.map(function (part) {
+              var bit = moneyPhrase(Math.abs(part.amount)) + " of " + part.label;
+              if (part.prior != null && baseMonth) bit += (Number(part.amount) >= Number(part.prior) ? ", up from " : ", down from ") + moneyPhrase(part.prior) + " in " + baseMonth;
+              return bit;
+            }).join(" and ");
+            if (walkAgainst.length) {
+              var walkOffset = walkAgainst.reduce(function (sum, part) { return sum + Math.abs(part.amount); }, 0);
+              walkText += (largelyOffset(windowChange, walkOffset) ? ", largely offset by " : ", partly offset by ") + walkAgainst.map(function (part) { return moneyPhrase(Math.abs(part.amount)) + " of " + part.label; }).join(" and ");
+            }
+            cashBits.push(walkText + ".");
+            walked = true;
+          }
         }
-        cashBits.push(stockText + ".");
+        if (!walked && cashLine.comparison_amount != null && Math.abs(cashVariance) >= 10000) {
+          cashBits.push("Cash at " + pointLabel(win, "current") + " was " + moneyPhrase(cashLine.current) + ", from " + moneyPhrase(cashLine.comparison_amount) + " at " + pointLabel(win, "base") + ".");
+        } else if (walked && cashLine.comparison_amount != null) {
+          cashBits.push("Cash was " + moneyPhrase(cashLine.comparison_amount) + " at " + pointLabel(win, "base") + ".");
+        }
       }
     }
     var collections = collectionSpan(win, "current");
@@ -3855,7 +3890,7 @@
         if (baseCollections != null) collectionText += ", from " + moneyPhrase(baseCollections) + " in " + baseMonth;
         moneyBits.push(collectionText);
       }
-      if (billings) moneyBits.push("Calculated billings, revenue plus the change in deferred revenue, were " + moneyPhrase(billings.current) + " in " + month + ", from " + moneyPhrase(billings.base) + " in " + baseMonth);
+      if (billings) moneyBits.push(billingsClause(win, revenue, billings, month, baseMonth));
       cashBits.push(moneyBits.join(". ") + ".");
     }
     var receivables = stockRow(item, win, "ar", ["ar", "accounts_receivable"]);

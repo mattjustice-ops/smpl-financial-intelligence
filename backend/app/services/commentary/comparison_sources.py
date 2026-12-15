@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.services.commentary.operating_window import describe_seasonality, seasonality_sentence, year_to_date_months
+from app.services.commentary.operating_window import board_path_sentence, describe_seasonality, year_to_date_months
 from app.services.reporting.statement_commentary import comparison_windows
 
 
@@ -225,7 +225,7 @@ def _path_parts(
             compared_with=compared,
             subject="Revenue",
         )
-        revenue = _closed(seasonality_sentence(described, _discussion_money))
+        revenue = _closed(board_path_sentence(described, _discussion_money))
     arr = ""
     if net_new_series is not None:
         now = _net_new_months((waterfalls or {}).get("Actual"), months)
@@ -238,10 +238,7 @@ def _path_parts(
                 compared_with=compared,
                 subject="Net new ARR",
             )
-            drivers = _path_drivers(kind, current, base, waterfalls, months, baseline_months, net_new_series)
-            if described and drivers:
-                described["drivers"] = drivers
-            arr = _closed(seasonality_sentence(described, _discussion_money))
+            arr = _closed(board_path_sentence(described, _discussion_money))
     return revenue, arr
 
 
@@ -265,38 +262,6 @@ def _path_story(
         waterfalls=waterfalls,
     )
     return " ".join(part for part in (revenue, arr) if part)
-
-
-def _path_drivers(
-    kind: str,
-    current: dict | None,
-    base: dict | None,
-    waterfalls: dict | None,
-    months: list[str],
-    baseline_months: list[str],
-    net_new_series: dict | None,
-) -> list[dict[str, float | str]]:
-    """Movement totals for the same months the path covers. A budget path is the year, not the close month."""
-    if kind == "budget":
-        current = arr_window((waterfalls or {}).get("Actual"), months)
-        base = arr_window(net_new_series, baseline_months)
-    if not current or not base:
-        return []
-    return _movement_drivers(current, base)
-
-
-def _movement_drivers(current: dict, base: dict) -> list[dict[str, float | str]]:
-    rows = []
-    for key, label in (
-        ("new_business", "New business"),
-        ("expansion", "Expansion"),
-        ("contraction", "Contraction"),
-        ("churn", "Churn"),
-    ):
-        if current.get(key) is None or base.get(key) is None:
-            continue
-        rows.append({"label": label, "current": current[key], "baseline": base[key]})
-    return rows
 
 
 def _headcount(
