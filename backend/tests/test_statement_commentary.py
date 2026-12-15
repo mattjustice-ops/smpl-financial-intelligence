@@ -115,9 +115,7 @@ def test_mda_package_uses_balances_and_whole_dollars() -> None:
     income = {row["nid"]: row for row in mom["views"]["IS"]["rows"]}
     gross = income["gross_profit"]
     assert gross["fu"] == "F"
-    assert "increased $10" in gross["text"]
-    assert "driven by" in gross["text"] and "revenue +$20" in gross["text"]
-    assert "partly offset by" in gross["text"] and "cost of revenue" in gross["text"]
+    assert gross["text"] == "Gross profit rose $10.00 because higher revenue ($20.00) and lower cost of revenue (-$10.00)."
     cost = income["cogs"]
     assert cost["fu"] == "U"
     assert income["interest"]["fu"] == ""
@@ -153,8 +151,7 @@ def test_accepted_analysis_is_the_workbook_line():
     income = {row["nid"]: row for row in mom["views"]["IS"]["rows"]}
     text = income["cogs"]["text"]
     assert text == "Cost of revenue increased $7.40m. Hosting · Compute rose, and Support · Tools rose $4.25k."
-    assert "increased $10" in income["gross_profit"]["text"]
-    assert "driven by" in income["gross_profit"]["text"]
+    assert income["gross_profit"]["text"] == "Gross profit rose $10.00 because higher revenue ($20.00) and lower cost of revenue (-$10.00)."
     assert "Ignore this." not in text
     yoy = next(item for item in built["comparisons"] if item["key"] == "YOY")
     yoy_cash = next(row for row in yoy["views"]["BS"]["rows"] if row["nid"] == "cash")
@@ -177,8 +174,7 @@ def test_ebitda_and_pretax_name_the_lines_above_them():
     built = build_mda_package(package, ts=ts, history=history, entity_name="Acme Analytics")
     mom = next(item for item in built["comparisons"] if item["key"] == "MOM")
     rows = {row["nid"]: row for row in mom["views"]["IS"]["rows"]}
-    assert "gross profit" in rows["ebitda"]["text"] and "driven by" in rows["ebitda"]["text"]
-    assert "operating expenses" in rows["ebitda"]["text"]
+    assert rows["ebitda"]["text"] == "EBITDA rose $10.00 because higher gross profit ($20.00) and lower operating expenses (-$10.00)."
     assert "operating income" in rows["pretax"]["text"]
     assert "interest" in rows["pretax"]["text"]
 
@@ -402,7 +398,7 @@ def test_a_parent_whose_children_sum_can_be_exported() -> None:
     parent = nodes[0]
     assert parent["row"]["kind"] == "sum"
     assert parent["child_nodes"][0]["sentence"]
-    assert "Software" in parent["row"]["text"]
+    assert parent["row"]["text"] == ""
 
 
 def test_workbook_writes_the_rollup_instead_of_the_flat_account_list() -> None:

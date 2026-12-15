@@ -103,7 +103,7 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - [x] YoY and YTD cite ending ARR count, average, and mix when both months are loaded
 - [x] Tests in `backend/tests/test_m2_g9_multi_comparison.py` and `backend/tests/test_m2_g9_customer_comparison.py`
 
-Next: `spine/m2-g11-mda-presentation`.
+Next: `spine/m2-g12-variance-workbook`.
 
 ## m2-g10 executive tabs
 
@@ -119,3 +119,12 @@ Executive Discussion and Executive Summary keep their sections. The opening is o
 - [x] A dollar that is not on the slide is not in the sentence
 - [x] The deck does not add its own explanation
 - [x] Tests in `backend/tests/test_m2_g11_discussion.py`
+
+## m2-g12 variance workbook
+
+**Code path:** `mda_variance_package.py` places the discussion on the executive summary and each line's own commentary in the flux comment. A sentence whose dollar is not on the sheet is left off. Variance is the formula current minus comparison.
+
+- [x] The workbook quotes the discussion
+- [x] A dollar that is not on the sheet is left off
+- [x] The flux grid keeps a variance formula
+- [x] Tests in `backend/tests/test_m2_g12_variance_workbook.py`
