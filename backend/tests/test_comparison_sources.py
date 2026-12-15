@@ -82,6 +82,29 @@ def test_year_over_year_keeps_the_customer_story_beside_the_waterfall():
     assert by_id["ytd"]["path_story"].endswith(".")
 
 
+def test_year_to_date_headcount_opens_the_month_before_the_window():
+    from app.services.commentary.comparison_sources import _headcount
+
+    counted = _headcount(
+        {"months": ["2026-07"], "heads_total": [224]},
+        {"2025-07": 196, "2025-12": 210},
+        "ytd",
+        ["2026-01", "2026-07"],
+        ["2025-01", "2025-07"],
+    )
+    assert counted == {"current": 224, "prior": 210, "source": "payroll_register", "prior_period": "2025-12"}
+    missing = _headcount(
+        {"months": ["2026-07"], "heads_total": [224]},
+        {"2025-07": 196},
+        "ytd",
+        ["2026-01", "2026-07"],
+        ["2025-01", "2025-07"],
+    )
+    assert missing["current"] == 224
+    assert missing["prior"] is None
+    assert "prior_period" not in missing
+
+
 def test_budget_path_movements_are_the_year_not_the_close_month():
     months = [f"2026-{month:02d}" for month in range(1, 7)]
 

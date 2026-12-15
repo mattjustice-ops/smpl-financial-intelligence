@@ -265,6 +265,20 @@ def _path_story(
     return " ".join(part for part in (revenue, arr) if part)
 
 
+def _shift_month(period: str, delta: int) -> str | None:
+    if len(period) < 7:
+        return None
+    year = int(period[:4])
+    month = int(period[5:7]) + delta
+    while month < 1:
+        month += 12
+        year -= 1
+    while month > 12:
+        month -= 12
+        year += 1
+    return f"{year:04d}-{month:02d}"
+
+
 def _headcount(
     workforce: dict,
     history_heads: dict,
@@ -275,7 +289,7 @@ def _headcount(
     if not current_periods or not base_periods:
         return None
     current_period = current_periods[-1]
-    base_period = base_periods[-1]
+    base_period = _shift_month(current_periods[0], -1) if kind == "ytd" else base_periods[-1]
     current = _register_count(workforce, history_heads, current_period)
     if kind == "budget":
         prior = _series_count(workforce, "heads_budget_total", base_period)
@@ -288,7 +302,10 @@ def _headcount(
         source = "payroll_register"
     if current is None and prior is None:
         return None
-    return {"current": current, "prior": prior, "source": source}
+    counted = {"current": current, "prior": prior, "source": source}
+    if kind == "ytd" and prior is not None and base_period:
+        counted["prior_period"] = base_period
+    return counted
 
 
 def _register_count(workforce: dict, history_heads: dict, period: str) -> int | None:
