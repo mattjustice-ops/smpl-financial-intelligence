@@ -103,3 +103,23 @@ def test_budget_path_movements_are_the_year_not_the_close_month():
     assert "in in the budget" not in text
     assert "$10.00M" in arr
     assert "$999" not in text
+    assert "over the period" not in arr
+
+
+def test_a_period_within_ten_percent_leads_with_the_two_totals():
+    from app.services.commentary.comparison_sources import _discussion_money
+    from app.services.commentary.operating_window import board_path_sentence
+
+    text = board_path_sentence(
+        {
+            "subject": "Net new ARR",
+            "compared_with": "in the budget",
+            "labels": ["January", "February", "March", "April", "May", "June", "July"],
+            "current": [1_850_000] * 6 + [770_000],
+            "baseline": [1_800_000] * 6 + [2_060_000],
+        },
+        _discussion_money,
+    )
+    assert text.startswith("Net new ARR is in line with the budget over the period, $11.87M against $12.86M in the budget")
+    assert "running lower" not in text.split(". ")[0]
+    assert "July" in text

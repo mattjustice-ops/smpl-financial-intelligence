@@ -87,6 +87,28 @@ def _line(lines: dict[str, Any], key: str) -> dict[str, float] | None:
     return out
 
 
+def _at_point(label: str) -> str:
+    text = str(label or "")
+    if text.lower().startswith("the "):
+        return f"in {text}"
+    return f"at {text}"
+
+
+def _pace_label(group: dict[str, Any]) -> str:
+    """Name the parts that moved with the group. A part that moved the other way stays in its own sentence."""
+    from app.services.commentary.net_new_arr_bridge import LABELS, join_labels
+
+    change = float(group.get("change") or 0)
+    moves = group.get("member_changes") or {}
+    kept = []
+    for key in group.get("members") or []:
+        delta = float(moves.get(key) or 0)
+        if abs(delta) >= 1000 and change and (delta > 0) != (change > 0):
+            continue
+        kept.append(LABELS[key])
+    return join_labels(kept) if kept else str(group.get("label") or "")
+
+
 def _percent(delta: float, prior: float) -> str:
     if prior <= 0 or not delta:
         return ""
@@ -231,7 +253,7 @@ def _offset_words(evidence: dict[str, Any]) -> str:
             return "lower" if group["change"] < 0 else "higher"
         return "slower" if group["change"] < 0 else "faster"
 
-    line = f"{pace(subject, subject_kind)} {subject['label']} {verb} {pace(other, other_kind)} {other['label']}."
+    line = f"{pace(subject, subject_kind)} {_pace_label(subject)} {verb} {pace(other, other_kind)} {_pace_label(other)}."
     return line[:1].upper() + line[1:]
 
 
@@ -323,13 +345,22 @@ def discussion_sections(
         return text
 
     if current_arr and base_arr:
-        customer_lines = [bit for bit in (movement("new_business", "New business ARR", False), movement("expansion", "Expansion ARR from existing customers", True)) if bit]
+        customer_lines = [
+            bit for bit in (
+                movement("new_business", "New business ARR", False),
+                movement("expansion", "Expansion ARR from existing customers", True),
+                movement("reactivation", "Reactivation ARR", True),
+            ) if bit
+        ]
         if name_customers and customer_lines:
             event = next((item for item in events or [] if item.get("bucket") == "Expansion"), None)
             whole = abs(float(current_arr.get("expansion") or 0))
             phrase = _customer_phrase(event, "expansion", whole, month)
             if phrase and not phrase.startswith("all of it from "):
-                customer_lines[-1] = customer_lines[-1].rstrip(".") + ". " + phrase + "."
+                for index, line in enumerate(customer_lines):
+                    if line.startswith("Expansion ARR"):
+                        customer_lines[index] = line.rstrip(".") + ". " + phrase + "."
+                        break
         if customer_lines:
             headlines.append(_one_headline(customer_lines))
             blocks.append(("ARR and customers", " ".join(customer_lines)))
@@ -435,7 +466,8 @@ def discussion_sections(
                     f", or {_fixed(Decimal(str(lead_row['current'] / revenue['current'] * 100)), 1)}% of revenue against "
                     f"{_fixed(Decimal(str(lead_row['comparison'] / revenue['comparison'] * 100)), 1)}% in {base_month}"
                 )
-            rest = " and ".join(f"{_read(row['label'])} added {money_phrase(abs(row['variance']))}" for row in functions[1:])
+            rest_verb = "added" if up else "accounted for"
+            rest = " and ".join(f"{_read(row['label'])} {rest_verb} {money_phrase(abs(row['variance']))}" for row in functions[1:])
             text += (
                 f" {_read(lead_row['label'])} accounted for {money_phrase(abs(lead_row['variance']))} of the "
                 f"{'increase' if up else 'decrease'}, reaching {money_phrase(lead_row['current'])}{share}"
@@ -517,7 +549,7 @@ def discussion_sections(
         if receivables.get("comparison") is not None and receivables.get("variance") and round(receivables["variance"]):
             text += (
                 f", {'down' if receivables['variance'] < 0 else 'up'} {money_phrase(abs(receivables['variance']))} "
-                f"from {money_phrase(receivables['comparison'])} at {base_point}"
+                f"from {money_phrase(receivables['comparison'])} {_at_point(base_point)}"
             )
         if revenue and revenue.get("current"):
             text += f", or {round(receivables['current'] / revenue['current'] * 30)} days of revenue"
@@ -530,7 +562,7 @@ def discussion_sections(
         if deferred.get("comparison") is not None:
             text += (
                 f", {'down' if deferred['variance'] < 0 else 'up'} {money_phrase(abs(deferred['variance']))} "
-                f"from {money_phrase(deferred['comparison'])} at {base_point}"
+                f"from {money_phrase(deferred['comparison'])} {_at_point(base_point)}"
             )
         balance_bits.append(text)
     if balance_bits:
@@ -628,7 +660,7 @@ def notes_from_payload(payload: dict[str, Any]) -> dict[str, list[str]]:
         month=month_name,
         base_month="the budget",
         point=point,
-        base_point=point,
+        base_point="the budget",
         lines=lines,
         arr=arr,
         headcount=headcount,

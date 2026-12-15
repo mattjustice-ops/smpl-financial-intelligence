@@ -166,6 +166,7 @@ def customer_comparison_clause(
     *,
     revenue_current: float | None = None,
     revenue_prior: float | None = None,
+    money_fn: Any = None,
 ) -> str:
     """Board sentences for how the business operated versus last year.
 
@@ -176,7 +177,9 @@ def customer_comparison_clause(
     """
     if not isinstance(stamp, dict) or not stamp.get("ships"):
         return ""
-    from app.services.commentary.standard_writer import money
+    from app.services.commentary.standard_writer import money as standard_money
+
+    money = money_fn or standard_money
 
     count = int(stamp.get("customers") or 0)
     count_prior = int(stamp.get("customers_prior") or 0)

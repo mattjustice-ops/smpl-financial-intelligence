@@ -599,9 +599,10 @@ def _board_level(subject: str, level: str, compared: str) -> str:
 def board_path_sentence(raw: Any, money: Money) -> str:
     """Quarters and the month shape for the discussion.
 
-    The section already states the period total and the movements. This does not
-    repeat them, and it does not say the path is off last year when the months
-    are simply higher or lower.
+    When the period total is within 10% of the comparison, the lead says the
+    period is in line and names both totals. Otherwise the lead is only whether
+    the months are running higher or lower, because the section already states
+    the period total.
     """
     if not isinstance(raw, dict):
         return ""
@@ -622,7 +623,17 @@ def board_path_sentence(raw: Any, money: Money) -> str:
         return ""
     amounts = [value for value in current if value is not None]
     bases = [value for value in baseline if value is not None]
-    bits = [_board_level(subject, _level_sentence(labels, amounts, bases), compared)]
+    total = sum(amounts)
+    base_total = sum(bases)
+    if _side(total, base_total) == "with":
+        than = "the budget" if compared == "in the budget" else "last year"
+        lead = (
+            f"{subject} is in line with {than} over the period, "
+            f"{money(total)} {_against_value(money(base_total), compared)}"
+        )
+    else:
+        lead = _board_level(subject, _level_sentence(labels, amounts, bases), compared)
+    bits = [lead]
     bits.extend(_quarter_bits(labels, amounts, bases, compared, money))
     shape = _shape_detail(labels, amounts, bases, compared, money)
     if shape:

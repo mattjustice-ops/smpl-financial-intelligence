@@ -2708,9 +2708,8 @@
   function gtmMovement(win) {
     if (!win) return "";
     var summary = typeof global.boardGtmSummary === "function" ? global.boardGtmSummary(win) : null;
-    if (!summary || !summary.keys || !summary.keys.length || ((summary.basePipe == null || summary.baseMqls == null) && !summary.oneSided)) {
-      return pipelineSentence(win);
-    }
+    if (!summary || !summary.keys || !summary.keys.length) return pipelineSentence(win);
+    var sided = !!summary.oneSided || summary.basePipe == null || summary.baseMqls == null;
     function dollars(value) {
       if (value == null) return null;
       return summary.dollars ? Number(value) : Number(value) * 1e6;
@@ -2727,14 +2726,14 @@
       var pipeMove = Math.abs(pipe - basePipe) >= 1000;
       var pipeBit = "new pipeline was " + moneyPhrase(pipe) + (pipeMove ? (pipe < basePipe ? ", down from " : ", up from ") : ", in line with ") + moneyPhrase(basePipe) + " in " + prior;
       lead.push("Across " + summary.keys.length + " channels, " + pipeBit);
-    } else if (pipe != null && summary.oneSided) {
+    } else if (pipe != null && sided) {
       lead.push("Across " + summary.keys.length + " channels, new pipeline was " + moneyPhrase(pipe));
     }
     if (won != null && baseWon != null) {
       var wonMove = Math.abs(won - baseWon) >= 1000;
       var wonBit = "closed won was " + moneyPhrase(won) + (wonMove ? (won < baseWon ? ", down from " : ", up from ") : ", in line with ") + moneyPhrase(baseWon) + " in " + prior;
       lead.push(wonBit);
-    } else if (won != null && summary.oneSided) {
+    } else if (won != null && sided) {
       lead.push("closed won was " + moneyPhrase(won));
     }
     if (summary.mqls != null && summary.baseMqls != null) {
@@ -2742,7 +2741,7 @@
       var mqlThen = Math.round(summary.baseMqls);
       var mqlBit = "MQLs were " + mqlNow.toLocaleString() + (mqlNow === mqlThen ? ", in line with " : (mqlNow > mqlThen ? ", up from " : ", down from ")) + mqlThen.toLocaleString() + " in " + prior;
       lead.push(mqlBit);
-    } else if (summary.mqls != null && summary.oneSided) {
+    } else if (summary.mqls != null && sided) {
       lead.push("MQLs were " + Math.round(summary.mqls).toLocaleString());
     }
     var opening = "";
@@ -3093,10 +3092,16 @@
   }
 
   function pointLabel(win, side) {
+    if (side === "base" && win && (win.id === "budget" || win.id === "forecast")) return spanLabel(win, "base");
     var periods = (side === "base" ? win.base : win.current) || [];
     if (!periods.length) return "";
     var end = String(periods[periods.length - 1]);
     return proseMonth(end) + " " + end.slice(0, 4);
+  }
+
+  function placedPoint(win, side) {
+    var label = pointLabel(win, side);
+    return (/^the /i.test(label) ? "in " : "at ") + label;
   }
 
   var DEFERRED_KEYS = ["deferred_rev", "deferred_revenue", "dr"];
@@ -3311,13 +3316,20 @@
     }
     function group(key, keys, level, prior) {
       var names = members(keys);
+      var groupChange = level - prior;
+      var paced = names.filter(function (key) {
+        var change = (cur[key] || 0) - (pri[key] || 0);
+        if (Math.abs(change) < 1000 || !groupChange) return true;
+        return (change > 0) === (groupChange > 0);
+      });
       return {
         group: key,
         label: names.length ? bridgeJoin(names.map(function (name) { return labels[name]; })) : null,
+        paceLabel: paced.length ? bridgeJoin(paced.map(function (name) { return labels[name]; })) : null,
         plural: names.length > 1,
         current: level,
         prior: prior,
-        change: level - prior,
+        change: groupChange,
       };
     }
     var grossAdds = group("gross_additions", adds, currentAdds, priorAdds);
@@ -3454,7 +3466,7 @@
       object = losses;
       objectKind = "losses";
     } else return "";
-    var line = paceWord(subject, subjectKind) + " " + subject.label + " " + verb + " " + paceWord(object, objectKind) + " " + object.label + ".";
+    var line = paceWord(subject, subjectKind) + " " + (subject.paceLabel || subject.label) + " " + verb + " " + paceWord(object, objectKind) + " " + (object.paceLabel || object.label) + ".";
     return line.charAt(0).toUpperCase() + line.slice(1);
   }
 
@@ -3680,6 +3692,16 @@
           customerLines.push(expansion);
         }
       }
+      if (book.react != null && baseBook.react != null) {
+        var react = Math.abs(dollarsM(book.react));
+        var reactPrior = Math.abs(dollarsM(baseBook.react));
+        var reactDelta = react - reactPrior;
+        if (Math.abs(reactDelta) < 1000 && (react >= 1000 || reactPrior >= 1000)) {
+          customerLines.push("Reactivation ARR was " + moneyPhrase(react) + ", in line with " + baseMonth + ".");
+        } else if (Math.abs(reactDelta) >= 1000) {
+          customerLines.push("Reactivation ARR was " + (reactDelta < 0 ? "down " : "up ") + moneyPhrase(Math.abs(reactDelta)) + allowedPercent(reactDelta, reactPrior) + " at " + moneyPhrase(react) + ".");
+        }
+      }
       if (customerLines.length) {
         headlines.push(oneHeadline(customerLines));
         paragraphs.push(sectionBlock("ARR and customers", customerLines.join(" ")));
@@ -3781,8 +3803,9 @@
         var share = revenue && revenue.current && revenue.comparison_amount && lead.comparison_amount
           ? ", or " + (Number(lead.current) / Number(revenue.current) * 100).toFixed(1) + "% of revenue against " + (Number(lead.comparison_amount) / Number(revenue.comparison_amount) * 100).toFixed(1) + "% in " + baseMonth
           : "";
+        var restVerb = opexUp ? "added " : "accounted for ";
         var rest = functionRows.slice(1).map(function (row) {
-          return readLabel(row.label) + " added " + moneyPhrase(Math.abs(row.variance));
+          return readLabel(row.label) + " " + restVerb + moneyPhrase(Math.abs(row.variance));
         });
         spendText += " " + leadLabel + " accounted for " + moneyPhrase(Math.abs(lead.variance)) + " of the " + (opexUp ? "increase" : "decrease") + ", reaching " + moneyPhrase(lead.current) + share + (rest.length ? "; " + rest.join(" and ") : "") + ".";
       }
@@ -3873,9 +3896,9 @@
           }
         }
         if (!walked && cashLine.comparison_amount != null && Math.abs(cashVariance) >= 10000) {
-          cashBits.push("Cash at " + pointLabel(win, "current") + " was " + moneyPhrase(cashLine.current) + ", from " + moneyPhrase(cashLine.comparison_amount) + " at " + pointLabel(win, "base") + ".");
+          cashBits.push("Cash at " + pointLabel(win, "current") + " was " + moneyPhrase(cashLine.current) + ", from " + moneyPhrase(cashLine.comparison_amount) + " " + placedPoint(win, "base") + ".");
         } else if (walked && cashLine.comparison_amount != null) {
-          cashBits.push("Cash was " + moneyPhrase(cashLine.comparison_amount) + " at " + pointLabel(win, "base") + ".");
+          cashBits.push("Cash was " + moneyPhrase(cashLine.comparison_amount) + " " + placedPoint(win, "base") + ".");
         }
       }
     }
@@ -3898,7 +3921,7 @@
     if (receivables && receivables.current != null) {
       var arText = "Receivables at " + pointLabel(win, "current") + " were " + moneyPhrase(receivables.current);
       if (receivables.comparison_amount != null && receivables.variance != null && Math.round(Number(receivables.variance))) {
-        arText += ", " + (Number(receivables.variance) < 0 ? "down " : "up ") + moneyPhrase(Math.abs(receivables.variance)) + " from " + moneyPhrase(receivables.comparison_amount) + " at " + pointLabel(win, "base");
+        arText += ", " + (Number(receivables.variance) < 0 ? "down " : "up ") + moneyPhrase(Math.abs(receivables.variance)) + " from " + moneyPhrase(receivables.comparison_amount) + " " + placedPoint(win, "base");
       }
       if (revenue && revenue.current && win.current.length === 1) {
         arText += ", or " + Math.round(Number(receivables.current) / Number(revenue.current) * 30) + " days of revenue";
@@ -3907,7 +3930,7 @@
       balanceBits.push(arText);
     }
     if (deferred && deferred.current != null && deferred.variance != null && Math.abs(Number(deferred.variance)) >= 1000) {
-      balanceBits.push("deferred revenue at " + pointLabel(win, "current") + " was " + moneyPhrase(deferred.current) + (deferred.comparison_amount != null ? ", " + (Number(deferred.variance) < 0 ? "down " : "up ") + moneyPhrase(Math.abs(deferred.variance)) + " from " + moneyPhrase(deferred.comparison_amount) + " at " + pointLabel(win, "base") : ""));
+      balanceBits.push("deferred revenue at " + pointLabel(win, "current") + " was " + moneyPhrase(deferred.current) + (deferred.comparison_amount != null ? ", " + (Number(deferred.variance) < 0 ? "down " : "up ") + moneyPhrase(Math.abs(deferred.variance)) + " from " + moneyPhrase(deferred.comparison_amount) + " " + placedPoint(win, "base") : ""));
     }
     if (balanceBits.length) cashBits.push(balanceBits.join(", and ") + ".");
     if (cashBits.length) {
