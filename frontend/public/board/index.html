@@ -2434,9 +2434,7 @@ function boardWalkTable(walk) {
   var label = function (p) { return mo[parseInt(p.slice(5), 10) - 1] || p; };
     var walkM = function (v) {
       if (v == null || Number.isNaN(Number(v))) return '—';
-      var n = Math.round(Number(v) * 100) / 100;
-      var sign = n < 0 ? '-' : '';
-      return sign + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return tsFmt(Number(v));
     };
   var lines = [
     ['Beginning cash', 'beginning', false],

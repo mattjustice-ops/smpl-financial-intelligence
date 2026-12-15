@@ -7176,9 +7176,7 @@ function fcWalkTable(walk){
   }).join('');
   function walkDollars(v){
     if(v==null||Number.isNaN(Number(v))) return '—';
-    var n=Math.round(Number(v)*100)/100;
-    var sign=n<0?'-':'';
-    return sign+'$'+Math.abs(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+    return stmtFmtVal(Number(v));
   }
   var body=lines.map(function(line){
     var cells=walk.funded.map(function(m){
