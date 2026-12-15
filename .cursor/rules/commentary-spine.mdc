@@ -15,8 +15,9 @@ Context vocabulary (not a rung): `docs/commentary/CONTEXT_LAYERS.md`.
 3. One goal = one branch. No multi-goal “Claude dump” PRs.
 4. Board prose: no questions and no speculative hedges; owner questions go to the review queue only.
 5. Named dollars must foot; other-accounts is the sum of unnamed parts, never a plug.
-6. Do not call the product done at Milestone 1 (Campfire floor). Milestone 2 is the completed Why product.
-7. Extra context layers (ops/contract/policy) only when feeds are loaded and tied — see `CONTEXT_LAYERS.md`; never invent to improve narrative.
+6. Discussion shape (`docs/PRINCIPLES.md` P26 and `docs/commentary/SPINE.md`): one opening paragraph, then one section per subject. ARR stays with ARR. One dollar voice in that discussion. Do not restate a fact in a second section.
+7. Do not call the product done at Milestone 1 (Campfire floor). Milestone 2 is the completed Why product.
+8. Extra context layers (ops/contract/policy) only when feeds are loaded and tied — see `CONTEXT_LAYERS.md`; never invent to improve narrative.
 
 ## Gates
 
