@@ -4,7 +4,7 @@ Which docs are **current**, **needs update**, **historical**, or **archive**.
 Keep older files in the repo (C4); use this file so agents don’t treat stale text as SoT.  
 **Living SoT for operations:** [PRINCIPLES.md](./PRINCIPLES.md), [OPEN_ITEMS.md](./OPEN_ITEMS.md), [commentary/CURRENT.md](./commentary/CURRENT.md).
 
-Last verified pass: **2026-12-07** (principles-layer Part 2). Dates below are last known git touches where noted — re-verify when editing.
+Last verified pass: **2026-12-07** (principles-layer Part 2). **2026-12-15:** principles P24–P27, open items D8–D19, the data map, and the decisions log record GL detail as the actuals source, one method every month, and the discussion shape. Dates below are last known git touches where noted — re-verify when editing.
 
 | Status | Meaning |
 |---|---|

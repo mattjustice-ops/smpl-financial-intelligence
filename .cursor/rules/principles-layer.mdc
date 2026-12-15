@@ -21,4 +21,7 @@ Canonical docs:
 5. Prefer `docs/PRINCIPLES.md` over stale `Data_Model.md` / `Forecasting_Assumptions.md` / old reporting docs until those are updated (`DOC_STATUS.md`).
 6. Commentary work still follows `docs/commentary/CURRENT.md` (one rung) **and** these principles.
 7. Do not start deferred Forecast-commission / DW audits unless the user asks — see `OPEN_ITEMS.md` F2–F3 (after M2).
-8. **Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.**
+8. **GL detail is the actuals source** for the statements, the cash flow, and the cash forecast. The same classification every month. A side file does not fill one month. A zero, a mismatch between those tabs, or contract events in the wrong ARR bucket is an open item in `OPEN_ITEMS.md`, not a workaround.
+9. **Commentary:** one section, one subject, one dollar voice. ARR stays with ARR. Named dollars foot. See `docs/PRINCIPLES.md` P26.
+10. **Our goal is standardization. Not making things work with new sources and pasting over old ones. We need to find the key/core data that we can run our platform on.** We cannot switch sources on a monthly basis, pull from another location to make one of our tabs work.
+11. **Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.**

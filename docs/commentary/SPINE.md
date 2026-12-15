@@ -9,6 +9,8 @@ Variance commentary in the reporting engine that is Why-outcome driven and found
 
 **Process:** one goal = one branch. Build only the current rung. Merge (or abandon) before climbing. Full branch set exists from day one so the climb is visible.
 
+**Discussion shape:** one comparison, one opening paragraph, then one section per subject (ARR and customers, retention, revenue, spending and profit, cash, go to market, workforce). A fact lives in one section. ARR movements stay with ARR and retention. Every dollar in that discussion uses one voice. Named dollars foot. A missing feed is left out. The rule is P26 in `docs/PRINCIPLES.md`.
+
 **Active rung:** see [CURRENT.md](CURRENT.md).
 
 **Context layers (vocabulary, not a shortcut):** [CONTEXT_LAYERS.md](CONTEXT_LAYERS.md) — ledger honesty (M1) vs volume/contract/policy layers when feeds exist (M2); account families, chains, link keys. Honesty first; do not jump rungs to use that vocabulary in code.

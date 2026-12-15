@@ -2,7 +2,7 @@
 
 **Status:** Starter — settled routes only. Expand as feeds are verified.  
 **Rule:** Board / Reporting / Commentary read the **DW**. Engines may formula, then **write DW**.  
-**Last updated:** 2026-12-07.
+**Last updated:** 2026-12-15.
 
 Full field catalog: [FIELDS.md](./FIELDS.md) (also starter).  
 Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
@@ -24,17 +24,17 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 
 | Feed | DW | Surface | Notes |
 |---|---|---|---|
-| Actual GL detail (customer / demo load) | `gl_actuals` (Actual) | Financial statements, Management P&L, MD&A, Board, marketing **spend** | GL is SoT for booked spend and statement construction |
+| Actual GL detail (customer / demo load) | `gl_actuals` (Actual) | Financial statements, cash flow, cash forecast, Management P&L, MD&A, Board, marketing **spend** | Primary actuals source. Same classification every month. A vendor-payment file, a cash-flow CSV, or a recognition schedule does not replace the GL for one month. |
 | Forecast / Budget GL detail | `gl_actuals` and/or `forecast_gl_detail` (as loaded/synced) | Drilldown / engines | Scenario-tagged; not a substitute for Actual books |
-| ARR / MRR movements | Opportunities and the subscription book. The waterfall is the compiled schedule | Board ARR, commentary, Forecast/Budget bridges | Show the schedule only when each movement equals the matching deals and the ending equals the contracts open that day. A smoothed or gap-filled waterfall is not the source |
+| ARR / MRR movements | Opportunities and the subscription book. The waterfall is the compiled schedule | Board ARR, commentary, Forecast/Budget bridges | Show the schedule only when each movement equals the matching deals and the ending equals the contracts open that day. A smoothed or gap-filled waterfall is not the source. Trace: New Business is new logo only. Winback is Reactivation. First-year expansion is Expansion. First-year contraction is Contraction. No-start is Churn. A bucket whose customer rows do not foot stays a gap (D19). Do not split new-logo rows to force the tie. |
 | Marketing volumes (funnel, MQLs, channels) | Marketing / funnel tables | GTM, commentary volumes | **Volumes only** — dollars from GL 6300–6340 |
 | Vendor usage meters | Vendor usage marts | CoR bottom-up where metered | Display when loaded; don’t invent usage |
 | Customer / product usage (ARR labels, usage revenue, and cost of revenue) | `actual_product_usage`: period × customer × product × meter. Qty, contracted qty, rates, commit, overage, nullable unit cost. No per-user events. | Revenue facts rung after G6. ARR dollars stay on the waterfall. | See OPEN_ITEMS **F8** |
 | Workforce roster / HC plan | Roster / headcount plan tables | Board HC, Budget/Forecast HC | One HC source direction; overview uses loaded sources |
 | Commission plans / schedules / roll-forwards | `*_commission_plans`, `*_commission_schedule`, `*_deferred_commissions_rollforward` | Budget promote (strong); Forecast (**must generate** post-M2); Board via DW | Actual completeness = data item |
-| Cash bridge / CFS mapping | Compiled close schedules + GL classifications | Board cash, tie-outs | GL-led; **no** Other-operating auto-plug |
+| Cash bridge / CFS mapping | GL classifications. The cash forecast and the cash flow statement use the same lines | Board cash, cash forecast, tie-outs | A payment is a debit to 2000 and a credit to 1000. The vendor-payment file is not the test of what was paid (D15). Financing on the cash tab is the financing classification on the statement, every month (D12–D14, D17). Tax is the loaded 7200 / 2300 pair (D1, D18). **No** Other-operating auto-plug. A zero on the cash tab when the statement has the activity is an open item, not a typed amount. |
 | Close month setting | `organizations.close_month` | All modules | = loaded Actual close (demo July 2026) |
-| Commentary grains / freeze packs | Close insight / freeze artifacts | Board Why, MD&A | Evidence-only; other-accounts foots |
+| Commentary grains / freeze packs | Close insight / freeze artifacts | Board Why, MD&A | Evidence-only; other-accounts foots. One section, one subject, one dollar voice (P26). ARR movements are not restated under revenue. |
 
 ---
 
@@ -51,9 +51,11 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 ## Explicit non-sources for Board
 
 - Live recalculation of Actual tax, cash plugs, or MQLs from spend÷CPL
+- A vendor-payment file, a cash-flow CSV, or a recognition schedule standing in for GL detail on one month
 - Marketing channel $ as booked spend
 - Summary P&L that disagrees with GL
 - Stale typed assumption files presented as books
+- A second dollar format, or a second section, repeating a fact the discussion already stated
 - rXX seed folder names (historical only)
 
 ---

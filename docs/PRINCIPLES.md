@@ -9,16 +9,29 @@
 ## Operating model (non-negotiable)
 
 ```
-GL + base feeds                    →  DW (Actual as loaded)
-Forecast engine (forecast months)  →  formulas → writes DW
-Budget engine                      →  always formulaic → writes DW
-Board / Reporting / Commentary / Close surfaces  →  read DW only
+GL detail (every actual month, same rules)  →  DW (Actual as loaded)
+Forecast engine (forecast months)           →  formulas → writes DW
+Budget engine                               →  always formulaic → writes DW
+Board / Reporting / Commentary / Close      →  read DW only
 ```
 
+- **GL detail is the actuals source.** The income statement, the balance sheet, the cash flow statement, and the cash forecast all read that ledger. A vendor-payment file, a cash-flow CSV, a recognition schedule, or a summary pack does not replace it for one month.
+- **The same classification every month.** A month that was built differently is a finding. It does not get its own file, its own classifier, or a formula so the tab looks like the other months.
 - **Close month** = whatever Actuals are loaded for that org (**demo now: July 2026**).
 - **Missing data** is flagged or left blank — **never** invented, never hidden behind a formula fallback.
+- **A screen that does not match the books is an open item, written down in the same pass.** Zeros on the cash forecast, the cash forecast disagreeing with the cash flow tab, and contract events sitting in the wrong ARR bucket are examples. Do not relabel, reclassify, or fill the screen to clear them.
 - **Data problems** → document in `OPEN_ITEMS.md` and fix later. **Do not** work around them in the platform.
 - **Platform plugs are forbidden.** If a plug lives **in the DW**, leave it for now and list it as future data work; always say **DW vs platform** when calling something a plug.
+
+## Standardization
+
+Our goal is standardization. Not making things work with new sources and pasting over old ones. We need to find the key/core data that we can run our platform on.
+
+That core is the input set for every month. GL detail is the actuals core. We cannot switch sources on a monthly basis, or pull from another location to make one tab work.
+
+## Commentary shape
+
+The executive discussion is one comparison. The opening is one paragraph. Each section states one subject: ARR and customers, retention, revenue, spending and profit, cash, go to market, workforce. A fact lives in one section. ARR movements stay with ARR and retention. Revenue does not restate them. Every dollar in that discussion uses one voice (`$11.07M`, `$734.67k`). A path comparison uses that same voice. Named dollars foot. A missing feed is left out.
 
 ## Import and Table Update
 
@@ -53,6 +66,10 @@ Import only saves the files or loads data. Table Update is the step that builds 
 | P21 | **Forecast engine must generate** the DW outputs Board needs from forecasted bookings / pipeline / quotas (commissions and related). Simpler math is fine; “only consume pre-loaded lines” is not enough. **Post-M2** upgrade — see `OPEN_ITEMS.md`. |
 | P22 | **A shown total is the sum of the loaded detail for that subject.** Statements and spend sum the general ledger. ARR sums the opportunities and the subscriptions open on the month-end date. Headcount sums the roster. Funnel counts sum the funnel rows. A waterfall, statement pack, or other prepared total is shown only when this system compiled it from that detail and it still equals the detail. A total that was smoothed, filled in to force a tie, copied forward, or typed so a screen would balance is not a source. The platform does not keep a second number to make the first one balance. If the detail is missing, or the prepared total does not equal it, show the gap. |
 | P23 | **Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.** |
+| P24 | **GL detail is the actuals source, and the classification is the same every month.** Statements, the cash flow, and the cash forecast read that ledger. A side file does not fill one month. A month that was posted differently is recorded in `OPEN_ITEMS.md`. It is not given a one-month workaround. |
+| P25 | **A mismatch is a finding, not a shortcut.** If the cash forecast is zero where the cash flow statement has the activity, if those two tabs disagree, or if ARR customer events are in the wrong waterfall bucket, name it and list it. Do not type a number, split a row, or read another file so the screen looks right. |
+| P26 | **Commentary: one section, one subject, one dollar voice.** The opening is one paragraph. ARR stays with ARR. Named dollars foot. Do not repeat a fact in a second section or a second format (`$11.07M` and `$11.07m` are not both allowed in one discussion). |
+| P27 | **Our goal is standardization. Not making things work with new sources and pasting over old ones. We need to find the key/core data that we can run our platform on.** We cannot switch sources on a monthly basis, pull from another location to make one of our tabs work. |
 
 ---
 
@@ -76,6 +93,9 @@ Import only saves the files or loads data. Table Update is the step that builds 
 | G14 | Demo paint, cash plugs, SMPL stamps on **real customer** closes | Customer profile + that org’s DW only |
 | G15 | Salvage paths that invent numbers | Prefer loaded sources; inventing salvage is debt |
 | G16 | Build the statements while a file or an API load is still coming in | Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped. |
+| G17 | Switch sources by month, or pull another file so one tab has a number | One core input set. Actuals stay on GL detail. |
+| G18 | Give one month its own actuals method, or fill a zero from a side file | Same classification as every other month. Record the break in `OPEN_ITEMS.md`. |
+| G19 | Restate a fact in a second commentary section, or in a second dollar format | One section, one subject, one voice. |
 
 ---
 

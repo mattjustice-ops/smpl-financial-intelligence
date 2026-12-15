@@ -3,6 +3,8 @@
 > Month-end close workflow for B2B SaaS finance teams using this platform.  
 > The platform supports close **reporting and reconciliation** — not GL posting or subledger close in the ERP.
 
+Living rules, ahead of the runbook below: [PRINCIPLES.md](./PRINCIPLES.md), [OPEN_ITEMS.md](./OPEN_ITEMS.md), [data/DATA_MAP.md](./data/DATA_MAP.md). GL detail is the actuals source. The same classification is used every month. A zero on the cash forecast, a cash-forecast row that does not match the cash flow statement, or ARR events in the wrong bucket is written into `OPEN_ITEMS.md` in that pass. It is not patched on the screen.
+
 ## Import and Table Update
 
 Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.
