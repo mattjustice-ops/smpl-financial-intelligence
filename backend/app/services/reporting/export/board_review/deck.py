@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 
+from app.services.commentary.discussion_sections import notes_from_payload
 from app.services.reporting.export.board_review.fill import Deck, fill
 from app.services.reporting.export.board_review.from_bundle import review_input
 from app.services.reporting.export.schemas import ReportingBundle
@@ -20,6 +21,7 @@ def build_named_slot_deck(
     payload = review_input(bundle, finalized=finalized, ts_data=ts_data)
     if payload is None:
         return None
+    payload["engine_notes"] = notes_from_payload(payload)
     reg = json.loads((_HERE / "slots.json").read_text(encoding="utf-8"))
     deck = Deck(str(_HERE / "template.pptx"), reg)
     fill(deck, payload)

@@ -270,6 +270,10 @@ def test_mda_deck_fills_named_slots_and_does_not_call_the_model(monkeypatch):
     raw, source = build_mda_deck_pptx_bytes(_bundle(), use_ai_commentary=False)
     assert source == "named_slots"
     assert raw[:2] == b"PK"
+    slides = zipfile.ZipFile(BytesIO(raw))
+    deck_text = " ".join(slides.read(name).decode("utf-8", "ignore") for name in slides.namelist() if name.startswith("ppt/slides/slide"))
+    assert "What it means" not in deck_text
+    assert "annualized rate" not in deck_text
     root = etree.fromstring(zipfile.ZipFile(BytesIO(raw)).read("ppt/charts/chart1.xml"))
     ns = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart", "a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
     texts = ["".join(t.text or "" for t in node.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}t")) for node in root.findall(".//c:dLbl", ns)]
