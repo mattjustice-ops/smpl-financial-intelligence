@@ -6,8 +6,9 @@ data, (3) shows or hides a slide or an unused channel row, and (4) colours a var
 (ahead of plan) or red (behind). It never moves, resizes, regroups or restyles a shape, and it never
 searches the deck for words: every write is by slot name.
 
-Commentary: accepted notes from the close come first, then paragraphs built from the figures on the
-slide. Each paragraph is kept only if every dollar in it is already in a shape on that slide, and only
+Commentary: accepted notes from the close come first, then the discussion sections for that
+slide. A paragraph the filler would build from the figures is not written. Each quoted sentence is
+kept only if every dollar in it is already in a shape on that slide, and only
 while the box has room. The slide title is the slide's message, held to the same rule; if it cannot
 meet it, the title falls back to the section name.
 
@@ -19,6 +20,8 @@ import json
 import re
 import sys
 from decimal import Decimal, ROUND_HALF_UP
+
+from app.services.commentary.discussion_sections import _sentences
 
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
@@ -127,10 +130,37 @@ def chart_amount(s):
 
 
 TOKEN = re.compile(r'\$[\d,]+(?:\.\d+)?[KM]?')
+WIDE = re.compile(r'\$[\d,]+(?:\.\d+)?[KkMm]?')
 
 
 def dollars(s):
     return TOKEN.findall(s.replace(WJ, ''))
+
+
+def quote_sentence(text, visible):
+    """Rewrite each dollar to the amount already printed on the slide, or drop the sentence."""
+    parsed = []
+    for token in visible:
+        value, step = parse_amount(token)
+        if value is not None:
+            parsed.append((token, value, step or Decimal(1)))
+
+    def replace(match):
+        value, step = parse_amount(match.group(0).replace('k', 'K').replace('m', 'M'))
+        if value is None or not parsed:
+            return match.group(0)
+        best, best_gap = None, None
+        for shown, got, shown_step in parsed:
+            gap = abs(value - got)
+            tol = max(step or Decimal(0), shown_step) / 2 + Decimal('0.01')
+            if gap <= tol and (best_gap is None or gap < best_gap):
+                best, best_gap = shown, gap
+        return best or match.group(0)
+
+    aligned = WIDE.sub(replace, text)
+    if any(token not in visible for token in WIDE.findall(aligned)):
+        return ''
+    return aligned
 
 
 # ------------------------------------------------------------------ labels from the close date
@@ -1359,6 +1389,7 @@ def fill(deck, inp):
             deck.blank_slide(k)
     heads_ = {n for n, s in deck.reg.items() if s['kind'] in ('commentary', 'headline')}
     notes = inp.get('notes', {})
+    engine = inp.get('engine_notes') if isinstance(inp.get('engine_notes'), dict) else {}
     report = {}
     for k in [x for x in deck.sections if x != 'cover']:
         if not shown.get(k, True):
@@ -1374,7 +1405,11 @@ def fill(deck, inp):
             cands = []
             for n in notes.get(grp, []) if isinstance(notes.get(grp), list) else ([notes[grp]] if notes.get(grp) else []):
                 cands.append(('close note', (n.get('lead', ''), ' ' + n.get('body', '').lstrip()) if isinstance(n, dict) else ('', n)))
-            cands += [('built', (a, b)) for a, b in built.get(grp, [])]
+            for text in (engine.get(grp) or []):
+                for sentence in _sentences(str(text)):
+                    quoted = quote_sentence(sentence, vis)
+                    if quoted:
+                        cands.append(('engine', ('', quoted)))
             ok_, dropped, n_notes = [], [], 0
             for src, (a, b) in cands:
                 miss = [x for x in dollars(a + b) if x not in vis]

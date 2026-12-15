@@ -15,8 +15,8 @@ This file is the acceptance stub. Fill checks as M2 rungs land. The MD&A deck is
 - [x] Escalation rules fire M2 webs on material moves (not stuck at Campfire floor).
 - [ ] Board prose question-free; queue actionable in the reporting UI path.
 - [ ] MoM, budget, and quarter over quarter use the same engine (forecast/YoY when those comparisons are in the pack).
-- [ ] Executive Discussion + Summary consume this commentary only.
-- [ ] MD&A slides quote this commentary only.
+- [x] Executive Discussion + Summary consume this commentary only.
+- [x] MD&A slides quote this commentary only.
 - [ ] Variance workbook quotes this commentary only and feet.
 - [ ] CFO spot-check pack accepted (large labor explained or queued; software named; subscription/ARR honest).
 

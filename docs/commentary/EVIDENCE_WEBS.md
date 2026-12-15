@@ -103,4 +103,19 @@ Ledger / Campfire-floor Why (`driver=ledger`) does **not** require an extra web.
 - [x] YoY and YTD cite ending ARR count, average, and mix when both months are loaded
 - [x] Tests in `backend/tests/test_m2_g9_multi_comparison.py` and `backend/tests/test_m2_g9_customer_comparison.py`
 
-Next: `spine/m2-g10-exec-tabs`.
+Next: `spine/m2-g11-mda-presentation`.
+
+## m2-g10 executive tabs
+
+**Done — #758, #759, #760, #762.**
+
+Executive Discussion and Executive Summary keep their sections. The opening is one paragraph for the comparison on the screen. Each section is a short summation of the loaded book, retention, revenue, spending and profit, cash, go-to-market, and headcount. A missing feed is left out.
+
+## m2-g11 MD&A slides
+
+**Code path:** `discussion_sections.py` writes the sections. The named-slot deck places those sentences in the commentary boxes and does not add a paragraph of its own. A sentence whose dollar is not already on the slide is left off.
+
+- [x] A slide sentence is one of the discussion sections
+- [x] A dollar that is not on the slide is not in the sentence
+- [x] The deck does not add its own explanation
+- [x] Tests in `backend/tests/test_m2_g11_discussion.py`

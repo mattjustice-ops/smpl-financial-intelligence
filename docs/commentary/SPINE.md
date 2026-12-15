@@ -90,7 +90,7 @@ Do **not** copy Campfire’s “may reflect…” / “Confirm whether…” hed
 | `spine/m1-g6-direction-honesty` | Direction honesty | No false `increased $X to $Y`. **Done — #719.** |
 | `spine/m1-g7-campfire-gate` | Campfire gate | Fixture + two-close regression; identity bridges share floor voice. **Done — #720.** M1 floor snapshot: [baselines/m1-campfire-floor/](baselines/m1-campfire-floor/README.md). |
 
-M1 is closed. Goal 9 is done (`m2-g0` … `m2-g9`). Active climb is **`spine/m2-g10-exec-tabs`**. Diff M2 prose against the M1 baseline above.
+M1 is closed. Goal 10 is done (`m2-g0` … `m2-g10`). Active climb is **`spine/m2-g11-mda-presentation`**. Diff M2 prose against the M1 baseline above.
 
 ## Milestone 2 branches
 
@@ -106,8 +106,8 @@ M1 is closed. Goal 9 is done (`m2-g0` … `m2-g9`). Active climb is **`spine/m2-
 | `spine/m2-g7-revenue-facts` | Revenue facts | Grouped `actual_product_usage` plus loader. Cite quantity, commit vs overage, and unit cost only when loaded. Empty feed queues. No demo rows. **Done — #734.** See F8. |
 | `spine/m2-g8-review-queue` | Review queue as product | Missing feeds and tie breaks are a list on the reporting screen. Choosing one opens that line. None of that text is in board prose. The screen does not ask an owner. **Done — #735.** |
 | `spine/m2-g9-multi-comparison` | Multi-comparison | Same escalation and webs on MoM, budget, and quarter over quarter. Forecast and YoY use that engine when those comparisons are in the pack. A monthly meter is not pasted onto another window. **Done — #753, #754, #756.** |
-| `spine/m2-g10-exec-tabs` | Exec Discussion + Summary | The existing sections keep their layout. The opening is one paragraph, and each section is a short summation of the same loaded facts. **Active.** |
-| `spine/m2-g11-mda-presentation` | MD&A presentation | Slides quote this engine. No second narrative. |
+| `spine/m2-g10-exec-tabs` | Exec Discussion + Summary | The existing sections keep their layout. The opening is one paragraph, and each section is a short summation of the same loaded facts. **Done — #758, #759, #760, #762.** |
+| `spine/m2-g11-mda-presentation` | MD&A presentation | Slides quote the discussion sections. A sentence stays only when its dollars are already on that slide. **Active.** |
 | `spine/m2-g12-variance-workbook` | Variance commentary workbook | Excel leave-behind. Same engine, same feet, Campfire-style flux layout. |
 | `spine/m2-g13-product-gate` | Product acceptance gate | Checklist green on two closes, including the deck and the workbook. **Closes M2.** |
 
