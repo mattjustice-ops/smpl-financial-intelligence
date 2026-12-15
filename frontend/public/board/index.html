@@ -1697,7 +1697,7 @@ function boardGtmNarrative(s) {
     const baseBit = nbBase != null ? ' ' + s.baseTitle + ' New Business ARR was ' + gtmPhrase(nbBase) + '.' : '';
     parts.push(Math.abs(gap) < 5000
       ? `Channel closed won equals the ${gtmPhrase(nb)} New Business ARR in the waterfall.${baseBit}`
-      : `Channel closed won (${gtmPhrase(wonDollars)}) counts New Business deals booked; the waterfall's ${gtmPhrase(nb)} New Business ARR is the first-year customer bucket (new logo, winback and first-year expansion, net of first-year contraction and no-starts), ${gap > 0 ? gtmPhrase(gap) + ' more' : gtmPhrase(-gap) + ' less'} than channel closed won.${baseBit}`);
+      : `Channel closed won (${gtmPhrase(wonDollars)}) counts New Business deals booked. The waterfall's ${gtmPhrase(nb)} New Business is the new-logo amount, ${gap > 0 ? gtmPhrase(gap) + ' more' : gtmPhrase(-gap) + ' less'} than channel closed won.${baseBit}`);
   }
   const conv = s.window ? s.conv : (s.year && s.year.conv != null ? s.year.conv : null);
   if (conv != null) {

@@ -222,7 +222,7 @@ const checks = [
   ["board HTML no direct Anthropic API", !boardHtml.includes("api.anthropic.com"), true],
   ["board HTML has no aiComm stub or static export fallback (board-hydrate owns both)", !/async function aiComm\(|BOARD_EXPORTS|\/board\/exports\//.test(boardHtml), true],
   ["static board exports are not published under /board/exports", fs.existsSync(path.join(__dirname, "../public/board/exports")), false],
-  ["GTM narrative reconciles channel closed won to the waterfall's New Business bucket by definition, not as unattributed ARR", boardHtml.includes("is the first-year customer bucket (new logo, winback and first-year expansion, net of first-year contraction and no-starts)") && !boardHtml.includes("not attributed to a channel"), true],
+  ["GTM narrative reconciles channel closed won to the waterfall's new-logo amount, not as unattributed ARR", boardHtml.includes("New Business is the new-logo amount") && !boardHtml.includes("not attributed to a channel"), true],
   ["GTM win-rate colors compare to the blended win rate, not typed bands", boardHtml.includes("blendedWr: pipe ? keys.reduce((s, k) => s + (+ch[k].wr || 0) * (+ch[k].pipe || 0), 0) / pipe : null") && !/gtmCh\[k\]\.wr>\d/.test(boardHtml), true],
   ["Sales reps are quota carriers only (every rep has a quota type other than Non-Quota)", sdReps.length > 0 && sdReps.every((r) => r.quota_type && r.quota_type !== "Non-Quota"), true],
   ["Sales team totals are the Bookings ARR closers", SD.team_quota_type, "Bookings ARR"],

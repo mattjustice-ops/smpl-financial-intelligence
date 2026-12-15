@@ -6,8 +6,9 @@ enough to read. A long journal is a count that ties to the account, and the
 lines are a further step. A forecast month has no journal. Its bookings are the
 opportunities. Closed deals explain bookings. They sit beside recognized
 revenue and are not added into it. Each waterfall line is the customer
-movements counted on that line. A first-year expansion is new business, so
-it is not also listed under expansion.
+movements counted on that line. A winback is reactivation, a first-year
+expansion is expansion, a first-year contraction is contraction, and a
+no-start is churn. New business is the new-logo amount.
 """
 
 from __future__ import annotations
@@ -72,7 +73,8 @@ BS_GRAINS = set(BS_GRAIN_BY_LINE.values())
 CREDIT_GRAINS = {"ap", "deferred_rev", "debt", "equity"}
 LEDGER_LINES = COST_LINES | BELOW_EBITDA | BS_GRAINS
 REDUCING = {"Contraction", "Churn"}
-# One customer movement belongs to one waterfall line. The first-year lines are New Business.
+# One customer movement belongs to one waterfall row. The row is the column the
+# amount is already stored on, not the first-year bucket.
 LINE_SIGN = {line: sign for line, _column, sign, _label in NEW_BUSINESS_LINES}
 LINE_SIGN.update({line: sign for line, _column, sign in CUSTOMER_SUCCESS_LINES})
 LINE_LABEL = {line: label for line, _column, _sign, label in NEW_BUSINESS_LINES}
@@ -83,19 +85,12 @@ LINE_LABEL.update({
     "reactivation": "Reactivation",
 })
 LINE_ORDER = {line: index for index, line in enumerate(LINE_SIGN)}
-NEW_BUSINESS_LINES_ONLY = tuple(line for line, *_rest in NEW_BUSINESS_LINES)
 MOVEMENT_LINES = {
-    "New Business": NEW_BUSINESS_LINES_ONLY,
-    "Expansion": ("expansion",),
-    "Reactivation": ("reactivation",),
-    "Contraction": ("contraction",),
-    "Churn": ("churn",),
-}
-KEPT_WITH_NEW_BUSINESS = {
-    "Expansion": "A first-year expansion is counted in new business and is not listed here.",
-    "Reactivation": "A winback is counted in new business and is not listed here.",
-    "Contraction": "A first-year contraction is counted in new business and is not listed here.",
-    "Churn": "A no-start is counted in new business and is not listed here.",
+    "New Business": ("new_logo",),
+    "Expansion": ("expansion", "first_year_expansion"),
+    "Reactivation": ("reactivation", "winback"),
+    "Contraction": ("contraction", "first_year_contraction"),
+    "Churn": ("churn", "no_start"),
 }
 MOVEMENT_LABEL = {
     "New Business": "new business",
@@ -297,16 +292,9 @@ def _piece_trace(
     if missing:
         note += f"The customer movements that make up {label} are not loaded for this month."
     elif count and movement == "New Business":
-        note += (
-            "These customer movements total new business. "
-            "New logo, winback, and first-year expansion add. "
-            "First-year contraction and no-start reduce it."
-        )
+        note += "These customer movements total new business."
     elif count:
         note += f"These customer movements total {label}."
-        kept = KEPT_WITH_NEW_BUSINESS.get(movement)
-        if kept:
-            note += " " + kept
         if movement in REDUCING:
             note += " The amounts are the reduction in ARR."
     else:
