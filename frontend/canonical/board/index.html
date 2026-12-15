@@ -4751,7 +4751,7 @@ function renderSales(area) {
     area.innerHTML = `<div class="slide">
   <div class="slide-title">Sales Intelligence</div>
   <div class="full-card"><div class="card-title" style="margin-bottom:6px">Sales quotas not loaded</div>
-  <div class="card-sub">No Actual_Sales_Quotas rows are loaded through ${CLOSE_LABEL}, so quota, attainment, pipeline and rep views are not shown. Nothing is estimated.</div></div>
+  <div class="card-sub">No Actual_Sales_Quotas rows are loaded through ${CLOSE_LABEL}, so quota, attainment, and rep views are not shown. Nothing is estimated.</div></div>
 </div>`;
     return;
   }
@@ -4759,16 +4759,14 @@ function renderSales(area) {
   area.innerHTML = `<div class="slide">
   <div class="slide-title">Sales Intelligence</div>
   <div class="slide-sub">${sk.reps} quota-carrying reps · ${sk.regions} regions · ${sk.range} actuals from Actual_Sales_Quotas.csv + Budget_Sales_Quotas.csv${closeGap}</div>
-  <div class="kpi-strip kpi-strip-5">
+  <div class="kpi-strip kpi-strip-4">
     <div class="kpi"><div class="kpi-lbl">YTD Ramped Quota</div><div class="kpi-val">${_sf(sk.quota)}</div><div class="kpi-delta neu">${sk.team} · ${sk.range}</div></div>
     <div class="kpi"><div class="kpi-lbl">YTD Attained</div><div class="kpi-val">${_sf(sk.attained)}</div><div class="kpi-delta neu">${sk.pct!=null?_sp(sk.pct)+' of ramped quota':'—'}</div></div>
     <div class="kpi"><div class="kpi-lbl">${CLOSE_MO} Attainment</div><div class="kpi-val">${sk.closePct!=null?_sp(sk.closePct):'—'}</div><div class="kpi-delta neu">${sk.closePct!=null?CLOSE_LABEL+' · '+sk.team:'Not loaded'}</div></div>
-    <div class="kpi"><div class="kpi-lbl">${CLOSE_MO} Open Pipeline</div><div class="kpi-val">${_sf(sk.pipeline,1)}</div><div class="kpi-delta neu">${sk.pipeline==null?'Not loaded':sk.coverage!=null?sk.coverage.toFixed(1)+'× New Business coverage':'Coverage not loaded'}</div></div>
     <div class="kpi"><div class="kpi-lbl">YTD Commission Paid</div><div class="kpi-val">${sk.comm!=null?_sf(sk.comm):'—'}</div><div class="kpi-delta neu">${sk.comm!=null?sk.commReps+' on commission':'Not loaded'}</div></div>
   </div>
   <div class="subnav" style="margin-bottom:14px">
     <button class="snav-btn on" onclick="showSTab('overview',this)">Overview</button>
-    <button class="snav-btn" onclick="showSTab('pipeline',this)">Pipeline</button>
     <button class="snav-btn" onclick="showSTab('map',this)">Region Map</button>
     <button class="snav-btn" onclick="showSTab('reps',this)">Rep Leaderboard</button>
     <button class="snav-btn" onclick="showSTab('commissions',this)">Commissions</button>
@@ -4792,7 +4790,6 @@ function _buildSTab(name) {
   const el = document.getElementById('sContent');
   if(!el) return;
   if(name==='overview') _sOverview(el);
-  else if(name==='pipeline') _sPipeline(el);
   else if(name==='map') _sMap(el);
   else if(name==='reps') _sReps(el);
   else if(name==='commissions') _sComm(el);
