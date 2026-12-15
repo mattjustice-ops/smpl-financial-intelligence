@@ -175,7 +175,7 @@ def _history(db: Session, table: str, period: str, customer: str, movement: str,
     )
 
 
-def test_new_business_is_every_first_year_movement(db: Session):
+def test_new_business_is_the_new_logo_amount(db: Session):
     db.execute(text(
         "create table actual_customer_arr_history (organization_id text, version text, period text, "
         "customer_id text, customer_name text, movement_type text, waterfall_line text, movement_arr text, "
@@ -196,14 +196,34 @@ def test_new_business_is_every_first_year_movement(db: Session):
 
     assert [(row["customer"], row["type"], row["stage"], row["amount"]) for row in trace["bookings"]["deals"]] == [
         ("Won Co", "New Logo", "New Business", 40),
-        ("Back Co", "Winback", "Reactivation", 10),
-        ("Grow Co", "First-Year Expansion", "Expansion", 5),
-        ("Shrink Co", "First-Year Contraction", "Contraction", -3),
-        ("Gone Co", "No-Start", "Churn", -2),
     ]
-    assert trace["bookings"]["total"] == 50
-    assert "winback" in trace["note"]
-    assert "reduce" in trace["note"]
+    assert trace["bookings"]["total"] == 40
+    expansion = build_source_trace(
+        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Expansion"
+    )
+    contraction = build_source_trace(
+        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Contraction"
+    )
+    churn = build_source_trace(
+        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Churn"
+    )
+    reactivation = build_source_trace(
+        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Reactivation"
+    )
+    assert [(row["customer"], row["amount"]) for row in expansion["bookings"]["deals"]] == [
+        ("Grow Co", 5),
+        ("Later Co", 99),
+    ]
+    assert expansion["bookings"]["total"] == 104
+    assert [(row["customer"], row["amount"]) for row in contraction["bookings"]["deals"]] == [
+        ("Shrink Co", -3),
+    ]
+    assert [(row["customer"], row["amount"]) for row in churn["bookings"]["deals"]] == [
+        ("Gone Co", -2),
+    ]
+    assert [(row["customer"], row["amount"]) for row in reactivation["bookings"]["deals"]] == [
+        ("Back Co", 10),
+    ]
 
     other_month = build_source_trace(
         db, ORG, period="2026-07", close="2026-07", grain="opportunities", deal_type="New Business"
@@ -214,7 +234,7 @@ def test_new_business_is_every_first_year_movement(db: Session):
     assert "not loaded" in other_month["note"]
 
 
-def test_a_first_year_expansion_is_listed_only_under_new_business(db: Session):
+def test_a_first_year_expansion_is_listed_under_expansion(db: Session):
     db.execute(text(
         "create table actual_customer_arr_history (organization_id text, version text, period text, "
         "customer_id text, customer_name text, movement_type text, waterfall_line text, movement_arr text, "
@@ -239,12 +259,19 @@ def test_a_first_year_expansion_is_listed_only_under_new_business(db: Session):
         db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Reactivation"
     )
 
-    assert [row["customer"] for row in new_business["bookings"]["deals"]] == ["Back Co", "BlueRiver Legal", "Apex Works"]
-    assert new_business["bookings"]["total"] == 39883.37
-    assert [(row["customer"], row["amount"]) for row in expansion["bookings"]["deals"]] == [("Kept Co", 100)]
-    assert "not listed here" in expansion["note"]
-    assert [(row["customer"], row["amount"]) for row in reactivation["bookings"]["deals"]] == [("Returned Co", 7)]
-    assert "winback" in reactivation["note"]
+    assert new_business["bookings"]["deals"] == []
+    assert new_business["bookings"]["total"] == 0
+    assert [(row["customer"], row["amount"]) for row in expansion["bookings"]["deals"]] == [
+        ("BlueRiver Legal", 23281.66),
+        ("Apex Works", 16591.71),
+        ("Kept Co", 100),
+    ]
+    assert expansion["bookings"]["total"] == 39973.37
+    assert [(row["customer"], row["amount"]) for row in reactivation["bookings"]["deals"]] == [
+        ("Back Co", 10),
+        ("Returned Co", 7),
+    ]
+    assert reactivation["bookings"]["total"] == 17
 
 
 def test_forecast_new_business_uses_loaded_movements(db: Session):
@@ -257,7 +284,7 @@ def test_forecast_new_business_uses_loaded_movements(db: Session):
     _deal(db, "forecast_opportunities", "forecast_period", "2026-07", "Open Co", "New Business", "80", "Proposal", "0.5")
 
     trace = build_source_trace(
-        db, ORG, period="2026-07", close="2026-06", grain="opportunities", deal_type="New Business"
+        db, ORG, period="2026-07", close="2026-06", grain="opportunities", deal_type="Reactivation"
     )
 
     assert trace["bookings"]["total"] == 12
