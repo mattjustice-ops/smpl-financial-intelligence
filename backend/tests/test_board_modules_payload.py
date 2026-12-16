@@ -424,6 +424,45 @@ def test_build_sales_payload_team_is_closers_on_ramped_quota_and_commission_ties
     assert (reps["E1"]["comm"], reps["E3"]["comm"], reps["E5"]["comm"], reps["E2"]["comm"]) == (9000.0, 1200.5, 0.0, None)
 
 
+def test_group_months_keep_each_quota_on_its_own_measure() -> None:
+    org_id = uuid.uuid4()
+
+    def row(emp, kind, role, period, quota, attained="0"):
+        return {**_quota_row(org_id, period, emp=emp, region="East", role=role, quota=quota, attained=attained),
+                "quota_type": kind, "ramped_monthly_quota_arr": quota}
+
+    db = _FakeSession(
+        regclass={"actual_sales_quotas", "actual_opportunities"},
+        rows_by_table={
+            "actual_sales_quotas": [
+                row("E1", "Bookings ARR", "Account Executive", "2026-01", "100", "80"),
+                row("E1", "Bookings ARR", "Account Executive", "2026-02", "100", "90"),
+                row("E2", "Pipeline ARR", "Sales Development Rep", "2026-01", "25", "999"),
+                row("E3", "Expansion ARR", "Customer Success Manager", "2026-01", "40", "0"),
+                row("E3", "Expansion ARR", "Customer Success Manager", "2026-02", "40", "0"),
+            ],
+            "actual_opportunities": [
+                {"organization_id": str(org_id), "period": "2026-01", "opportunity_type": "Expansion",
+                 "close_status": "Closed Won", "amount_arr": "50"},
+                {"organization_id": str(org_id), "period": "2026-01", "opportunity_type": "New Business",
+                 "close_status": "Closed Won", "amount_arr": "80"},
+                {"organization_id": str(org_id), "period": "2025-12", "opportunity_type": "Expansion",
+                 "close_status": "Closed Won", "amount_arr": "900"},
+            ],
+        },
+    )
+    groups = build_sales_payload(
+        db, org_id, start_period="2026-01", as_of_period="2026-02", end_period="2026-12"
+    )["group_months"]
+    assert groups["Bookings ARR"]["quota"] == [100.0, 100.0]
+    assert groups["Bookings ARR"]["attained"] == [80.0, 90.0]
+    assert groups["Expansion ARR"]["quota"] == [40.0, 40.0]
+    assert groups["Expansion ARR"]["attained"] == [50.0, 0.0]
+    assert groups["Pipeline ARR"]["quota"] == [25.0]
+    assert groups["Pipeline ARR"]["attained"] == [None]
+    assert "new business" not in groups["Pipeline ARR"]["note"].lower()
+
+
 def test_build_sales_payload_pipeline_from_loaded_waterfall() -> None:
     org_id = uuid.uuid4()
     db = _FakeSession(
