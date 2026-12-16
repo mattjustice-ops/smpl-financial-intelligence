@@ -502,46 +502,6 @@ def _pipeline_by_period(
     return out, [t for t in PIPELINE_BOOKING_TYPES if t in types_seen]
 
 
-_GROUP_WON = (
-    ("Bookings ARR", "New Business", "Closed-won new business", "The deal owners are not these reps."),
-    ("Expansion ARR", "Expansion", "Closed-won expansion", "The deal owners are not these managers."),
-)
-
-
-def _won_by_type(
-    db: Session, organization_id: uuid.UUID, *, start_period: str, close_period: str
-) -> dict[str, Decimal] | None:
-    """Closed-won ARR by opportunity type for the board year. None when the opportunity table is not loaded."""
-    if not table_exists(db, "actual_opportunities"):
-        return None
-    totals: dict[str, Decimal] = defaultdict(Decimal)
-    for row in fetch_table_rows(db, "actual_opportunities", organization_id):
-        period = _parse_quota_period(_row_get(row, "period"))
-        if not period or period < start_period or period > close_period:
-            continue
-        if "won" not in str(_row_get(row, "close_status") or "").lower():
-            continue
-        kind = str(_row_get(row, "opportunity_type") or "")
-        if kind:
-            totals[kind] += value_any(row, "amount_arr")
-    return totals
-
-
-def _group_results(won: dict[str, Decimal] | None) -> dict[str, dict[str, Any]]:
-    """Group attainment from closed deals. Pipeline created is not a separate result in this file."""
-    results: dict[str, dict[str, Any]] = {
-        "Pipeline ARR": {
-            "attained": None,
-            "measure": "Pipeline created",
-            "note": "These reps have a pipeline quota on the quota file. The opportunity file has no separate pipeline they created.",
-        }
-    }
-    for quota_type, opportunity_type, measure, note in _GROUP_WON:
-        amount = None if won is None or opportunity_type not in won else won[opportunity_type]
-        results[quota_type] = {"attained": _f(amount), "measure": measure, "note": note}
-    return results
-
-
 def build_sales_payload(
     db: Session,
     organization_id: uuid.UUID,
@@ -651,7 +611,6 @@ def build_sales_payload(
         "pipeline_fc": pipeline_fc,
         "pipeline_types": pipeline_types,
         "reps": reps_out,
-        "results": _group_results(_won_by_type(db, organization_id, start_period=start_period, close_period=as_of_period)),
     }
 
 

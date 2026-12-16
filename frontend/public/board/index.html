@@ -4848,10 +4848,9 @@ function _sOverview(el) {
       <div class="card-sub">YTD ${range}. A group with no attained dollars is not drawn as a miss.</div>
       ${groups.map(g => {
         const quota = g.reps.reduce((t,r) => t + (r.ytd_q || 0), 0);
-        const result = (SD.results || {})[g.key] || {};
-        const attained = result.attained != null ? result.attained : (g.reps.some(r => r.ytd_a) ? g.reps.reduce((t,r) => t + (r.ytd_a || 0), 0) : null);
-        const line = attained == null ? 'Attained is not loaded.' : `${result.measure || 'Attained'} ${_sf(attained,1)} of ${_sf(quota,1)} · ${_sp(quota ? attained / quota : null)}`;
-        return `<div style="font-size:12px;margin-top:10px;color:var(--text)">${g.title} · ${g.reps.length} · YTD quota ${_sf(quota,0)}</div><div class="card-sub">${line}${result.note ? ' ' + result.note : ''}</div>`;
+        const loaded = g.reps.some(r => r.ytd_a);
+        const note = !loaded ? 'Attained is not on these rows.' : (g.key === 'Bookings ARR' ? 'Closed-won is split by quota. The deal owners are not these reps.' : 'Attained is on the row.');
+        return `<div style="font-size:12px;margin-top:10px;color:var(--text)">${g.title} · ${g.reps.length} · YTD quota ${_sf(quota,0)}</div><div class="card-sub">${note}</div>`;
       }).join('')}
     </div>
   </div>`;
@@ -5072,13 +5071,11 @@ function _sReps(el) {
   }));
   el.innerHTML = groups.map(g => {
     const key = _sChartKey(g.key);
-    const quota = g.sorted.reduce((t,r) => t + (r.ytd_q || 0), 0);
-    const result = (SD.results || {})[g.key] || {};
-    const attained = result.attained != null ? result.attained : (g.attainedLoaded ? g.sorted.reduce((t,r) => t + (r.ytd_a || 0), 0) : null);
-    const pct = attained != null && quota ? attained / quota : null;
-    const card = attained == null
-      ? `<div class="card-title">Attained not loaded</div><div class="card-sub">${result.note || 'Attained is not on these rows. A blank is not a miss.'}</div><div style="font-size:22px;margin-top:18px;color:var(--text)">${_sf(quota,1)}</div><div class="card-sub">YTD quota ${range}</div>`
-      : `<div class="card-title">YTD attained</div><div class="card-sub">${result.measure || g.standard} · ${_sf(attained,1)} of ${_sf(quota,1)} quota · ${_sp(pct)}</div><div class="chart-wrap" style="height:150px"><canvas id="sGrp${key}" role="img" aria-label="${g.title} year-to-date quota versus attained."></canvas></div><div class="card-sub">${result.note || ''}</div>`;
+    const note = !g.attainedLoaded
+      ? 'Attained is not on these rows. A blank is not a miss.'
+      : (g.key === 'Bookings ARR'
+        ? 'The bars are quota, not a ranking of who sold. Attained in the table is the company closed-won split by quota. The deal owners are not these reps.'
+        : 'Attained is on the row.');
     return `
   <div class="two-col" style="margin-bottom:12px">
     <div class="card">
@@ -5087,7 +5084,8 @@ function _sReps(el) {
       <div class="chart-wrap" style="height:220px"><canvas id="sRepBar${key}" role="img" aria-label="${g.title} year-to-date quota."></canvas></div>
     </div>
     <div class="card">
-      ${card}
+      <div class="card-title">${g.attainedLoaded ? 'How to read attained' : 'Attained not loaded'}</div>
+      <div class="card-sub">${note}</div>
     </div>
   </div>
   <div class="full-card" style="margin-bottom:16px">
@@ -5099,11 +5097,6 @@ function _sReps(el) {
     groups.forEach(g => {
       const key = _sChartKey(g.key);
       _smk('sRepBar'+key,{type:'bar',data:{labels:g.sorted.map(r=>r.name.replace('Actual ','')),datasets:[{data:g.sorted.map(r=>_sM(r.ytd_q,2)),backgroundColor:'rgba(24,95,165,0.55)',borderColor:'#185FA5',borderWidth:1,borderRadius:3}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{callback:v=>'$'+v+'M',font:{size:8}},grid:{color:'rgba(0,0,0,0.04)'}},y:{ticks:{font:{size:9}},grid:{display:false}}}}});
-      const result = (SD.results || {})[g.key] || {};
-      const attained = result.attained != null ? result.attained : (g.attainedLoaded ? g.sorted.reduce((t,r) => t + (r.ytd_a || 0), 0) : null);
-      if (attained == null) return;
-      const quota = g.sorted.reduce((t,r) => t + (r.ytd_q || 0), 0);
-      _smk('sGrp'+key,{type:'bar',data:{labels:['Quota','Attained'],datasets:[{data:[_sM(quota,2),_sM(attained,2)],backgroundColor:['rgba(136,135,128,0.35)','rgba(29,158,117,0.55)'],borderColor:['#888780','#1D9E75'],borderWidth:1,borderRadius:3}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{font:{size:10}},grid:{display:false}},y:{ticks:{callback:v=>'$'+v.toFixed(1)+'M',font:{size:9}},grid:{color:'rgba(0,0,0,0.04)'}}}}});
     });
   },50);
 }

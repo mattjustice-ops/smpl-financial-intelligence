@@ -424,43 +424,6 @@ def test_build_sales_payload_team_is_closers_on_ramped_quota_and_commission_ties
     assert (reps["E1"]["comm"], reps["E3"]["comm"], reps["E5"]["comm"], reps["E2"]["comm"]) == (9000.0, 1200.5, 0.0, None)
 
 
-def test_group_attained_comes_from_closed_won_opportunities() -> None:
-    org_id = uuid.uuid4()
-    db = _FakeSession(
-        regclass={"actual_sales_quotas", "actual_opportunities"},
-        rows_by_table={
-            "actual_sales_quotas": [
-                {**_quota_row(org_id, "2026-06", emp="E1", region="East", quota="50000", attained="0"),
-                 "quota_type": "Bookings ARR", "ramped_monthly_quota_arr": "50000"},
-                {**_quota_row(org_id, "2026-06", emp="E2", region="East", role="Sales Development Rep", quota="25000", attained="0"),
-                 "quota_type": "Pipeline ARR", "ramped_monthly_quota_arr": "25000"},
-                {**_quota_row(org_id, "2026-06", emp="E3", region="West", role="Customer Success Manager", quota="40000", attained="0"),
-                 "quota_type": "Expansion ARR", "ramped_monthly_quota_arr": "40000"},
-            ],
-            "actual_opportunities": [
-                {"organization_id": str(org_id), "period": "2026-06", "opportunity_type": "New Business",
-                 "close_status": "Closed Won", "amount_arr": "1000"},
-                {"organization_id": str(org_id), "period": "2026-06", "opportunity_type": "Expansion",
-                 "close_status": "Closed Won", "amount_arr": "400"},
-                {"organization_id": str(org_id), "period": "2025-12", "opportunity_type": "Expansion",
-                 "close_status": "Closed Won", "amount_arr": "9000"},
-                {"organization_id": str(org_id), "period": "2026-06", "opportunity_type": "Expansion",
-                 "close_status": "Open", "amount_arr": "50"},
-                {"organization_id": str(org_id), "period": "2026-06", "opportunity_type": "New Business",
-                 "close_status": "Closed Lost", "amount_arr": "80"},
-            ],
-        },
-    )
-    results = build_sales_payload(
-        db, org_id, start_period="2026-01", as_of_period="2026-06", end_period="2026-12"
-    )["results"]
-    assert results["Bookings ARR"]["attained"] == 1000.0
-    assert results["Expansion ARR"]["attained"] == 400.0
-    assert results["Pipeline ARR"]["attained"] is None
-    assert results["Bookings ARR"]["measure"] == "Closed-won new business"
-    assert results["Expansion ARR"]["measure"] == "Closed-won expansion"
-
-
 def test_build_sales_payload_pipeline_from_loaded_waterfall() -> None:
     org_id = uuid.uuid4()
     db = _FakeSession(
