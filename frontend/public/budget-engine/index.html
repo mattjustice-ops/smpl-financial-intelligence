@@ -614,18 +614,28 @@ WF_GROUP_KEYS.forEach((key) => {
 
 const MO = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
-const BUD_P = MO.map((_, i) => `${BUDGET_YEAR}-${String(i + 1).padStart(2, '0')}`);
+/** Rebuilt when the close arrives. The first pass runs before that month exists. */
+let BUD_P = [];
+let CTX_QUARTERS = [];
 
-/** Context year (BUDGET_YEAR-1) by quarter: actual once the quarter's last month is closed, forecast before. */
-const CTX_QUARTERS = [0, 1, 2, 3].map((qi) => {
-  const y = BUDGET_YEAR - 1;
-  const months = [1, 2, 3].map(k => `${y}-${String(qi * 3 + k).padStart(2, '0')}`);
-  return {
-    key: `Q${qi + 1}'${String(y).slice(2)}`,
-    months,
-    get source() { return months[2] <= CLOSE_MONTH ? 'actual' : 'forecast'; },
-  };
-});
+function buildBudgetCalendar() {
+  if (!BUDGET_YEAR) {
+    BUD_P = [];
+    CTX_QUARTERS = [];
+    return;
+  }
+  BUD_P = MO.map((_, i) => `${BUDGET_YEAR}-${String(i + 1).padStart(2, '0')}`);
+  CTX_QUARTERS = [0, 1, 2, 3].map((qi) => {
+    const y = BUDGET_YEAR - 1;
+    const months = [1, 2, 3].map(k => `${y}-${String(qi * 3 + k).padStart(2, '0')}`);
+    return {
+      key: `Q${qi + 1}'${String(y).slice(2)}`,
+      months,
+      get source() { return months[2] <= CLOSE_MONTH ? 'actual' : 'forecast'; },
+    };
+  });
+}
+buildBudgetCalendar();
 
 const MIX_KEYS = ['nb', 'exp', 'react', 'cont', 'churn'];
 
@@ -6161,7 +6171,7 @@ function renderSales() {
       · annual gap NB/CS <strong>${fmtSignedGap(tie.nbGapSigned)}</strong> / <strong>${fmtSignedGap(tie.csGapSigned)}</strong>
       → hires <strong>${tie.nbGrowthHires}</strong> / <strong>${tie.csGrowthHires}</strong>
       · monthly O/U FY <strong>${fmtOuInline(tie.nbOuFy)}</strong> / <strong>${fmtOuInline(tie.csOuFy)}</strong>
-      ${tieWarn ? '<span style="display:block;margin-top:4px">⚠ Live warehouse had empty NB/Exp for some months — the prior-year figures use demo history for those months. Match this banner on localhost vs /app after deploy.</span>' : ''}
+      ${tie.usedDemoFallback ? '<span style="display:block;margin-top:4px">⚠ Some prior-year months were filled from demo history.</span>' : (tie.histThin ? '<span style="display:block;margin-top:4px">⚠ Prior-year new business, expansion, and churn were not read for every month. Nothing is filled in.</span>' : '')}
     </div>
     <div class="ctx-banner">
       NB budget <strong>${fmtM(m.fyNb)}</strong>
@@ -13664,6 +13674,7 @@ async function init() {
         if (data && data.meta && data.meta.close_month) {
           CLOSE_MONTH = data.meta.close_month;
           BUDGET_YEAR = parseInt(CLOSE_MONTH.slice(0, 4), 10) + 1;
+          buildBudgetCalendar();
         }
         reseedPlanFromHistory('outlook-hydrate');
         refresh();
