@@ -2984,19 +2984,30 @@
     var change = Number(bridge.change);
     var ending = Number(bridge.ending);
     if (!isFinite(change) || !isFinite(ending)) return "";
-    var fromLabel = bridge.id === "ytd" && bridge.from_label ? bridge.from_label : baseMonth;
+    var periodCompare = bridge.id === "ytd" && bridge.from_label && bridge.to_label;
     var lead = Math.abs(change) < 1
-      ? "Compensation was unchanged"
+      ? (periodCompare
+        ? "Compensation for " + bridge.to_label + " matched " + bridge.from_label + " at " + moneyPhrase(ending)
+        : "Compensation was unchanged")
       : bridge.id === "budget"
         ? "Compensation was " + moneyPhrase(Math.abs(change)) + (change > 0 ? " above budget" : " below budget")
-        : "Compensation " + (change > 0 ? "increased " : "decreased ") + moneyPhrase(Math.abs(change)) + " from " + fromLabel + " to " + moneyPhrase(ending);
+        : periodCompare
+          ? "Compensation for " + bridge.to_label + " was " + moneyPhrase(ending) + ", " + moneyPhrase(Math.abs(change)) + (change > 0 ? " above " : " below ") + bridge.from_label + " (" + moneyPhrase(bridge.beginning) + ")"
+          : "Compensation " + (change > 0 ? "increased " : "decreased ") + moneyPhrase(Math.abs(change)) + " from " + baseMonth + " to " + moneyPhrase(ending);
     var bits = (bridge.bars || []).filter(function (bar) {
       return bar && isFinite(Number(bar.amount)) && Math.abs(Number(bar.amount)) >= 1;
     }).map(function (bar) {
       var amount = Number(bar.amount);
       var who = peopleCount(bar.heads);
-      if (bar.key === "hires") return "hires added " + moneyPhrase(Math.abs(amount)) + who;
-      if (bar.key === "departures") return "departures reduced compensation by " + moneyPhrase(Math.abs(amount)) + who;
+      if (bar.key === "hires") {
+        return (periodCompare ? "people new to these months added " : "hires added ") + moneyPhrase(Math.abs(amount)) + who;
+      }
+      if (bar.key === "departures") {
+        return (periodCompare ? "people from last year's months reduced compensation by " : "departures reduced compensation by ") + moneyPhrase(Math.abs(amount)) + who;
+      }
+      if (bar.key === "months") {
+        return (amount < 0 ? "fewer months on the roster reduced compensation by " : "more months on the roster added ") + moneyPhrase(Math.abs(amount)) + who;
+      }
       if (bar.key === "rate") return "rate was " + (amount < 0 ? "down " : "up ") + moneyPhrase(Math.abs(amount)) + who;
       if (bar.key === "offset") return "same seats differed by " + moneyPhrase(Math.abs(amount));
       if (bar.key === "reconciling") return "GL reconciling was " + moneyPhrase(amount);
@@ -3012,17 +3023,51 @@
     }
     var method = bridge.id === "budget"
       ? "Hires and departures are only the headcount that does not offset. Same seats is the pay difference where the two rosters use different employee IDs, and rate is the pay difference for the same person."
-      : "Hires and departures use the current roster salary, bonus, and benefits load, with commissions excluded, and mix and raises stay in GL reconciling because the roster has one pay rate.";
+      : periodCompare
+        ? "People are priced at the current roster salary, bonus, and benefits load for each month they were on the roster in that window, with commissions excluded. Mix and raises stay in GL reconciling because the roster has one pay rate."
+        : "Hires and departures use the current roster salary, bonus, and benefits load, with commissions excluded, and mix and raises stay in GL reconciling because the roster has one pay rate.";
     return lead + "." + (detail ? " " + detail : "") + " " + method;
   }
 
-  function headcountPeople(count, singular) {
-    var n = parseInt(count, 10) || 0;
-    if (!n) return "no " + singular + "s";
-    return n + " " + (n === 1 ? singular : singular + "s");
+  function peopleAverage(value) {
+    if (!isFinite(value)) return "";
+    var rounded = Math.round(value * 10) / 10;
+    if (Math.abs(rounded - Math.round(rounded)) < 1e-9) return String(Math.round(rounded));
+    return rounded.toFixed(1);
+  }
+
+  function monthSpan(start, end) {
+    if (!start || !end) return "";
+    var startName = proseMonth(start);
+    var endName = proseMonth(end);
+    if (String(start).slice(0, 4) === String(end).slice(0, 4)) {
+      if (String(start).slice(5, 7) === String(end).slice(5, 7)) return startName + " " + String(start).slice(0, 4);
+      return startName + " through " + endName + " " + String(end).slice(0, 4);
+    }
+    return startName + " " + String(start).slice(0, 4) + " through " + endName + " " + String(end).slice(0, 4);
+  }
+
+  function yearToDateWorkforce(win) {
+    var move = typeof global.boardWorkforce === "function" ? (global.boardWorkforce() || {}).ytd_headcount : null;
+    var bits = [];
+    if (move && Number(move.months) > 0 && move.current_sum != null && move.prior_sum != null) {
+      var nowAvg = peopleAverage(Number(move.current_sum) / Number(move.months));
+      var thenAvg = peopleAverage(Number(move.prior_sum) / Number(move.months));
+      var nowLabel = monthSpan(move.current_from, move.current_to);
+      var thenLabel = monthSpan(move.prior_from, move.prior_to);
+      if (nowAvg && thenAvg && nowLabel && thenLabel) {
+        bits.push(nowAvg === thenAvg
+          ? "Average headcount was " + nowAvg + " for " + nowLabel + ", the same as " + thenLabel
+          : "Average headcount was " + nowAvg + " for " + nowLabel + ", compared with " + thenAvg + " for " + thenLabel);
+      }
+    }
+    var saved = compensationSentences(savedLaborBridge(win), "");
+    var headcount = bits.length ? bits.join(", and ") + "." : "";
+    return (headcount + (saved ? " " + saved : "")).trim();
   }
 
   function workforceSentence(win, book, baseBook, month, baseMonth, sourced) {
+    if (win && win.id === "ytd") return yearToDateWorkforce(win);
     var current = null;
     var prior = null;
     if (typeof global.boardWorkforce === "function" && win.base && win.base.length) {
@@ -3044,34 +3089,14 @@
     }
     var atNow = pointLabel(win, "current");
     var atThen = (win.id === "budget" || win.id === "forecast") ? spanLabel(win, "base") : pointLabel(win, "base");
-    if (win.id === "ytd" && win.current && win.current.length) {
-      var openPeriod = sourced && sourced.prior_period ? String(sourced.prior_period) : monthAdd(win.current[0], -1);
-      var openHeads = sourced && sourced.prior_period && sourced.prior != null ? sourced.prior : headsOn(openPeriod);
-      if (openHeads != null && openPeriod) {
-        prior = openHeads;
-        atThen = proseMonth(openPeriod) + " " + openPeriod.slice(0, 4);
-      } else {
-        prior = null;
-      }
-    }
     var bits = [];
     if (current != null && prior != null && current !== prior) {
       var delta = current - prior;
       bits.push("Headcount " + (delta > 0 ? "grew by " + delta : "was down by " + Math.abs(delta)) + " from " + prior + " in " + atThen + " to " + current + " in " + atNow);
     } else if (current != null && prior != null) {
       bits.push("Headcount was " + current + " in " + atNow + ", the same as " + atThen);
-    } else if (current != null && win.id === "ytd") {
-      bits.push("Headcount was " + current + " in " + atNow);
     } else if (current != null && win.id !== "yoy") {
       bits.push("Headcount was " + current + " in " + atNow);
-    }
-    if (win.id === "ytd" && bits.length && prior != null && current != null) {
-      var move = typeof global.boardWorkforce === "function" ? (global.boardWorkforce() || {}).ytd_headcount : null;
-      if (move && move.opening === prior && move.ending === current
-          && (parseInt(move.hires, 10) || 0) - (parseInt(move.departures, 10) || 0) === current - prior
-          && ((parseInt(move.hires, 10) || 0) || (parseInt(move.departures, 10) || 0))) {
-        bits[0] += ", with " + headcountPeople(move.hires, "hire") + " and " + headcountPeople(move.departures, "departure");
-      }
     }
     var laborInput = typeof global.boardLaborCostBridge === "function" ? global.boardLaborCostBridge() : null;
     var laborText = "";

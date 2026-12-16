@@ -117,13 +117,34 @@ def apply_engine_plan_after_close(
 
 
 def _ytd_headcount(register: list[dict[str, Any]] | None, as_of_period: str) -> dict[str, Any] | None:
-    """Opening of the year against the close, from the payroll register."""
+    """Average headcount for January through the close, against the same months last year.
+
+    Every month in both windows has to be on the register. A missing month is left off
+    rather than filled from December.
+    """
     if not register or len(as_of_period) < 7:
         return None
-    from app.services.workforce.register_headcount import register_movement
+    from app.services.workforce.register_headcount import register_window
 
-    opening = f"{int(as_of_period[:4]) - 1:04d}-12"
-    return register_movement(register, opening, as_of_period[:7])
+    year = int(as_of_period[:4])
+    month = int(as_of_period[5:7])
+    if month < 1 or month > 12:
+        return None
+    current_keys = [f"{year:04d}-{index:02d}" for index in range(1, month + 1)]
+    prior_keys = [f"{year - 1:04d}-{index:02d}" for index in range(1, month + 1)]
+    current = register_window(register, current_keys)
+    prior = register_window(register, prior_keys)
+    if current is None or prior is None:
+        return None
+    return {
+        "current_from": current["from"],
+        "current_to": current["to"],
+        "prior_from": prior["from"],
+        "prior_to": prior["to"],
+        "current_sum": current["total"],
+        "prior_sum": prior["total"],
+        "months": len(current_keys),
+    }
 
 
 def _totals(heads: dict[str, list[int]], size: int) -> list[int]:

@@ -13,6 +13,7 @@ The board reads these saved bars. It does not recompute them.
 
 from __future__ import annotations
 
+import calendar
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -102,12 +103,16 @@ def _bars(
     rate: Decimal,
     rate_heads: int,
     offset: Decimal = Decimal(0),
+    tenure: Decimal = Decimal(0),
+    tenure_heads: int = 0,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     if _q(hires) != 0:
         rows.append(_bar("hires", "Hires", hires, hire_heads))
     if _q(departures) != 0:
         rows.append(_bar("departures", "Departures", departures, departure_heads))
+    if _q(tenure) != 0:
+        rows.append(_bar("months", "Months on the roster", tenure, tenure_heads))
     if _q(offset) != 0:
         rows.append(_bar("offset", "Same seats", offset, None))
     if _q(rate) != 0:
@@ -221,8 +226,14 @@ def _department_rows(
     rate: dict[str, Decimal],
     rate_heads: dict[str, int],
     offset: dict[str, Decimal],
+    tenure: dict[str, Decimal] | None = None,
+    tenure_heads: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    names = sorted(set(beginning) | set(ending) | set(hires) | set(departures) | set(rate) | set(offset))
+    tenure = tenure or {}
+    tenure_heads = tenure_heads or {}
+    names = sorted(
+        set(beginning) | set(ending) | set(hires) | set(departures) | set(rate) | set(offset) | set(tenure)
+    )
     rows: list[dict[str, Any]] = []
     for name in names:
         begin = beginning.get(name, Decimal(0))
@@ -235,6 +246,8 @@ def _department_rows(
             rate.get(name, Decimal(0)),
             rate_heads.get(name, 0),
             offset.get(name, Decimal(0)),
+            tenure.get(name, Decimal(0)),
+            tenure_heads.get(name, 0),
         )
         finished = _finish(
             bridge_id=name,
@@ -330,13 +343,131 @@ def _mom_bridge(close: date, roster: list[RosterEmployee], payroll: GlPayrollSet
     return _volume_bridge(close, prior, roster, payroll, "mom")
 
 
+def _span_label(start: date, end: date) -> str:
+    start_name = calendar.month_name[start.month]
+    end_name = calendar.month_name[end.month]
+    if start.year == end.year and start.month == end.month:
+        return f"{end_name} {end.year}"
+    if start.year == end.year:
+        return f"{start_name} through {end_name} {end.year}"
+    return f"{start_name} {start.year} through {end_name} {end.year}"
+
+
+def _window(year: int, through_month: int) -> list[date]:
+    return [date(year, month, 1) for month in range(1, through_month + 1)]
+
+
+def _sum_gl(payroll: GlPayrollSet, months: list[date]) -> dict[str, Decimal] | None:
+    """Compensation by department across ``months``. ``None`` when any month has no GL."""
+    totals: dict[str, Decimal] = defaultdict(lambda: Decimal(0))
+    for month in months:
+        one = _gl_by_department(payroll, month)
+        if one is None:
+            return None
+        for department, amount in one.items():
+            totals[department] += amount
+    return dict(totals)
+
+
+def _period_lead(change: Decimal, begin: Decimal, end: Decimal, prior_label: str, current_label: str) -> str:
+    if change > 0:
+        return (
+            f"Compensation for {current_label} was {_fmt(end)}, "
+            f"{_fmt(change)} above {prior_label} ({_fmt(begin)})."
+        )
+    if change < 0:
+        return (
+            f"Compensation for {current_label} was {_fmt(end)}, "
+            f"{_fmt(abs(change))} below {prior_label} ({_fmt(begin)})."
+        )
+    return f"Compensation for {current_label} matched {prior_label} at {_fmt(end)}."
+
+
 def _ytd_bridge(close: date, roster: list[RosterEmployee], payroll: GlPayrollSet) -> dict[str, Any] | None:
-    """Opening of the year to the close. Omitted when that opening month has no compensation."""
-    opening = date(close.year - 1, 12, 1)
-    if opening >= date(close.year, close.month, 1):
+    """January through the close, against the same months last year.
+
+    A person is priced for each month they were on the roster in that window.
+    Someone in both windows for a different number of months is that month difference.
+    Mix and raises stay in GL reconciling. Omitted when any month in either window
+    has no compensation.
+    """
+    current_months = _window(close.year, close.month)
+    prior_months = _window(close.year - 1, close.month)
+    current_label = _span_label(current_months[0], current_months[-1])
+    prior_label = _span_label(prior_months[0], prior_months[-1])
+    title = f"Compensation bridge — {prior_label} to {current_label}"
+    opening = _sum_gl(payroll, prior_months)
+    closing = _sum_gl(payroll, current_months)
+    if opening is None or closing is None:
         return None
-    built = _volume_bridge(close, opening, roster, payroll, "ytd")
-    return built if built.get("available") else None
+    by_id: dict[str, RosterEmployee] = {}
+    for employee in roster:
+        if employee.employee_id:
+            by_id[employee.employee_id] = employee
+    hires: dict[str, Decimal] = defaultdict(lambda: Decimal(0))
+    hire_heads: dict[str, int] = defaultdict(int)
+    departures: dict[str, Decimal] = defaultdict(lambda: Decimal(0))
+    departure_heads: dict[str, int] = defaultdict(int)
+    tenure: dict[str, Decimal] = defaultdict(lambda: Decimal(0))
+    tenure_heads: dict[str, int] = defaultdict(int)
+    for employee in by_id.values():
+        now = sum(1 for month in current_months if on_roster(employee, month))
+        then = sum(1 for month in prior_months if on_roster(employee, month))
+        if now == 0 and then == 0:
+            continue
+        cost = person_month_cost(employee)
+        department = _dept(employee)
+        if then == 0:
+            hires[department] += cost * now
+            hire_heads[department] += 1
+        elif now == 0:
+            departures[department] -= cost * then
+            departure_heads[department] += 1
+        elif now != then:
+            tenure[department] += cost * (now - then)
+            tenure_heads[department] += 1
+    departments = _department_rows(
+        opening,
+        closing,
+        hires,
+        hire_heads,
+        departures,
+        departure_heads,
+        {},
+        {},
+        {},
+        tenure,
+        tenure_heads,
+    )
+    company_bars = _bars(
+        sum(hires.values(), Decimal(0)),
+        sum(hire_heads.values()),
+        sum(departures.values(), Decimal(0)),
+        sum(departure_heads.values()),
+        Decimal(0),
+        0,
+        Decimal(0),
+        sum(tenure.values(), Decimal(0)),
+        sum(tenure_heads.values()),
+    )
+    begin = sum(opening.values(), Decimal(0))
+    end = sum(closing.values(), Decimal(0))
+    change = _q(end) - _q(begin)
+    preview = _finish(
+        bridge_id="ytd",
+        title=title,
+        from_label=prior_label,
+        to_label=current_label,
+        beginning=begin,
+        ending=end,
+        volume=company_bars,
+        sentence="",
+        departments=departments,
+    )
+    preview["commentary"] = _sentence_change(
+        change, _period_lead(change, _q(begin), _q(end), prior_label, current_label), preview["bars"]
+    )
+    return preview
 
 
 def _budget_bridge(
@@ -437,8 +568,9 @@ def build_labor_bridges(
 ) -> list[dict[str, Any]]:
     """Saved compensation bridges for the close month.
 
-    Versus budget is omitted when that GL is absent. Year to date is the opening
-    of the year through the close, and is omitted when that opening month has no compensation.
+    Versus budget is omitted when that GL is absent. Year to date is January through
+    the close against the same months last year, and is omitted when any of those
+    months has no compensation.
     """
     bridges = [_mom_bridge(close, roster, actual_payroll)]
     if budget_payroll is not None:

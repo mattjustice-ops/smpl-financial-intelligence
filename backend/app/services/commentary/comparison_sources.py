@@ -314,8 +314,10 @@ def _headcount(
 ) -> dict[str, Any] | None:
     if not current_periods or not base_periods:
         return None
+    if kind == "ytd":
+        return _ytd_headcount_source(workforce)
     current_period = current_periods[-1]
-    base_period = _shift_month(current_periods[0], -1) if kind == "ytd" else base_periods[-1]
+    base_period = base_periods[-1]
     current = _register_count(workforce, history_heads, current_period)
     if kind == "budget":
         prior = _series_count(workforce, "heads_budget_total", base_period)
@@ -328,10 +330,31 @@ def _headcount(
         source = "payroll_register"
     if current is None and prior is None:
         return None
-    counted = {"current": current, "prior": prior, "source": source}
-    if kind == "ytd" and prior is not None and base_period:
-        counted["prior_period"] = base_period
-    return counted
+    return {"current": current, "prior": prior, "source": source}
+
+
+def _ytd_headcount_source(workforce: dict) -> dict[str, Any] | None:
+    """Same months this year against last year. December is not the comparison."""
+    span = workforce.get("ytd_headcount") if isinstance(workforce, dict) else None
+    if not isinstance(span, dict):
+        return None
+    months = span.get("months")
+    current_sum = span.get("current_sum")
+    prior_sum = span.get("prior_sum")
+    if not months or current_sum is None or prior_sum is None:
+        return None
+    return {
+        "current": current_sum / months,
+        "prior": prior_sum / months,
+        "current_sum": current_sum,
+        "prior_sum": prior_sum,
+        "months": months,
+        "current_from": span.get("current_from"),
+        "current_to": span.get("current_to"),
+        "prior_from": span.get("prior_from"),
+        "prior_to": span.get("prior_to"),
+        "source": "payroll_register",
+    }
 
 
 def _register_count(workforce: dict, history_heads: dict, period: str) -> int | None:

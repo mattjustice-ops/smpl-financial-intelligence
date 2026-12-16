@@ -82,27 +82,42 @@ def test_year_over_year_keeps_the_customer_story_beside_the_waterfall():
     assert by_id["ytd"]["path_story"].endswith(".")
 
 
-def test_year_to_date_headcount_opens_the_month_before_the_window():
+def test_year_to_date_headcount_is_the_same_months_last_year():
     from app.services.commentary.comparison_sources import _headcount
 
     counted = _headcount(
-        {"months": ["2026-07"], "heads_total": [224]},
-        {"2025-07": 196, "2025-12": 210},
+        {
+            "months": ["2026-07"],
+            "heads_total": [224],
+            "ytd_headcount": {
+                "current_sum": 1530,
+                "prior_sum": 1319,
+                "months": 7,
+                "current_from": "2026-01",
+                "current_to": "2026-07",
+                "prior_from": "2025-01",
+                "prior_to": "2025-07",
+            },
+        },
+        {"2025-12": 212},
         "ytd",
         ["2026-01", "2026-07"],
         ["2025-01", "2025-07"],
     )
-    assert counted == {"current": 224, "prior": 210, "source": "payroll_register", "prior_period": "2025-12"}
+    assert counted["current_sum"] == 1530
+    assert counted["prior_sum"] == 1319
+    assert counted["prior_from"] == "2025-01"
+    assert counted["current_to"] == "2026-07"
+    assert "prior_period" not in counted
+    assert counted["prior"] != 212
     missing = _headcount(
         {"months": ["2026-07"], "heads_total": [224]},
-        {"2025-07": 196},
+        {"2025-12": 212},
         "ytd",
         ["2026-01", "2026-07"],
         ["2025-01", "2025-07"],
     )
-    assert missing["current"] == 224
-    assert missing["prior"] is None
-    assert "prior_period" not in missing
+    assert missing is None
 
 
 def test_budget_path_movements_are_the_year_not_the_close_month():

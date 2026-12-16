@@ -217,24 +217,39 @@ def test_budget_rate_uses_both_rosters_and_is_omitted_without_budget_gl():
     assert [b["id"] for b in without] == ["mom"]
 
 
-def test_year_to_date_bridge_uses_the_opening_of_the_year():
+def _half_year_gl(amount: str) -> list[dict]:
+    rows = []
+    for year in (2025, 2026):
+        for month in range(1, 7):
+            rows.append(_gl(f"{year}-{month:02d}", "Sales", "Salaries and Wages", amount))
+    return rows
+
+
+def test_year_to_date_bridge_compares_the_same_months():
     stayed = _emp("E1", "Sales", "2025-01-01")
     hired = _emp("E2", "Sales", "2026-02-01")
-    bridges = _bridges(
-        [stayed, hired],
-        [
-            _gl("2025-12", "Sales", "Salaries and Wages", "10000"),
-            _gl("2026-05", "Sales", "Salaries and Wages", "10000"),
-            _gl("2026-06", "Sales", "Salaries and Wages", "15000"),
-        ],
-    )
+    left = _emp("E3", "Sales", "2025-01-01", termination="2025-04-01")
+    partial = _emp("E4", "Sales", "2025-01-01", termination="2026-04-01")
+    bridges = _bridges([stayed, hired, left, partial], _half_year_gl("1000"))
     year = next(bridge for bridge in bridges if bridge["id"] == "ytd")
     assert year["available"] is True
     assert year["ties"] is True
-    assert year["from_label"] == "Dec 2025"
-    assert _bar(year, "hires") == float(person_month_cost(hired).quantize(Decimal("0.01")))
-    assert year["beginning"] == 10000
-    assert year["ending"] == 15000
+    assert year["from_label"] == "January through June 2025"
+    assert year["to_label"] == "January through June 2026"
+    assert year["beginning"] == 6000
+    assert year["ending"] == 6000
+    assert "Dec 2025" not in year["commentary"]
+    assert "January through June 2026" in year["commentary"]
+    # February through June is five months. January through March 2025 is three.
+    assert _bar(year, "hires") == float((person_month_cost(hired) * 5).quantize(Decimal("0.01")))
+    assert _bar(year, "departures") == float((-person_month_cost(left) * 3).quantize(Decimal("0.01")))
+    # Six months last year, three this year.
+    assert _bar(year, "months") == float((person_month_cost(partial) * -3).quantize(Decimal("0.01")))
+    missing = _bridges(
+        [stayed],
+        [row for row in _half_year_gl("1000") if row["period"] != "2025-03"],
+    )
+    assert [bridge["id"] for bridge in missing] == ["mom"]
 
 
 def test_payload_carries_the_saved_bridge():
