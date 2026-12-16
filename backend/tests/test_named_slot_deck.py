@@ -285,6 +285,21 @@ def test_people_slide_uses_register_pay_and_plan_cash_total(monkeypatch):
     raw, source = build_mda_deck_pptx_bytes(bundle, use_ai_commentary=False)
     assert source == "named_slots"
     assert raw[:2] == b"PK"
+    from io import BytesIO
+    from pptx import Presentation
+    prs = Presentation(BytesIO(raw))
+    notes = {}
+    chart = None
+    for slide in prs.slides:
+        for shape in slide.shapes:
+            if shape.has_text_frame and shape.name in ("people.chart.note", "cash.notes", "year.notes"):
+                notes[shape.name] = shape.text_frame.text
+            if shape.has_chart and shape.name == "people.chart":
+                chart = shape.chart
+    assert "against" in notes.get("people.chart.note", "")
+    assert chart is not None
+    assert any(value not in (None, 0) for series in chart.series for value in series.values)
+    assert notes.get("cash.notes", "").strip() or notes.get("year.notes", "").strip()
 
 
 def test_mda_deck_fills_named_slots_and_does_not_call_the_model(monkeypatch):
@@ -459,3 +474,20 @@ def test_december_outlook_is_the_forecast_file():
     people = _people(SimpleNamespace(headcount=rows), "2026-06", "Budget")
     assert people["year_end"]["plan"] == 100
     assert people["year_end"]["outlook"] == 55
+
+
+def test_customer_history_keeps_named_movements_and_drops_a_summary_row() -> None:
+    from app.services.reporting.export.data_collector import customer_history_row
+
+    named = customer_history_row(
+        {"customer_name": "Northwind", "customer_id": "C1", "movement_type": "New Business", "movement_arr": "1000"},
+        organization_id="org",
+        period="2026-07",
+    )
+    blank = customer_history_row(
+        {"movement_type": "New Business", "movement_arr": "1000"},
+        organization_id="org",
+        period="2026-07",
+    )
+    assert named is not None and named.waterfall_type == "new_business" and named.customer_name == "Northwind"
+    assert blank is None
