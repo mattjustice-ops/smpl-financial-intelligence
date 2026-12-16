@@ -217,6 +217,26 @@ def test_budget_rate_uses_both_rosters_and_is_omitted_without_budget_gl():
     assert [b["id"] for b in without] == ["mom"]
 
 
+def test_year_to_date_bridge_uses_the_opening_of_the_year():
+    stayed = _emp("E1", "Sales", "2025-01-01")
+    hired = _emp("E2", "Sales", "2026-02-01")
+    bridges = _bridges(
+        [stayed, hired],
+        [
+            _gl("2025-12", "Sales", "Salaries and Wages", "10000"),
+            _gl("2026-05", "Sales", "Salaries and Wages", "10000"),
+            _gl("2026-06", "Sales", "Salaries and Wages", "15000"),
+        ],
+    )
+    year = next(bridge for bridge in bridges if bridge["id"] == "ytd")
+    assert year["available"] is True
+    assert year["ties"] is True
+    assert year["from_label"] == "Dec 2025"
+    assert _bar(year, "hires") == float(person_month_cost(hired).quantize(Decimal("0.01")))
+    assert year["beginning"] == 10000
+    assert year["ending"] == 15000
+
+
 def test_payload_carries_the_saved_bridge():
     payroll = build_gl_payroll(
         [

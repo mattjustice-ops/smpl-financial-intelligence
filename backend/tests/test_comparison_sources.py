@@ -146,3 +146,27 @@ def test_a_period_within_ten_percent_leads_with_the_two_totals():
     assert text.startswith("Net new ARR is in line with the budget over the period, $11.87M against $12.86M in the budget")
     assert "running lower" not in text.split(". ")[0]
     assert "July" in text
+
+
+def test_retention_composition_counts_who_stayed_and_skips_a_stock_that_does_not_foot():
+    from app.services.commentary.customer_comparison import composition_clause
+
+    stamp = {
+        "bridge_foots": True,
+        "stayers": 2,
+        "stayer_arr": 110,
+        "stayer_arr_prior": 100,
+        "left": 1,
+        "joined": 1,
+        "buckets": {
+            "expansion": {"amount": 20, "count": 1},
+            "contraction": {"amount": 10, "count": 1},
+            "churn": {"amount": 40, "count": 1},
+            "new_customers": {"amount": 50, "count": 1},
+        },
+    }
+    text = composition_clause(stamp, lambda amount: f"${amount:.0f}")
+    assert "2 customers were in both months" in text
+    assert "1 customer left, averaging $40" in text
+    assert "1 joined, averaging $50" in text
+    assert composition_clause({"bridge_foots": False, "stayers": 2}, lambda amount: "") == ""

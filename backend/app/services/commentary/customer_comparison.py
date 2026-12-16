@@ -279,6 +279,13 @@ def _stayer_move(stamp: dict[str, Any], current: float, prior: float, money) -> 
     return ending[:1].upper() + ending[1:] + "."
 
 
+def composition_clause(stamp: dict[str, Any] | None, money) -> str:
+    """Who stayed, left, and joined. Names stay off. A stock that does not foot is omitted."""
+    if not isinstance(stamp, dict) or not stamp.get("bridge_foots"):
+        return ""
+    return _composition_sentence(stamp, money)
+
+
 def _composition_sentence(stamp: dict[str, Any], money) -> str:
     """Why the book average moved. Customers are not named."""
     stayers = int(stamp.get("stayers") or 0)
