@@ -4730,7 +4730,7 @@ function boardSalesKpis() {
     ? periods.reduce((t, p) => t + monthly[p][key], 0) : null;
   const close = monthly[CLOSE_MONTH] || null;
   const pipe = (SD.pipeline || {})[CLOSE_MONTH] || null;
-  const reps = SD.reps || [];
+  const reps = _sShownReps(SD.reps);
   const comm = reps.filter(r => r.comm != null && isFinite(r.comm));
   const regions = new Set(reps.map(r => r.region).filter(Boolean));
   const q = sum('quota'), a = sum('attained');
@@ -4797,14 +4797,18 @@ function _buildSTab(name) {
 
 const _sQuotaGroups = [
   {key:'Bookings ARR', title:'Account executives', standard:'Bookings quota. New business closed.'},
-  {key:'Pipeline ARR', title:'Sales development', standard:'Pipeline quota. Pipeline created.'},
   {key:'Expansion ARR', title:'Customer success', standard:'Expansion quota. Expansion closed.'},
 ];
+const _sHeldQuota = new Set(['Pipeline ARR']);
 function _sChartKey(key) { return String(key || 'Other').replace(/[^A-Za-z0-9]+/g, ''); }
+function _sShownReps(reps) {
+  return (reps || []).filter(r => !_sHeldQuota.has(r.quota_type));
+}
 function _sGroupReps(reps) {
+  const shown = _sShownReps(reps);
   const known = new Set(_sQuotaGroups.map(g => g.key));
-  const groups = _sQuotaGroups.map(g => Object.assign({}, g, {reps: (reps || []).filter(r => r.quota_type === g.key)}));
-  const other = (reps || []).filter(r => !known.has(r.quota_type));
+  const groups = _sQuotaGroups.map(g => Object.assign({}, g, {reps: shown.filter(r => r.quota_type === g.key)}));
+  const other = shown.filter(r => !known.has(r.quota_type));
   if (other.length) groups.push({key:'Other', title:'Other quota', standard:'Quota on the file.', reps: other});
   return groups.filter(g => g.reps.length);
 }
@@ -4819,7 +4823,7 @@ function _sOverview(el) {
   const periods = boardAxisThroughClose(loaded);
   const range = _sRange(loaded);
   const gap = loaded.length && loaded[loaded.length - 1] < CLOSE_MONTH ? ` · ${CLOSE_MO} not loaded` : '';
-  const roles = Object.keys(SD.roles || {}).sort((a,b)=>(SD.roles[b].ytd_quota||0)-(SD.roles[a].ytd_quota||0));
+  const roles = Object.keys(SD.roles || {}).filter(r => !_sHeldQuota.has(SD.roles[r].quota_type)).sort((a,b)=>(SD.roles[b].ytd_quota||0)-(SD.roles[a].ytd_quota||0));
   const roleTypes = roles.filter(r => SD.roles[r].quota_type).map(r => `${_sRoleShort(r)} on ${SD.roles[r].quota_type}`).join(', ');
   const team = boardSalesKpis().team;
   const regs = Object.keys(SD.regions || {});

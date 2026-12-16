@@ -458,9 +458,7 @@ def test_group_months_keep_each_quota_on_its_own_measure() -> None:
     assert groups["Bookings ARR"]["attained"] == [80.0, 90.0]
     assert groups["Expansion ARR"]["quota"] == [40.0, 40.0]
     assert groups["Expansion ARR"]["attained"] == [50.0, 0.0]
-    assert groups["Pipeline ARR"]["quota"] == [25.0]
-    assert groups["Pipeline ARR"]["attained"] == [None]
-    assert "new business" not in groups["Pipeline ARR"]["note"].lower()
+    assert "Pipeline ARR" not in groups
 
 
 def test_build_sales_payload_pipeline_from_loaded_waterfall() -> None:

@@ -520,11 +520,8 @@ _GROUP_COPY = {
         "Closed-won expansion",
         "The chart is this group's quota and expansion closed by month. The deal owners are not these managers, so the table stays unloaded.",
     ),
-    "Pipeline ARR": (
-        "Meetings set for account executives",
-        "This quota is pipeline dollars on the file. Sales development is measured on meetings set for account executives. That count is not loaded, so attained is not shown.",
-    ),
 }
+# Pipeline ARR stays off the board until meetings set for account executives are the quota. See OPEN_ITEMS D20.
 
 
 def _won_by_type_month(
@@ -549,10 +546,12 @@ def _won_by_type_month(
 def _group_months(actual: dict[str, Any], won: dict[str, dict[str, Decimal]] | None) -> dict[str, Any]:
     """One monthly quota series per quota type. Expansion attained is closed-won expansion.
 
-    Pipeline attainment on the quota file is empty. It is not filled from closed-won new business.
+    Pipeline ARR is omitted. Closed-won new business is not copied onto that quota.
     """
     out: dict[str, Any] = {}
     for kind, months in actual.get("groups_raw", {}).items():
+        if kind not in _GROUP_COPY:
+            continue
         measure, note = _GROUP_COPY.get(kind, ("Quota on the file", ""))
         periods = sorted(months)
         quota = [float(months[period]["quota"]) for period in periods]
@@ -562,8 +561,6 @@ def _group_months(actual: dict[str, Any], won: dict[str, dict[str, Decimal]] | N
             else:
                 expansion = won.get(_EXPANSION_TYPE, {})
                 attained = [float(expansion.get(period, Decimal("0"))) for period in periods]
-        elif kind == "Pipeline ARR":
-            attained = [None] * len(periods)
         else:
             attained = [float(months[period]["attained"]) for period in periods]
         out[kind] = {"measure": measure, "note": note, "months": periods, "quota": quota, "attained": attained}
