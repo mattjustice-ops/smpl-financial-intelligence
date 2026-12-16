@@ -343,6 +343,9 @@ def _aggregate_sales_rows(rows: list[dict[str, Any]], *, start_period: str, clos
         lambda: {"reps": set(), "ytd_quota": Decimal("0"), "ytd_attained": Decimal("0"), "quota_type": None}
     )
     rep_totals: dict[str, dict[str, Any]] = {}
+    groups: dict[str, dict[str, dict[str, Decimal]]] = defaultdict(
+        lambda: defaultdict(lambda: {"quota": Decimal("0"), "attained": Decimal("0")})
+    )
 
     for row in rows:
         period = _parse_quota_period(_row_get(row, "quota_period", "period"))
@@ -396,12 +399,17 @@ def _aggregate_sales_rows(rows: list[dict[str, Any]], *, start_period: str, clos
         rep_row["ytd_a"] += attained
         if annual_q is not None:
             rep_row["annual_q"] = annual_q
+        if kind:
+            slot = groups[kind][period]
+            slot["quota"] += quota
+            slot["attained"] += attained
 
     return {
         "monthly_raw": monthly,
         "regions_raw": regions,
         "roles_raw": roles,
         "rep_totals": rep_totals,
+        "groups_raw": groups,
         "team_type": team_type,
     }
 
@@ -500,6 +508,66 @@ def _pipeline_by_period(
             "by_type": {t: {k: _f(v) for k, v in vals.items()} for t, vals in sorted(rows.items())},
         }
     return out, [t for t in PIPELINE_BOOKING_TYPES if t in types_seen]
+
+
+_EXPANSION_TYPE = "Expansion"
+_GROUP_COPY = {
+    "Bookings ARR": (
+        "Closed-won new business",
+        "The chart is this group's quota and closed-won new business by month. The table splits that closed-won by quota. The deal owners are not these reps.",
+    ),
+    "Expansion ARR": (
+        "Closed-won expansion",
+        "The chart is this group's quota and expansion closed by month. The deal owners are not these managers, so the table stays unloaded.",
+    ),
+    "Pipeline ARR": (
+        "Meetings set for account executives",
+        "This quota is pipeline dollars on the file. Sales development is measured on meetings set for account executives. That count is not loaded, so attained is not shown.",
+    ),
+}
+
+
+def _won_by_type_month(
+    db: Session, organization_id: uuid.UUID, *, start_period: str, close_period: str
+) -> dict[str, dict[str, Decimal]] | None:
+    """Closed-won ARR by opportunity type and month. None when the opportunity table is not loaded."""
+    if not table_exists(db, "actual_opportunities"):
+        return None
+    totals: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    for row in fetch_table_rows(db, "actual_opportunities", organization_id):
+        period = _parse_quota_period(_row_get(row, "period"))
+        if not period or period < start_period or period > close_period:
+            continue
+        if "won" not in str(_row_get(row, "close_status") or "").lower():
+            continue
+        kind = str(_row_get(row, "opportunity_type") or "")
+        if kind:
+            totals[kind][period] += value_any(row, "amount_arr")
+    return totals
+
+
+def _group_months(actual: dict[str, Any], won: dict[str, dict[str, Decimal]] | None) -> dict[str, Any]:
+    """One monthly quota series per quota type. Expansion attained is closed-won expansion.
+
+    Pipeline attainment on the quota file is empty. It is not filled from closed-won new business.
+    """
+    out: dict[str, Any] = {}
+    for kind, months in actual.get("groups_raw", {}).items():
+        measure, note = _GROUP_COPY.get(kind, ("Quota on the file", ""))
+        periods = sorted(months)
+        quota = [float(months[period]["quota"]) for period in periods]
+        if kind == "Expansion ARR":
+            if won is None:
+                attained: list[float | None] = [None] * len(periods)
+            else:
+                expansion = won.get(_EXPANSION_TYPE, {})
+                attained = [float(expansion.get(period, Decimal("0"))) for period in periods]
+        elif kind == "Pipeline ARR":
+            attained = [None] * len(periods)
+        else:
+            attained = [float(months[period]["attained"]) for period in periods]
+        out[kind] = {"measure": measure, "note": note, "months": periods, "quota": quota, "attained": attained}
+    return out
 
 
 def build_sales_payload(
@@ -611,6 +679,10 @@ def build_sales_payload(
         "pipeline_fc": pipeline_fc,
         "pipeline_types": pipeline_types,
         "reps": reps_out,
+        "group_months": _group_months(
+            actual,
+            _won_by_type_month(db, organization_id, start_period=start_period, close_period=as_of_period),
+        ),
     }
 
 

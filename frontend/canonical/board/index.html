@@ -5071,11 +5071,11 @@ function _sReps(el) {
   }));
   el.innerHTML = groups.map(g => {
     const key = _sChartKey(g.key);
-    const note = !g.attainedLoaded
+    const series = (SD.group_months || {})[g.key];
+    const note = (series && series.note) || (!g.attainedLoaded
       ? 'Attained is not on these rows. A blank is not a miss.'
-      : (g.key === 'Bookings ARR'
-        ? 'The bars are quota, not a ranking of who sold. Attained in the table is the company closed-won split by quota. The deal owners are not these reps.'
-        : 'Attained is on the row.');
+      : 'The bars on the left are quota.');
+    const measure = series && series.measure ? series.measure : g.standard;
     return `
   <div class="two-col" style="margin-bottom:12px">
     <div class="card">
@@ -5084,7 +5084,9 @@ function _sReps(el) {
       <div class="chart-wrap" style="height:220px"><canvas id="sRepBar${key}" role="img" aria-label="${g.title} year-to-date quota."></canvas></div>
     </div>
     <div class="card">
-      <div class="card-title">${g.attainedLoaded ? 'How to read attained' : 'Attained not loaded'}</div>
+      <div class="card-title">How to read attained</div>
+      <div class="card-sub">${measure} · ${range}${gap}</div>
+      ${series && series.months && series.months.length ? `<div class="chart-wrap" style="height:180px"><canvas id="sGrpMo${key}" role="img" aria-label="${g.title} quota versus attained by month."></canvas></div>` : ''}
       <div class="card-sub">${note}</div>
     </div>
   </div>
@@ -5097,6 +5099,14 @@ function _sReps(el) {
     groups.forEach(g => {
       const key = _sChartKey(g.key);
       _smk('sRepBar'+key,{type:'bar',data:{labels:g.sorted.map(r=>r.name.replace('Actual ','')),datasets:[{data:g.sorted.map(r=>_sM(r.ytd_q,2)),backgroundColor:'rgba(24,95,165,0.55)',borderColor:'#185FA5',borderWidth:1,borderRadius:3}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{callback:v=>'$'+v+'M',font:{size:8}},grid:{color:'rgba(0,0,0,0.04)'}},y:{ticks:{font:{size:9}},grid:{display:false}}}}});
+      const series = (SD.group_months || {})[g.key];
+      if (!series || !series.months || !series.months.length) return;
+      const money = v => { const n = Number(v); if (!isFinite(n)) return ''; if (Math.abs(n) >= 1) return '$' + n.toFixed(1) + 'M'; return '$' + Math.round(n * 1000) + 'K'; };
+      const attained = series.attained || [];
+      const hasAttained = attained.some(v => v != null);
+      const datasets = [{type:'line', label:'Quota', data:series.quota.map(v=>_sM(v,2)), borderColor:'#185FA5', borderWidth:2, pointRadius:3, fill:false, spanGaps:false}];
+      if (hasAttained) datasets.unshift({type:'bar', label:'Attained', data:attained.map(v=>v==null?null:_sM(v,2)), backgroundColor:'rgba(29,158,117,0.55)', borderColor:'#1D9E75', borderWidth:1, borderRadius:3});
+      _smk('sGrpMo'+key,{data:{labels:series.months.map(_sMoLbl),datasets},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom',labels:{font:{size:9},boxWidth:10}}},scales:{x:{ticks:{font:{size:9}},grid:{display:false}},y:{ticks:{callback:money,font:{size:9}},grid:{color:'rgba(0,0,0,0.04)'}}}}});
     });
   },50);
 }
