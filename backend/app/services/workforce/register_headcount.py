@@ -135,8 +135,9 @@ def _sum_amounts(group: list[dict[str, Any]], *keys: str) -> Decimal | None:
 def actual_department_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One department row per month from the payroll register.
 
-    Headcount is the people. Pay is the wage columns on those same rows. A month
-    whose wage columns are empty keeps the people and leaves pay off.
+    Headcount is the people. Wage columns are summed for a tie to the GL when a
+    month has them. A report does not read those columns. Use
+    ``report_department_rows`` and pass the GL payroll.
     """
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
@@ -178,6 +179,31 @@ def actual_department_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if bonus is not None:
             item["variable_pay"] = bonus
         out.append(item)
+    return out
+
+
+_REGISTER_PAY_KEYS = ("salaries", "taxes_benefits", "variable_pay", "stock_comp")
+
+
+def report_department_rows(
+    rows: list[dict[str, Any]],
+    payroll_by_department: dict[tuple[str, str], Any],
+) -> list[dict[str, Any]]:
+    """People from the register. Pay from the GL for that month and department.
+
+    ``payroll_by_department`` is keyed by ``YYYY-MM`` and department. Each value
+    has ``wages``, ``labor``, ``benefits``, and ``bonus``, the same split the
+    board already uses. Register wage columns are left off the row.
+    """
+    out: list[dict[str, Any]] = []
+    for item in actual_department_rows(rows):
+        row = {key: value for key, value in item.items() if key not in _REGISTER_PAY_KEYS}
+        payroll = payroll_by_department.get((item["period"], item["department"]))
+        if payroll is not None:
+            row["salaries"] = payroll.wages + payroll.labor
+            row["taxes_benefits"] = payroll.benefits
+            row["variable_pay"] = payroll.bonus
+        out.append(row)
     return out
 
 

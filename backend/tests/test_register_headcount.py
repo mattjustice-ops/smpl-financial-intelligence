@@ -2,10 +2,13 @@
 
 from decimal import Decimal
 
+from types import SimpleNamespace
+
 from app.services.workforce.register_headcount import (
     actual_department_rows,
     is_person_row,
     person_counts_by_month,
+    report_department_rows,
     section_counts_from_rows,
 )
 
@@ -157,3 +160,25 @@ def test_register_department_rows_keep_wages_and_skip_empty_months() -> None:
     assert july["salaries"] == Decimal("150.00")
     assert july["variable_pay"] == Decimal("10.00")
     assert july["taxes_benefits"] == Decimal("25.00")
+
+
+def test_report_rows_take_pay_from_the_gl_and_ignore_register_wages() -> None:
+    person = _person("EMP-1", "Sales", "6100")
+    person["regular_wages"] = "999.00"
+    person["bonus"] = "50.00"
+    payroll = {
+        ("2026-07", "Sales"): SimpleNamespace(
+            wages=Decimal("10"),
+            labor=Decimal("1"),
+            benefits=Decimal("2"),
+            bonus=Decimal("3"),
+        )
+    }
+    rows = report_department_rows([person], payroll)
+    assert rows[0]["headcount"] == 1
+    assert rows[0]["salaries"] == Decimal("11")
+    assert rows[0]["taxes_benefits"] == Decimal("2")
+    assert rows[0]["variable_pay"] == Decimal("3")
+    empty = report_department_rows([person], {})
+    assert empty[0]["headcount"] == 1
+    assert "salaries" not in empty[0]

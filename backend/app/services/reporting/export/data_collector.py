@@ -156,16 +156,22 @@ def plan_department_rows(raw_rows: list[dict], *, scenario: str, source: str) ->
 
 
 def _load_headcount(db: Session, organization_id: uuid.UUID, start: str, end: str) -> list[HeadcountRow]:
-    """Closed months from the payroll register. Budget and forecast from their headcount plans.
+    """People from the payroll register. Actual pay from the GL. Plans from their files.
 
-    ``workforce_period_summary`` is not a source. It still holds the old 130-person
-    rollup and must not be read by a report.
+    The same files for every month in the window. Register wage columns are not
+    copied onto the row. ``workforce_period_summary`` is not a source.
     """
-    from app.services.workforce.register_headcount import actual_department_rows, fetch_register_rows
+    from app.services.workforce.gl_payroll import gl_payroll
+    from app.services.workforce.register_headcount import fetch_register_rows, report_department_rows
 
     rows: list[HeadcountRow] = []
     loaded = fetch_register_rows(db, organization_id) or []
-    for item in actual_department_rows(loaded):
+    payroll = gl_payroll(db, organization_id, "Actual")
+    by_department = {
+        (period.strftime("%Y-%m"), department): value
+        for (period, department), value in payroll.by_department.items()
+    }
+    for item in report_department_rows(loaded, by_department):
         if start <= item["period"] <= end:
             rows.append(HeadcountRow(scenario="Actual", **item))
     for table, scenario in (
