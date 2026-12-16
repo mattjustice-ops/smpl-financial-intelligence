@@ -2962,7 +2962,7 @@
 
   function savedLaborBridge(win) {
     if (typeof global.boardWorkforce !== "function" || !win) return null;
-    var id = win.id === "budget" ? "budget" : win.id === "mom" ? "mom" : "";
+    var id = win.id === "budget" ? "budget" : win.id === "mom" ? "mom" : win.id === "ytd" ? "ytd" : "";
     if (!id) return null;
     var list = (global.boardWorkforce() || {}).labor_bridges || [];
     var found = null;
@@ -2984,11 +2984,12 @@
     var change = Number(bridge.change);
     var ending = Number(bridge.ending);
     if (!isFinite(change) || !isFinite(ending)) return "";
+    var fromLabel = bridge.id === "ytd" && bridge.from_label ? bridge.from_label : baseMonth;
     var lead = Math.abs(change) < 1
       ? "Compensation was unchanged"
       : bridge.id === "budget"
         ? "Compensation was " + moneyPhrase(Math.abs(change)) + (change > 0 ? " above budget" : " below budget")
-        : "Compensation " + (change > 0 ? "increased " : "decreased ") + moneyPhrase(Math.abs(change)) + " from " + baseMonth + " to " + moneyPhrase(ending);
+        : "Compensation " + (change > 0 ? "increased " : "decreased ") + moneyPhrase(Math.abs(change)) + " from " + fromLabel + " to " + moneyPhrase(ending);
     var bits = (bridge.bars || []).filter(function (bar) {
       return bar && isFinite(Number(bar.amount)) && Math.abs(Number(bar.amount)) >= 1;
     }).map(function (bar) {
@@ -3665,6 +3666,54 @@
     };
   }
 
+  function retentionRates(book, baseBook, baseMonth) {
+    function sideRate(side) {
+      if (!side || side.bop == null || side.exp == null || side.con == null || side.churn == null) return null;
+      var opening = Math.abs(Number(side.bop));
+      if (!(opening > 0)) return null;
+      var expansion = Math.abs(Number(side.exp));
+      var contraction = Math.abs(Number(side.con));
+      var churn = Math.abs(Number(side.churn));
+      var added = side.nb == null ? null : Math.abs(Number(side.nb)) + expansion;
+      return {
+        ndr: (opening + expansion - contraction - churn) / opening,
+        lossShare: added == null || added <= 0 ? null : (churn + contraction) / added,
+        expansionShare: expansion / opening
+      };
+    }
+    var now = sideRate(book);
+    var then = sideRate(baseBook);
+    if (!now || !then) return [];
+    var nowPct = now.ndr * 100;
+    var thenPct = then.ndr * 100;
+    var bits = [];
+    if (Math.abs(nowPct - thenPct) < 0.05) {
+      bits.push("Net dollar retention was unchanged at " + nowPct.toFixed(1) + "%");
+    } else {
+      var points = Math.abs(Math.round((nowPct - thenPct) * 100));
+      bits.push(
+        "Net dollar retention " + (nowPct < thenPct ? "decreased" : "increased")
+        + " from " + thenPct.toFixed(1) + "% to " + nowPct.toFixed(1) + "%, "
+        + points + " " + (points === 1 ? "basis point" : "basis points")
+      );
+    }
+    var why = [];
+    if (now.lossShare != null && then.lossShare != null && Math.abs(now.lossShare - then.lossShare) >= 0.005) {
+      why.push(
+        "Churn and contraction were " + Math.round(now.lossShare * 100) + "% of new business and expansion, against "
+        + Math.round(then.lossShare * 100) + "% in " + baseMonth
+      );
+    }
+    if (Math.abs(now.expansionShare - then.expansionShare) >= 0.005) {
+      why.push(
+        "expansion was " + (now.expansionShare * 100).toFixed(1) + "% of the starting book, against "
+        + (then.expansionShare * 100).toFixed(1) + "% in " + baseMonth
+      );
+    }
+    if (why.length) bits.push(why.join(", and "));
+    return bits;
+  }
+
   function shipsToday(item, rows, win) {
     var month = spanLabel(win, "current");
     var baseMonth = (win.id === "budget" || win.id === "forecast") ? comparisonName(win) : spanLabel(win, "base");
@@ -3768,7 +3817,13 @@
           retention.push(contractionText);
         }
       }
-      if (retention.length) paragraphs.push(sectionBlock("Retention", retention.join(", and ") + "."));
+      var rateBits = retentionRates(book, baseBook, baseMonth);
+      if (retention.length || rateBits.length || (sources && sources.retention_story)) {
+        var retentionText = retention.length ? retention.join(", and ") + "." : "";
+        if (rateBits.length) retentionText += (retentionText ? " " : "") + rateBits.join(". ") + ".";
+        if (sources && sources.retention_story) retentionText += (retentionText ? " " : "") + sources.retention_story;
+        paragraphs.push(sectionBlock("Retention", retentionText));
+      }
     }
     if (sources && sources.arr_path) {
       var arrPlaced = false;

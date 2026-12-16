@@ -262,14 +262,20 @@ def _department_rows(
     return rows
 
 
-def _mom_bridge(close: date, roster: list[RosterEmployee], payroll: GlPayrollSet) -> dict[str, Any]:
-    prior = period_to_date(prior_period(to_period(close.isoformat()[:7])))
+def _volume_bridge(
+    close: date,
+    prior: date,
+    roster: list[RosterEmployee],
+    payroll: GlPayrollSet,
+    bridge_id: str,
+) -> dict[str, Any]:
+    """Roster-priced hires and departures between two months. Mix and raises stay in GL reconciling."""
     title = f"Compensation bridge — {_month_label(prior)} to {_month_label(close)}"
     opening = _gl_by_department(payroll, prior)
     closing = _gl_by_department(payroll, close)
     if opening is None or closing is None:
         missing = _month_label(prior) if opening is None else _month_label(close)
-        return _unavailable("mom", title, f"No GL compensation for {missing}.")
+        return _unavailable(bridge_id, title, f"No GL compensation for {missing}.")
     before = _people(roster, prior)
     after = _people(roster, close)
     hires: dict[str, Decimal] = defaultdict(lambda: Decimal(0))
@@ -305,7 +311,7 @@ def _mom_bridge(close: date, roster: list[RosterEmployee], payroll: GlPayrollSet
     else:
         lead = f"Compensation was unchanged from {_month_label(prior)} to {_month_label(close)}."
     preview = _finish(
-        bridge_id="mom",
+        bridge_id=bridge_id,
         title=title,
         from_label=_month_label(prior),
         to_label=_month_label(close),
@@ -317,6 +323,20 @@ def _mom_bridge(close: date, roster: list[RosterEmployee], payroll: GlPayrollSet
     )
     preview["commentary"] = _sentence_change(change, lead, preview["bars"])
     return preview
+
+
+def _mom_bridge(close: date, roster: list[RosterEmployee], payroll: GlPayrollSet) -> dict[str, Any]:
+    prior = period_to_date(prior_period(to_period(close.isoformat()[:7])))
+    return _volume_bridge(close, prior, roster, payroll, "mom")
+
+
+def _ytd_bridge(close: date, roster: list[RosterEmployee], payroll: GlPayrollSet) -> dict[str, Any] | None:
+    """Opening of the year to the close. Omitted when that opening month has no compensation."""
+    opening = date(close.year - 1, 12, 1)
+    if opening >= date(close.year, close.month, 1):
+        return None
+    built = _volume_bridge(close, opening, roster, payroll, "ytd")
+    return built if built.get("available") else None
 
 
 def _budget_bridge(
@@ -415,10 +435,17 @@ def build_labor_bridges(
     actual_payroll: GlPayrollSet,
     budget_payroll: GlPayrollSet | None,
 ) -> list[dict[str, Any]]:
-    """Saved compensation bridges for the close month. Versus budget is omitted when that GL is absent."""
+    """Saved compensation bridges for the close month.
+
+    Versus budget is omitted when that GL is absent. Year to date is the opening
+    of the year through the close, and is omitted when that opening month has no compensation.
+    """
     bridges = [_mom_bridge(close, roster, actual_payroll)]
     if budget_payroll is not None:
         versus_budget = _budget_bridge(close, roster, budget_roster, actual_payroll, budget_payroll)
         if versus_budget is not None:
             bridges.append(versus_budget)
+    year_to_date = _ytd_bridge(close, roster, actual_payroll)
+    if year_to_date is not None:
+        bridges.append(year_to_date)
     return bridges

@@ -93,6 +93,10 @@ def attach_comparison_sources(
                 story = _customer_story(db, organization_id, close, comparison)
             if story:
                 sources["customer_story"] = story
+        elif kind in {"mom", "ytd"} and db is not None and organization_id is not None:
+            kept = _retention_composition(db, organization_id, close, kind)
+            if kept:
+                sources["retention_story"] = kept
         revenue_path, arr_path = _path_parts(
             books,
             prior_books,
@@ -114,6 +118,28 @@ def attach_comparison_sources(
             sources["headcount"] = counted
         if sources:
             comparison["sources"] = sources
+
+
+def _retention_composition(db: Any, organization_id: Any, close: str, kind: str) -> str:
+    """Ending-ARR stock for this comparison. A book that does not foot is left off."""
+    from app.services.commentary.customer_comparison import compare_customer_stocks, composition_clause
+    from app.services.commentary.revenue_rollup import _subscription_book_rows
+
+    period = (close or "").strip()[:7]
+    if kind == "mom":
+        prior = _shift_month(period, -1)
+    elif kind == "ytd":
+        prior = f"{int(period[:4]) - 1:04d}-12" if len(period) == 7 else None
+    else:
+        prior = None
+    if not prior:
+        return ""
+    current = _subscription_book_rows(db, organization_id, period)
+    earlier = _subscription_book_rows(db, organization_id, prior)
+    if not current or not earlier:
+        return ""
+    stamp = compare_customer_stocks(current, earlier, materiality=1)
+    return composition_clause(stamp, _discussion_money)
 
 
 def _customer_story(db: Any, organization_id: Any, close: str, comparison: dict[str, Any]) -> str:
