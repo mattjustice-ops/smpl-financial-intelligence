@@ -2,7 +2,7 @@
 
 Living list of holes, deferred work, and known data debt.  
 **Rule:** Platform stays honest. Data fixes happen later unless Matt prioritizes them. When a screen does not match this process, add the item in that pass. Do not ship a shortcut first.  
-Last updated: **2026-12-15**.
+Last updated: **2026-12-16**.
 
 ---
 
@@ -39,6 +39,8 @@ Last updated: **2026-12-15**.
 | D17 | **February 2025 equity came from the cash flow statement file** | DW / GL 3000 | Credit $8,412,393.69. Note: “equity raise: financing in Actual_cash_flow_statement.csv with no change in debt.” Only month with this account. That month’s financing is $7,550,224.15 after the D12 and D14 debits. It is not a stock-issuance journal with a debit to cash. |
 | D18 | **July income tax has no taxes payable** | DW / GL 7200 and 2300 | 7200 is $85,883.54. 2300 is $0, so the cash tab shows $85,883.54. Jan–Jun the expense and account 2300 are the same amount, so cash tax is $0. Same rule as D1: do not calculate a payable, and do not change the cash-tab netting. A later source correction can post the payable. |
 | D19 | **July ARR customer rows do not foot reactivation or contraction** | DW / `actual_customer_arr_history` | New-logo rows total $1,225,731.27. Waterfall new business is $1,039,700.92. The difference, $186,030.35, equals reactivation, and no customer row is a reactivation. Contraction is $236,120.92 with no customer row. Do not split the new-logo rows to force the tie. Jan, Apr, May, and Jun were a trace rule, not this gap: winback, first-year expansion, first-year contraction, and no-start were listed under New Business. Feb and Mar already matched. The trace now keeps each movement on its own row. The July gap stays until the customer rows exist. |
+| D20 | **The rep on an opportunity is not updated when the account moves to the next sales group** | DW / `actual_opportunities.owner` and `actual_sales_quotas` | A customer past the first year is expansion and belongs to customer success. The director's assignment of that renewal to a customer-success manager is not on the deal, so year-to-date attainment by rep stays unloaded. January–July 2026 closed expansion has 15 owners. None of them is one of the 12 Expansion ARR reps (Blake Bennett, Dakota Davis, Dakota Nguyen, Drew Price, Finley Reed, Jordan Davis, Kendall Rivera, Logan Price, Reese Shaw, Riley Hughes, Riley Reed, Skyler Turner). One owner, Avery Johnson, $128,878.38, is an account executive on the quota file. The other fourteen owners are on neither roster, and 11 of the 15 also own new-business deals. None of the 19 new-business owners is one of the 17 Bookings ARR reps, so that group's person result is the closed-won new business split by ramped quota. The group chart can show the company total. It cannot show who on the team contributed. Do not assign these dollars to the quota roster. Done when the owner on the opportunity is the rep who holds the account at that stage, and that rep's attainment is those closed dollars. |
+| D21 | **Sales development quota is meetings, not the pipeline dollars on the file** | DW / `actual_sales_quotas` | Thirteen sales development reps have a Pipeline ARR dollar quota. Their result is meetings set for the account executives, and that count is not loaded. Do not copy closed-won new business onto this quota. A person result waits until a meeting schedule is both the quota and the attainment. |
 
 ---
 
