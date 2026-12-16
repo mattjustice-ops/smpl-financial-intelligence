@@ -951,7 +951,8 @@ def fill(deck, inp):
     key = 'people'
     pe = inp.get('people')
     if pe:
-        D_ = sorted(pe['departments'], key=lambda d: -d['labor']['actual']['salaries'])
+        # The payroll register is heads only. Pay stays blank when it was not loaded.
+        D_ = sorted(pe['departments'], key=lambda d: -((d['labor'].get('actual') or {}).get('salaries') or 0))
         if len(D_) > 8:  # the table holds eight rows; the rest are summed into one
             rest = D_[7:]
             agg_ = {'name': 'Other departments'}

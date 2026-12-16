@@ -412,6 +412,25 @@ def test_review_input_uses_loaded_pipeline_spend_customers_people_and_last_year(
     assert raw[:2] == b"PK"
 
 
+def test_register_headcount_without_pay_still_fills_the_deck():
+    bundle = _bundle()
+    bundle.headcount = [
+        HeadcountRow(
+            scenario="Actual", period="2026-05", department="Sales", headcount=Decimal("11"),
+            heads_open=Decimal("10"), hires=Decimal("1"), departures=Decimal("0"),
+            source_table="actual_payroll_register",
+        ),
+        HeadcountRow(
+            scenario="Budget", period="2026-05", department="Sales", headcount=Decimal("12"),
+            salaries=Decimal("120"), taxes_benefits=Decimal("10"), variable_pay=Decimal("5"), stock_comp=Decimal("1"),
+            source_table="workforce_period_summary",
+        ),
+    ]
+    raw, source = build_named_slot_deck(bundle)
+    assert source == "named_slots"
+    assert raw[:2] == b"PK"
+
+
 def test_december_outlook_is_the_forecast_file():
     from types import SimpleNamespace
 
