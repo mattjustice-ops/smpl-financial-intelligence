@@ -2,15 +2,14 @@
 
 The filler only (1) writes text into named boxes, keeping each box's formatting (a commentary box
 gets one paragraph per point, each copied from the box's own paragraph style), (2) replaces chart
-data, (3) shows or hides a slide or an unused channel row, and (4) colours a variance figure green
-(ahead of plan) or red (behind). It never moves, resizes, regroups or restyles a shape, and it never
-searches the deck for words: every write is by slot name.
+data, (3) shows or hides a slide or an unused channel row, (4) colours a variance figure green
+(ahead of plan) or red (behind), and (5) removes the pipeline slide. It never moves, resizes,
+regroups or restyles a shape, and it never searches the deck for words: every write is by slot name.
 
-Commentary: accepted notes from the close come first, then the discussion sections for that
-slide. When a slide has no discussion sentence, the paragraphs built from the figures on that
-slide are written. Each sentence is kept only if every dollar in it is already in a shape on
-that slide, and only while the box has room. The slide title is the slide's message, held to
-the same rule; if it cannot meet it, the title falls back to the section name.
+Commentary: the paragraphs built from the figures on the slide come first, then a discussion
+sentence when the box still has room. Each sentence is kept only if every dollar in it is
+already in a shape on that slide. The slide title is that message. If the whole sentence does
+not fit, the first clause that does is used. The section name is only the last resort.
 
 usage: python bor7_fill.py deck_in.pptx template.pptx slots.json input.json deck_out.pptx check_out.json
 """
@@ -367,6 +366,17 @@ class Deck:
             el.attrib.pop('show', None)
         else:
             el.set('show', '0')
+
+    def drop_slide(self, key):
+        """Take the slide out of the file. Hiding it would still leave it in the deck they open."""
+        slide = self.slide[key]
+        listing = self.prs.slides._sldIdLst
+        for sld_id in list(listing):
+            rel_id = sld_id.get(qn('r:id'))
+            if rel_id and self.prs.part.related_part(rel_id) is slide.part:
+                self.prs.part.drop_rel(rel_id)
+                listing.remove(sld_id)
+                return
 
     def show_shape(self, name, on):
         c = self.shape[name]._element.find('.//' + qn('p:cNvPr'))
@@ -1302,7 +1312,8 @@ def fill(deck, inp):
         elif PP:
             titles[key] = f'The month ends with {usd(PA["ending"])} of pipeline'
             built[key] = [(f'Ending pipeline {usd(PA["ending"])}.', '')]
-    shown[key] = bool(pipe)
+    # Off the deck until beginning, created, won, lost and slipped carry from one month into the next.
+    shown[key] = False
 
     # ================================================================ 8 where the year is heading
     key = 'year'
@@ -1402,6 +1413,7 @@ def fill(deck, inp):
         deck.show_slide(k, on)
         if not on:
             deck.blank_slide(k)
+    deck.drop_slide('pipe')
     heads_ = {n for n, s in deck.reg.items() if s['kind'] in ('commentary', 'headline')}
     notes = inp.get('notes', {})
     engine = inp.get('engine_notes') if isinstance(inp.get('engine_notes'), dict) else {}
@@ -1410,23 +1422,28 @@ def fill(deck, inp):
         if not shown.get(k, True):
             continue
         vis = set(dollars(visible_text(deck.slide[k], heads_)))
-        t = titles.get(k)
-        ok = t and not [x for x in dollars(t) if x not in vis] and len(t) <= deck.reg[f'{k}.title']['max_chars']
-        deck.text(f'{k}.title', nb(t) if ok else deck.sections[k])
-        rep = {'title': 'message' if ok else 'section name'}
+        limit = deck.reg[f'{k}.title']['max_chars']
+        clauses = [part.strip() for part in (titles.get(k) or '').split(';') if part.strip()]
+        chosen = None
+        for n in range(len(clauses), 0, -1):
+            candidate = '; '.join(clauses[:n])
+            if len(candidate) <= limit and not [x for x in dollars(candidate) if x not in vis]:
+                chosen = candidate
+                break
+        deck.text(f'{k}.title', nb(chosen) if chosen else deck.sections[k])
+        rep = {'title': 'message' if chosen else 'section name'}
         groups = [n[:-6] for n, s_ in deck.reg.items() if s_['slide'] == k and n.endswith('.notes')]
         for grp in groups:
             boxes = [f'{grp}.notes'] + ([f'{grp}.notes.right'] if f'{grp}.notes.right' in deck.reg else [])
             cands = []
             for n in notes.get(grp, []) if isinstance(notes.get(grp), list) else ([notes[grp]] if notes.get(grp) else []):
                 cands.append(('close note', (n.get('lead', ''), ' ' + n.get('body', '').lstrip()) if isinstance(n, dict) else ('', n)))
+            cands += [('built', (a, b)) for a, b in built.get(grp, [])]
             for text in (engine.get(grp) or []):
                 for sentence in _sentences(str(text)):
                     quoted = quote_sentence(sentence, vis)
                     if quoted:
                         cands.append(('engine', ('', quoted)))
-            if not any(src == 'engine' for src, _pair in cands):
-                cands += [('built', (a, b)) for a, b in built.get(grp, [])]
             ok_, dropped, n_notes = [], [], 0
             for src, (a, b) in cands:
                 miss = [x for x in dollars(a + b) if x not in vis]
