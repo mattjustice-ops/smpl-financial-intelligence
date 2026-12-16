@@ -615,7 +615,7 @@ def collect_copilot_bundle(
         marketing_channel=dashboard_filters.get("marketing_channel"),
     )
 
-    bundle.headcount = _load_headcount(db, organization_id, focus, focus)
+    bundle.headcount = _load_headcount(db, organization_id, start, end)
     if include_gl_detail:
         bundle.gl_detail = _load_gl_detail(db, organization_id, focus, focus)
 
