@@ -1345,7 +1345,7 @@ VARIANCE_ROW_SOURCES: dict[str, dict[str, str]] = {
     },
     "vc_headcount": {
         "metric": "Total HC",
-        "table": "workforce_period_summary | headcount_plan",
+        "table": "actual_payroll_register | budget_headcount_plan | forecast_headcount_plan_upload",
         "field": "sum(headcount) @ close month",
         "rollup_fn": "headcount_totals",
         "deck_block": "fy_outlook.headcount",

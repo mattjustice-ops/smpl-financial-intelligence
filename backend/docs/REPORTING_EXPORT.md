@@ -101,7 +101,7 @@ Exports always pull **Actual, Budget, and Forecast** separately, then lay out **
 | Marketing | `marketing.actual_budget_forecast` |
 | Opportunities | `pipeline_drilldown()` per movement type |
 | GL | `gl_actuals` (`version` = Actual / Budget) |
-| Headcount | `workforce_period_summary` (preferred), legacy `headcount_plan` / `forecast_headcount_plan` |
+| Headcount | Closed months: `actual_payroll_register`. Budget: `budget_headcount_plan`. Forecast: `forecast_headcount_plan_upload`. `workforce_period_summary` is not a source. |
 | Commentary metrics | Auto-filled in **Metric Context** column from A/B/F comparison |
 | Missing data | **Data Sources & Gaps** tab lists required CSVs and actions |
 

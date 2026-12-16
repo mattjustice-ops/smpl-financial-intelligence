@@ -259,6 +259,34 @@ def test_review_input_keeps_arr_losses_negative_and_cash_outflows_negative():
     assert "outlook" not in payload
 
 
+def test_people_slide_uses_register_pay_and_plan_cash_total(monkeypatch):
+    def _fail(*_args, **_kwargs):
+        raise AssertionError("Prompt 5 should not run when the close month is loaded")
+
+    monkeypatch.setattr(
+        "app.services.reporting.export.prompt5_deck.build_claude_deck_pptx_bytes",
+        _fail,
+    )
+    bundle = _bundle()
+    bundle.headcount = [
+        HeadcountRow(
+            scenario="Actual", period="2026-05", department="Sales", headcount=Decimal("49"),
+            heads_open=Decimal("48"), hires=Decimal("1"), departures=Decimal("0"),
+            salaries=Decimal("100"), taxes_benefits=Decimal("20"), variable_pay=Decimal("10"),
+            source_table="actual_payroll_register",
+        ),
+        HeadcountRow(
+            scenario="Budget", period="2026-05", department="Sales", headcount=Decimal("50"),
+            heads_open=Decimal("50"), hires=Decimal("0"), departures=Decimal("0"),
+            salaries=Decimal("140"), stock_comp=Decimal("5"),
+            source_table="budget_headcount_plan",
+        ),
+    ]
+    raw, source = build_mda_deck_pptx_bytes(bundle, use_ai_commentary=False)
+    assert source == "named_slots"
+    assert raw[:2] == b"PK"
+
+
 def test_mda_deck_fills_named_slots_and_does_not_call_the_model(monkeypatch):
     def _fail(*_args, **_kwargs):
         raise AssertionError("Prompt 5 should not run when the close month is loaded")

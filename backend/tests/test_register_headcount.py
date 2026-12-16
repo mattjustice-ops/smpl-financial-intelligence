@@ -1,8 +1,14 @@
 """Payroll register is the actual headcount. Cost of revenue follows the account."""
 
+from decimal import Decimal
+
+from types import SimpleNamespace
+
 from app.services.workforce.register_headcount import (
+    actual_department_rows,
     is_person_row,
     person_counts_by_month,
+    report_department_rows,
     section_counts_from_rows,
 )
 
@@ -124,3 +130,55 @@ def test_cost_of_revenue_counts_the_account_not_the_whole_department() -> None:
     }
     assert person_counts_by_month(rows)["2026-07"] == {"Customer Success": 32, "Support": 23}
     assert section_counts_from_rows(rows, "2026-07", "sm", attributes) == {}
+
+
+def test_register_department_rows_keep_wages_and_skip_empty_months() -> None:
+    june = _person("EMP-1", "Sales", "6100")
+    june["period"] = "2026-06"
+    july_stay = _person("EMP-1", "Sales", "6100")
+    july_new = _person("EMP-2", "Sales", "6100")
+    july_new["regular_wages"] = "100.00"
+    july_new["bonus"] = "10.00"
+    july_new["employer_payroll_tax"] = "8.00"
+    july_new["health_benefits"] = "5.00"
+    july_new["retirement_match"] = "2.00"
+    july_stay["regular_wages"] = "50.00"
+    july_stay["severance"] = "0.00"
+    july_stay["bonus"] = "0.00"
+    july_stay["employer_payroll_tax"] = "4.00"
+    july_stay["health_benefits"] = "5.00"
+    july_stay["retirement_match"] = "1.00"
+    rows = actual_department_rows([june, july_stay, july_new])
+    by_period = {row["period"]: row for row in rows}
+    assert by_period["2026-06"]["headcount"] == 1
+    assert "salaries" not in by_period["2026-06"]
+    july = by_period["2026-07"]
+    assert july["headcount"] == 2
+    assert july["heads_open"] == 1
+    assert july["hires"] == 1
+    assert july["departures"] == 0
+    assert july["salaries"] == Decimal("150.00")
+    assert july["variable_pay"] == Decimal("10.00")
+    assert july["taxes_benefits"] == Decimal("25.00")
+
+
+def test_report_rows_take_pay_from_the_gl_and_ignore_register_wages() -> None:
+    person = _person("EMP-1", "Sales", "6100")
+    person["regular_wages"] = "999.00"
+    person["bonus"] = "50.00"
+    payroll = {
+        ("2026-07", "Sales"): SimpleNamespace(
+            wages=Decimal("10"),
+            labor=Decimal("1"),
+            benefits=Decimal("2"),
+            bonus=Decimal("3"),
+        )
+    }
+    rows = report_department_rows([person], payroll)
+    assert rows[0]["headcount"] == 1
+    assert rows[0]["salaries"] == Decimal("11")
+    assert rows[0]["taxes_benefits"] == Decimal("2")
+    assert rows[0]["variable_pay"] == Decimal("3")
+    empty = report_department_rows([person], {})
+    assert empty[0]["headcount"] == 1
+    assert "salaries" not in empty[0]

@@ -70,6 +70,7 @@ Import only saves the files or loads data. Table Update is the step that builds 
 | P25 | **A mismatch is a finding, not a shortcut.** If the cash forecast is zero where the cash flow statement has the activity, if those two tabs disagree, or if ARR customer events are in the wrong waterfall bucket, name it and list it. Do not type a number, split a row, or read another file so the screen looks right. |
 | P26 | **Commentary: one section, one subject, one dollar voice.** The opening is one paragraph. ARR stays with ARR. Named dollars foot. Do not repeat a fact in a second section or a second format (`$11.07M` and `$11.07m` are not both allowed in one discussion). |
 | P27 | **Our goal is standardization. Not making things work with new sources and pasting over old ones. We need to find the key/core data that we can run our platform on.** We cannot switch sources on a monthly basis, pull from another location to make one of our tabs work. |
+| P28 | **One source, the same fields, every month.** Headcount actuals are the payroll register: the people, every closed month. Budget headcount is the budget employee file and the budget headcount plan. Forecast headcount is the forecast employee file and the forecast headcount plan. Payroll dollars are the GL, every month. A column that is filled for one month is not a source for that column. |
 
 ---
 
@@ -96,6 +97,7 @@ Import only saves the files or loads data. Table Update is the step that builds 
 | G17 | Switch sources by month, or pull another file so one tab has a number | One core input set. Actuals stay on GL detail. |
 | G18 | Give one month its own actuals method, or fill a zero from a side file | Same classification as every other month. Record the break in `OPEN_ITEMS.md`. |
 | G19 | Restate a fact in a second commentary section, or in a second dollar format | One section, one subject, one voice. |
+| G20 | Use a file because one month on it is complete, and leave the other months blank or fill them from somewhere else | The source has to carry the same fields every month. Headcount actuals stay on the payroll register. Payroll dollars stay on the GL. A month missing those fields is a missing load in `OPEN_ITEMS.md`. |
 
 ---
 

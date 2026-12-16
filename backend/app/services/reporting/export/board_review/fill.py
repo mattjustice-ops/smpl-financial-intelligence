@@ -951,7 +951,7 @@ def fill(deck, inp):
     key = 'people'
     pe = inp.get('people')
     if pe:
-        D_ = sorted(pe['departments'], key=lambda d: -d['labor']['actual']['salaries'])
+        D_ = sorted(pe['departments'], key=lambda d: -((d['labor'].get('actual') or {}).get('salaries') or 0))
         if len(D_) > 8:  # the table holds eight rows; the rest are summed into one
             rest = D_[7:]
             agg_ = {'name': 'Other departments'}
@@ -1034,7 +1034,13 @@ def fill(deck, inp):
             deck.text(f'people.t.{rk}.cost_var', usd(cv, True), cv, None, tone(None if cv is None else -cv))
         deck.text('people.chart.label', f'LABOR COST AGAINST {plan.upper()} · {lab["month"].upper()}')
         names_ = [f'Heads vs {plan}', 'Pay rate and mix', 'Taxes and benefits', 'Variable pay']
-        if has_lp and has_hp:
+        mix = ('salaries', 'taxes_benefits', 'variable')
+        has_mix = has_lp and has_hp and all(
+            all(name in (d['labor'].get(side) or {}) for name in mix) for d in D_ for side in ('actual', 'plan')
+        )
+        sbc_known = any('sbc' in (d['labor'].get('actual') or {}) for d in D_)
+        sbc_note = f' Excludes stock-based compensation ({usd(sbc)}).' if sbc_known else ''
+        if has_mix:
             he = sum((d['heads_close'] - d['heads_plan']) * d['labor']['plan']['salaries'] / d['heads_plan'] for d in D_ if d['heads_plan'])
             re_ = sum(d['labor']['actual']['salaries'] - d['labor']['plan']['salaries'] for d in D_) - he
             te = sum(d['labor']['actual']['taxes_benefits'] - d['labor']['plan']['taxes_benefits'] for d in D_)
@@ -1043,11 +1049,11 @@ def fill(deck, inp):
             assert abs(sum(eff) - (La - Lp)) < 0.02, 'labor bridge does not add up'
             deck.chart('people.chart', [f'{n_} {usd(e, True)}' for n_, e in zip(names_, eff)],
                        [(f'Above {plan}', [max(e, 0) / 1000 for e in eff]), (f'Below {plan}', [min(e, 0) / 1000 for e in eff])])
-            deck.text('people.chart.note', nb(f'Labor cost {usd(La)} against {usd(Lp)} {plan}, {usd(La - Lp, True)}. Excludes stock-based compensation ({usd(sbc)}).'))
+            deck.text('people.chart.note', nb(f'Labor cost {usd(La)} against {usd(Lp)} {plan}, {usd(La - Lp, True)}.{sbc_note}'))
         else:
             eff = None
             deck.chart('people.chart', names_, [(f'Above {plan}', [None] * 4), (f'Below {plan}', [None] * 4)])
-            deck.text('people.chart.note', f'Labor cost {usd(La)}. Excludes stock-based compensation ({usd(sbc)}).' if La is not None else '')
+            deck.text('people.chart.note', f'Labor cost {usd(La)}.{sbc_note}' if La is not None else '')
         # message and commentary
         if pln is not None and Lp is not None:
             gap, lg = cls - pln, La - Lp

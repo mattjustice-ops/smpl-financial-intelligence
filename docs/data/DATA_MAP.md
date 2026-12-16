@@ -2,7 +2,7 @@
 
 **Status:** Starter — settled routes only. Expand as feeds are verified.  
 **Rule:** Board / Reporting / Commentary read the **DW**. Engines may formula, then **write DW**.  
-**Last updated:** 2026-12-15.
+**Last updated:** 2026-12-16.
 
 Full field catalog: [FIELDS.md](./FIELDS.md) (also starter).  
 Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
@@ -30,7 +30,10 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 | Marketing volumes (funnel, MQLs, channels) | Marketing / funnel tables | GTM, commentary volumes | **Volumes only** — dollars from GL 6300–6340 |
 | Vendor usage meters | Vendor usage marts | CoR bottom-up where metered | Display when loaded; don’t invent usage |
 | Customer / product usage (ARR labels, usage revenue, and cost of revenue) | `actual_product_usage`: period × customer × product × meter. Qty, contracted qty, rates, commit, overage, nullable unit cost. No per-user events. | Revenue facts rung after G6. ARR dollars stay on the waterfall. | See OPEN_ITEMS **F8** |
-| Workforce roster / HC plan | Roster / headcount plan tables | Board HC, Budget/Forecast HC | One HC source direction; overview uses loaded sources |
+| Closed-month headcount | `actual_payroll_register` | Board headcount, MD&A people | One person row, every closed month, same departments. The count of people is the headcount. January–June 2026 are 212, 213, 220, 219, 220, and 222. July 2026 is 224. Wage columns on this file are a tie to the GL when a month has them. July 2026 is the only month with those amounts. Reports do not read them. |
+| Actual payroll dollars | `gl_actuals` | Statements, board payroll, MD&A labor cost | Same payroll expense types, every month. The board already uses this for people cost. |
+| Budget people and department payroll | `budget_employees` and `budget_headcount_plan` | Board budget headcount, MD&A plan | The employee file is the people. The headcount plan is the same headcount by department, plus monthly cash payroll, stock-based compensation, and quota. July 2026 is 232. |
+| Forecast people and department payroll | `forecast_employees` and `forecast_headcount_plan_upload` | Board forecast headcount, MD&A outlook | Same pair as budget. July 2026 is 224, the same count as the payroll register. |
 | Commission plans / schedules / roll-forwards | `*_commission_plans`, `*_commission_schedule`, `*_deferred_commissions_rollforward` | Budget promote (strong); Forecast (**must generate** post-M2); Board via DW | Actual completeness = data item |
 | Cash bridge / CFS mapping | GL classifications. The cash forecast and the cash flow statement use the same lines | Board cash, cash forecast, tie-outs | A payment is a debit to 2000 and a credit to 1000. The vendor-payment file is not the test of what was paid (D15). Financing on the cash tab is the financing classification on the statement, every month (D12–D14, D17). Tax is the loaded 7200 / 2300 pair (D1, D18). **No** Other-operating auto-plug. A zero on the cash tab when the statement has the activity is an open item, not a typed amount. |
 | Close month setting | `organizations.close_month` | All modules | = loaded Actual close (demo July 2026) |
@@ -55,6 +58,8 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 - Marketing channel $ as booked spend
 - Summary P&L that disagrees with GL
 - Stale typed assumption files presented as books
+- `workforce_period_summary`. It is an old department rollup, not the payroll register and not the budget or forecast employee files. July 2026 on it is 130 actual people with no pay, 144 budget, and 251 forecast. Do not use it in discussion, analysis, or reports.
+- `actual_employees` / `Actual_Employees.csv` as closed-month headcount. That file is the 130-person roster. The close is the payroll register.
 - A second dollar format, or a second section, repeating a fact the discussion already stated
 - rXX seed folder names (historical only)
 

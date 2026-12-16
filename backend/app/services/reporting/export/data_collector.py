@@ -16,7 +16,7 @@ from app.services.company_profile import load_company_profile
 from app.services.commentary.service import generate_commentary
 from app.services.dashboard.executive_service import executive_flow
 from app.services.dashboard.pipeline_opportunity_drilldown_service import pipeline_drilldown
-from app.services.dashboard.query_utils import decimal_value, fetch_table_rows, table_exists, value_any
+from app.services.dashboard.query_utils import fetch_table_rows, table_exists, value_any
 from app.services.financial_statements.financial_statement_service import SummaryResponse, summary
 from app.services.organizations import get_organization_or_404
 from app.services.dashboard.opportunity_attribution_service import opportunity_attribution
@@ -121,154 +121,73 @@ def _load_gl_detail(db: Session, organization_id: uuid.UUID, start: str, end: st
     return rows
 
 
-def _has_heads(rows: list[HeadcountRow], scenario: str) -> bool:
-    return any((row.headcount or 0) > 0 and row.scenario == scenario for row in rows)
+def plan_department_rows(raw_rows: list[dict], *, scenario: str, source: str) -> list[dict]:
+    """Department headcount and payroll from a budget or forecast headcount plan.
 
+    Monthly cash payroll is the department labor total. The plan does not split
+    that total into wages, taxes, and bonus, so those parts stay off the row.
+    """
+    from app.services.workforce.register_headcount import _amount
 
-def _roster_headcount_rows(
-    db: Session,
-    organization_id: uuid.UUID,
-    start: str,
-    end: str,
-    scenario: str,
-) -> list[HeadcountRow]:
-    """Count the same employee roster the board uses when the summary tables are empty."""
-    from app.services.reporting.period_utils import period_range, period_to_date
-    from app.services.workforce.roster import load_roster, on_roster
-
-    employees, source = load_roster(db, organization_id, scenario)
-    if not any(employee.counted for employee in employees):
-        return []
-    rows: list[HeadcountRow] = []
-    for period in period_range(start, end):
-        month = period_to_date(period)
-        counts: dict[str, int] = {}
-        for employee in employees:
-            if not on_roster(employee, month):
-                continue
-            department = employee.department or ""
-            counts[department] = counts.get(department, 0) + 1
-        for department, count in counts.items():
-            rows.append(
-                HeadcountRow(
-                    scenario=scenario,
-                    period=period,
-                    department=department or None,
-                    headcount=Decimal(count),
-                    source_table=source,
-                )
-            )
-    return rows
-
-
-def _headcount_row(raw: dict, *, scenario: str, period: str, source: str) -> HeadcountRow:
-    def optional(*keys: str):
-        for key in keys:
-            if raw.get(key) not in (None, ""):
-                return decimal_value(raw.get(key))
-        return None
-
-    return HeadcountRow(
-        scenario=scenario,
-        period=period,
-        department=str(raw.get("department") or "") or None,
-        headcount=optional("headcount"),
-        open_roles=optional("open_roles"),
-        hiring_plan=optional("hiring_plan"),
-        heads_open=optional("heads_open", "headcount_beginning", "beginning_headcount"),
-        hires=optional("hires", "new_hires", "planned_hires"),
-        departures=optional("departures", "attrition"),
-        salaries=optional("salaries", "base_payroll_monthly"),
-        taxes_benefits=optional("taxes_benefits", "benefits_load_monthly"),
-        variable_pay=optional("variable_pay"),
-        stock_comp=optional("stock_comp", "equity_sbc_monthly"),
-        source_table=source,
-    )
+    out = []
+    for raw in raw_rows:
+        period = to_period(str(raw.get("period") or "")) if raw.get("period") else ""
+        department = str(raw.get("department") or "").strip()
+        if len(period) != 7 or not department:
+            continue
+        ending = _amount(raw, "headcount_ending")
+        if ending is None:
+            ending = _amount(raw, "headcount")
+        out.append(
+            {
+                "scenario": scenario,
+                "period": period,
+                "department": department,
+                "headcount": ending,
+                "heads_open": _amount(raw, "headcount_beginning"),
+                "hires": _amount(raw, "new_hires"),
+                "departures": _amount(raw, "attrition"),
+                "salaries": _amount(raw, "monthly_cash_payroll_cost"),
+                "stock_comp": _amount(raw, "monthly_sbc"),
+                "source_table": source,
+            }
+        )
+    return out
 
 
 def _load_headcount(db: Session, organization_id: uuid.UUID, start: str, end: str) -> list[HeadcountRow]:
-    from app.services.workforce.integration import load_headcount_from_workforce_summary
+    """People from the payroll register. Actual pay from the GL. Plans from their files.
 
-    wf_rows = load_headcount_from_workforce_summary(db, organization_id, start, end)
-    if wf_rows:
-        loaded = [
-            _headcount_row(
-                row,
-                scenario=str(row["scenario"]),
-                period=str(row["period"]),
-                source=str(row.get("source_table") or "workforce_period_summary"),
-            )
-            for row in wf_rows
-        ]
-    else:
-        loaded = []
+    The same files for every month in the window. Register wage columns are not
+    copied onto the row. ``workforce_period_summary`` is not a source.
+    """
+    from app.services.workforce.gl_payroll import gl_payroll
+    from app.services.workforce.register_headcount import fetch_register_rows, report_department_rows
 
-    if wf_rows:
-        out = loaded
-    else:
-        out = []
-        for table, default_scenario in (
-            ("headcount_plan", "Actual"),
-            ("forecast_headcount_plan", "Forecast"),
-        ):
-            if not table_exists(db, table):
-                continue
-            for raw in fetch_table_rows(db, table, organization_id):
-                period_raw = raw.get("period")
-                if not period_raw:
-                    continue
-                period = to_period(str(period_raw))
-                if period < start or period > end:
-                    continue
-                bonus = decimal_value(raw.get("bonus_monthly")) if raw.get("bonus_monthly") not in (None, "") else Decimal("0")
-                commission = decimal_value(raw.get("commission_monthly")) if raw.get("commission_monthly") not in (None, "") else Decimal("0")
-                if raw.get("variable_pay") in (None, "") and (bonus or commission):
-                    raw = {**raw, "variable_pay": bonus + commission}
-                out.append(
-                    _headcount_row(
-                        raw,
-                        scenario=str(raw.get("version") or raw.get("scenario") or default_scenario),
-                        period=period,
-                        source=table,
-                    )
-                )
-    for scenario in ("Actual", "Forecast"):
-        if not _has_heads(out, scenario):
-            out.extend(_roster_headcount_rows(db, organization_id, start, end, scenario))
-    return _actual_headcount_from_register(db, organization_id, start, end, out)
-
-
-def _actual_headcount_from_register(
-    db: Session,
-    organization_id: uuid.UUID,
-    start: str,
-    end: str,
-    rows: list[HeadcountRow],
-) -> list[HeadcountRow]:
-    """Actual months are the payroll register. Budget and forecast rows stay on their own sources."""
-    from app.services.workforce.register_headcount import fetch_register_rows, person_counts_by_month
-
-    loaded = fetch_register_rows(db, organization_id)
-    if not loaded:
-        return rows
-    counted = person_counts_by_month(loaded)
-    if not counted:
-        return rows
-    kept = [row for row in rows if str(row.scenario) in {"Budget", "Forecast"}]
-    for period, departments in counted.items():
-        if period < start or period > end:
+    rows: list[HeadcountRow] = []
+    loaded = fetch_register_rows(db, organization_id) or []
+    payroll = gl_payroll(db, organization_id, "Actual")
+    by_department = {
+        (period.strftime("%Y-%m"), department): value
+        for (period, department), value in payroll.by_department.items()
+    }
+    for item in report_department_rows(loaded, by_department):
+        if start <= item["period"] <= end:
+            rows.append(HeadcountRow(scenario="Actual", **item))
+    for table, scenario in (
+        ("budget_headcount_plan", "Budget"),
+        ("forecast_headcount_plan_upload", "Forecast"),
+    ):
+        if not table_exists(db, table):
             continue
-        for department, people in departments.items():
-            kept.append(
-                HeadcountRow(
-                    scenario="Actual",
-                    period=period,
-                    department=department,
-                    headcount=Decimal(people),
-                    source_table="actual_payroll_register",
-                )
-            )
-    return kept
+        for item in plan_department_rows(
+            fetch_table_rows(db, table, organization_id),
+            scenario=scenario,
+            source=table,
+        ):
+            if start <= item["period"] <= end:
+                rows.append(HeadcountRow(**item))
+    return rows
 
 
 def collect_reporting_bundle(
@@ -702,7 +621,7 @@ def collect_copilot_bundle(
         marketing_channel=dashboard_filters.get("marketing_channel"),
     )
 
-    bundle.headcount = _load_headcount(db, organization_id, focus, focus)
+    bundle.headcount = _load_headcount(db, organization_id, start, end)
     if include_gl_detail:
         bundle.gl_detail = _load_gl_detail(db, organization_id, focus, focus)
 
