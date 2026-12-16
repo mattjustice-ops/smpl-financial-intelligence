@@ -673,15 +673,17 @@ def _outlook(bundle: ReportingBundle, fs, close: str, plan_name: str | None, ytd
 
 
 def _labor(row) -> dict[str, float] | None:
-    fields = ("salaries", "taxes_benefits", "variable_pay", "stock_comp")
-    if row is None or all(getattr(row, name, None) is None for name in fields):
+    """Pay parts that were on the source row. A missing part stays off. It is not stored as zero."""
+    if row is None:
         return None
-    return {
-        "salaries": float(row.salaries or 0),
-        "taxes_benefits": float(row.taxes_benefits or 0),
-        "variable": float(row.variable_pay or 0),
-        "sbc": float(row.stock_comp or 0),
+    mapped = {
+        "salaries": getattr(row, "salaries", None),
+        "taxes_benefits": getattr(row, "taxes_benefits", None),
+        "variable": getattr(row, "variable_pay", None),
+        "sbc": getattr(row, "stock_comp", None),
     }
+    loaded = {name: float(value) for name, value in mapped.items() if value is not None}
+    return loaded or None
 
 
 def _people(bundle: ReportingBundle, close: str, plan_name: str | None) -> dict | None:

@@ -85,7 +85,7 @@ class HeadcountRow(BaseModel):
     headcount: Decimal | None = None
     open_roles: Decimal | None = None
     hiring_plan: Decimal | None = None
-    # Hiring bridge and pay mix, when the workforce summary already has them.
+    # Hiring bridge and pay, from the payroll register or the budget and forecast headcount plans.
     heads_open: Decimal | None = None
     hires: Decimal | None = None
     departures: Decimal | None = None

@@ -165,9 +165,9 @@ def _close_headcount(bundle: ReportingBundle) -> tuple[int, str, str]:
         ]
         hc = sum(int(Decimal(str(r.headcount or 0))) for r in matched)
         if hc > 0:
-            source = next((r.source_table for r in matched if r.source_table), "workforce_period_summary")
+            source = next((r.source_table for r in matched if r.source_table), "actual_payroll_register")
             return hc, scenario, source
-    return 0, "Actual", "workforce_period_summary"
+    return 0, "Actual", "actual_payroll_register"
 
 
 def _headcount_missing(bundle: ReportingBundle) -> ValidationCheck | None:
@@ -194,7 +194,7 @@ def _headcount_missing(bundle: ReportingBundle) -> ValidationCheck | None:
         expected_value=Decimal("1"),
         actual_value=Decimal(hc),
         variance=Decimal(hc) - Decimal("1"),
-        source_tables_used=["workforce_period_summary", "export_preflight"],
+        source_tables_used=["actual_payroll_register", "export_preflight"],
     )
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -108,6 +109,76 @@ def person_counts_by_month(rows: list[dict[str, Any]]) -> dict[str, dict[str, in
             continue
         counts[period][str(row.get("department") or "").strip()] += 1
     return {period: dict(departments) for period, departments in counts.items()}
+
+
+def _amount(row: dict[str, Any], key: str) -> Decimal | None:
+    raw = row.get(key)
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return Decimal(str(raw).replace(",", "").strip())
+    except InvalidOperation:
+        return None
+
+
+def _sum_amounts(group: list[dict[str, Any]], *keys: str) -> Decimal | None:
+    total: Decimal | None = None
+    for row in group:
+        for key in keys:
+            amount = _amount(row, key)
+            if amount is None:
+                continue
+            total = amount if total is None else total + amount
+    return total
+
+
+def actual_department_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One department row per month from the payroll register.
+
+    Headcount is the people. Pay is the wage columns on those same rows. A month
+    whose wage columns are empty keeps the people and leaves pay off.
+    """
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        if not is_person_row(row):
+            continue
+        period = _period(row)
+        department = str(row.get("department") or "").strip()
+        if not period or not department:
+            continue
+        grouped[(period, department)].append(row)
+    months = sorted({period for period, _department in grouped})
+    previous_month = {months[index]: months[index - 1] for index in range(1, len(months))}
+    identifiers = {
+        key: {str(row.get("employee_id") or "").strip() for row in group}
+        for key, group in grouped.items()
+    }
+    out: list[dict[str, Any]] = []
+    for (period, department), group in sorted(grouped.items()):
+        now = identifiers[(period, department)]
+        item: dict[str, Any] = {
+            "period": period,
+            "department": department,
+            "headcount": Decimal(len(now)),
+            "source_table": "actual_payroll_register",
+        }
+        prior = previous_month.get(period)
+        if prior is not None:
+            before = identifiers.get((prior, department), set())
+            item["heads_open"] = Decimal(len(before))
+            item["hires"] = Decimal(len(now - before))
+            item["departures"] = Decimal(len(before - now))
+        salaries = _sum_amounts(group, "regular_wages", "severance")
+        taxes = _sum_amounts(group, "employer_payroll_tax", "health_benefits", "retirement_match")
+        bonus = _sum_amounts(group, "bonus")
+        if salaries is not None:
+            item["salaries"] = salaries
+        if taxes is not None:
+            item["taxes_benefits"] = taxes
+        if bonus is not None:
+            item["variable_pay"] = bonus
+        out.append(item)
+    return out
 
 
 def periods_on_register(rows: list[dict[str, Any]]) -> set[str]:
