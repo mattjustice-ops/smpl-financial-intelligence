@@ -7,10 +7,10 @@ data, (3) shows or hides a slide or an unused channel row, and (4) colours a var
 searches the deck for words: every write is by slot name.
 
 Commentary: accepted notes from the close come first, then the discussion sections for that
-slide. A paragraph the filler would build from the figures is not written. Each quoted sentence is
-kept only if every dollar in it is already in a shape on that slide, and only
-while the box has room. The slide title is the slide's message, held to the same rule; if it cannot
-meet it, the title falls back to the section name.
+slide. When a slide has no discussion sentence, the paragraphs built from the figures on that
+slide are written. Each sentence is kept only if every dollar in it is already in a shape on
+that slide, and only while the box has room. The slide title is the slide's message, held to
+the same rule; if it cannot meet it, the title falls back to the section name.
 
 usage: python bor7_fill.py deck_in.pptx template.pptx slots.json input.json deck_out.pptx check_out.json
 """
@@ -1052,8 +1052,17 @@ def fill(deck, inp):
             deck.text('people.chart.note', nb(f'Labor cost {usd(La)} against {usd(Lp)} {plan}, {usd(La - Lp, True)}.{sbc_note}'))
         else:
             eff = None
-            deck.chart('people.chart', names_, [(f'Above {plan}', [None] * 4), (f'Below {plan}', [None] * 4)])
-            deck.text('people.chart.note', f'Labor cost {usd(La)}.{sbc_note}' if La is not None else '')
+            variance = None if (La is None or Lp is None) else La - Lp
+            if variance is None:
+                deck.chart('people.chart', ['Labor cost'], [(f'Above {plan}', [None]), (f'Below {plan}', [None])])
+                deck.text('people.chart.note', f'Labor cost {usd(La)}.{sbc_note}' if La is not None else '')
+            else:
+                deck.chart(
+                    'people.chart',
+                    [f'Labor cost vs {plan}'],
+                    [(f'Above {plan}', [max(variance, 0) / 1000]), (f'Below {plan}', [min(variance, 0) / 1000])],
+                )
+                deck.text('people.chart.note', nb(f'Labor cost {usd(La)} against {usd(Lp)} {plan}, {usd(variance, True)}.{sbc_note}'))
         # message and commentary
         if pln is not None and Lp is not None:
             gap, lg = cls - pln, La - Lp
@@ -1416,6 +1425,8 @@ def fill(deck, inp):
                     quoted = quote_sentence(sentence, vis)
                     if quoted:
                         cands.append(('engine', ('', quoted)))
+            if not any(src == 'engine' for src, _pair in cands):
+                cands += [('built', (a, b)) for a, b in built.get(grp, [])]
             ok_, dropped, n_notes = [], [], 0
             for src, (a, b) in cands:
                 miss = [x for x in dollars(a + b) if x not in vis]

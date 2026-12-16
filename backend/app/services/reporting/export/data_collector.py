@@ -155,6 +155,63 @@ def plan_department_rows(raw_rows: list[dict], *, scenario: str, source: str) ->
     return out
 
 
+_CUSTOMER_MOVEMENTS = {
+    "new business": "new_business",
+    "expansion": "expansion",
+    "reactivation": "reactivation",
+    "contraction": "contraction",
+    "churn": "churn",
+}
+
+
+def customer_history_row(raw: dict, *, organization_id: str, period: str):
+    """One named customer movement. A summary row with no name is left out."""
+    from app.services.dashboard.schemas import WaterfallAttributionRow
+
+    name = str(raw.get("customer_name") or "").strip()
+    bucket = _CUSTOMER_MOVEMENTS.get(str(raw.get("movement_type") or "").strip().lower())
+    if not name or not bucket:
+        return None
+    amount = _amount_or_none(raw.get("movement_arr"))
+    if amount is None or amount == 0:
+        return None
+    return WaterfallAttributionRow(
+        organization_id=organization_id,
+        scenario="Actual",
+        period=period,
+        waterfall_type=bucket,
+        customer_id=str(raw.get("customer_id") or "").strip() or None,
+        customer_name=name,
+        arr_impact=amount,
+        amount=amount,
+        source_table="actual_customer_arr_history",
+    )
+
+
+def _amount_or_none(value):
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return Decimal(str(value).replace(",", "").strip())
+    except Exception:
+        return None
+
+
+def _close_customer_rows(db: Session, organization_id: uuid.UUID, period: str) -> list:
+    if not table_exists(db, "actual_customer_arr_history"):
+        return []
+    org = str(organization_id)
+    rows = []
+    for raw in fetch_table_rows(db, "actual_customer_arr_history", organization_id):
+        row_period = to_period(str(raw.get("period") or "")) if raw.get("period") else ""
+        if row_period != period:
+            continue
+        item = customer_history_row(raw, organization_id=org, period=period)
+        if item is not None:
+            rows.append(item)
+    return rows
+
+
 def _load_headcount(db: Session, organization_id: uuid.UUID, start: str, end: str) -> list[HeadcountRow]:
     """People from the payroll register. Actual pay from the GL. Plans from their files.
 
@@ -631,18 +688,20 @@ def collect_copilot_bundle(
         if k in {"region", "segment", "owner", "marketing_channel"} and v
     }
     drilldown_payload: dict = {}
-    try:
-        drill = pipeline_drilldown(
-            db,
-            organization_id,
-            scenario=scenario,
-            period=as_of,
-            waterfall_type="closed_won",
-            **drill_filters,
-        )
-        drilldown_payload["closed_won"] = drill.model_dump(mode="json")
-    except Exception:
-        drilldown_payload["closed_won"] = {"opportunities": [], "waterfall_type": "closed_won"}
+    for wf_type in ("pipeline_created", "closed_won", "closed_lost", "slipped_pipeline"):
+        try:
+            drill = pipeline_drilldown(
+                db,
+                organization_id,
+                scenario=scenario,
+                period=as_of,
+                waterfall_type=wf_type,
+                **drill_filters,
+            )
+            drilldown_payload[wf_type] = drill.model_dump(mode="json")
+        except Exception:
+            drilldown_payload[wf_type] = {"opportunities": [], "waterfall_type": wf_type}
     bundle.pipeline_drilldown = drilldown_payload
+    bundle.arr_customers = _close_customer_rows(db, organization_id, as_of)
 
     return bundle
