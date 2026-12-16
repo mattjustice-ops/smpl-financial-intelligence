@@ -43,6 +43,45 @@ def _period(row: dict[str, Any]) -> str:
     return text if len(text) == 7 else ""
 
 
+def register_movement(rows: list[dict[str, Any]], opening: str, closing: str) -> dict[str, Any] | None:
+    """People on the register at ``closing`` who were not there at ``opening``, and the reverse.
+
+    Both months must be loaded, and each person once. The hires minus the departures
+    equal the change in headcount. A month that fails that is left off.
+    """
+    start = (opening or "").strip()[:7]
+    end = (closing or "").strip()[:7]
+    if len(start) != 7 or len(end) != 7 or start == end:
+        return None
+
+    def people(period: str) -> set[str] | None:
+        found: list[str] = []
+        for row in rows:
+            if not is_person_row(row) or _period(row) != period:
+                continue
+            found.append(str(row.get("employee_id") or "").strip())
+        if not found or len(found) != len(set(found)):
+            return None
+        return set(found)
+
+    before = people(start)
+    after = people(end)
+    if before is None or after is None:
+        return None
+    hires = len(after - before)
+    departures = len(before - after)
+    if hires - departures != len(after) - len(before):
+        return None
+    return {
+        "from": start,
+        "to": end,
+        "opening": len(before),
+        "ending": len(after),
+        "hires": hires,
+        "departures": departures,
+    }
+
+
 def person_counts_by_month(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
     """``{YYYY-MM: {department: people}}`` for person rows only."""
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))

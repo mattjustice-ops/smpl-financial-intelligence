@@ -17,6 +17,40 @@ def _person(employee_id: str, department: str, account: str) -> dict:
     }
 
 
+def test_register_movement_explains_the_change_between_two_months() -> None:
+    from app.services.workforce.register_headcount import register_movement
+
+    def row(period: str, employee_id: str) -> dict:
+        return {
+            "period": period,
+            "employee_id": employee_id,
+            "employee_name": employee_id,
+            "department": "Sales",
+            "gl_account": "6100",
+        }
+
+    rows = [
+        row("2025-12", "EMP-1"),
+        row("2025-12", "EMP-2"),
+        row("2026-07", "EMP-1"),
+        row("2026-07", "EMP-3"),
+        row("2026-07", "EMP-4"),
+        row("2025-12", "HC-2025-12-Sales"),
+    ]
+    moved = register_movement(rows, "2025-12", "2026-07")
+    assert moved == {
+        "from": "2025-12",
+        "to": "2026-07",
+        "opening": 2,
+        "ending": 3,
+        "hires": 2,
+        "departures": 1,
+    }
+    duplicated = rows + [row("2026-07", "EMP-1")]
+    assert register_movement(duplicated, "2025-12", "2026-07") is None
+    assert register_movement(rows, "2025-11", "2026-07") is None
+
+
 def test_a_department_stub_is_not_a_person() -> None:
     stub = {
         "period": "2026-06",

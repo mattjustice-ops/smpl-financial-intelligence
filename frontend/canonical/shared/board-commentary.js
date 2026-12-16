@@ -3016,6 +3016,12 @@
     return lead + "." + (detail ? " " + detail : "") + " " + method;
   }
 
+  function headcountPeople(count, singular) {
+    var n = parseInt(count, 10) || 0;
+    if (!n) return "no " + singular + "s";
+    return n + " " + (n === 1 ? singular : singular + "s");
+  }
+
   function workforceSentence(win, book, baseBook, month, baseMonth, sourced) {
     var current = null;
     var prior = null;
@@ -3058,6 +3064,14 @@
       bits.push("Headcount was " + current + " in " + atNow);
     } else if (current != null && win.id !== "yoy") {
       bits.push("Headcount was " + current + " in " + atNow);
+    }
+    if (win.id === "ytd" && bits.length && prior != null && current != null) {
+      var move = typeof global.boardWorkforce === "function" ? (global.boardWorkforce() || {}).ytd_headcount : null;
+      if (move && move.opening === prior && move.ending === current
+          && (parseInt(move.hires, 10) || 0) - (parseInt(move.departures, 10) || 0) === current - prior
+          && ((parseInt(move.hires, 10) || 0) || (parseInt(move.departures, 10) || 0))) {
+        bits[0] += ", with " + headcountPeople(move.hires, "hire") + " and " + headcountPeople(move.departures, "departure");
+      }
     }
     var laborInput = typeof global.boardLaborCostBridge === "function" ? global.boardLaborCostBridge() : null;
     var laborText = "";

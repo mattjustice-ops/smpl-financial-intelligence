@@ -116,6 +116,16 @@ def apply_engine_plan_after_close(
     return out, hires, exits
 
 
+def _ytd_headcount(register: list[dict[str, Any]] | None, as_of_period: str) -> dict[str, Any] | None:
+    """Opening of the year against the close, from the payroll register."""
+    if not register or len(as_of_period) < 7:
+        return None
+    from app.services.workforce.register_headcount import register_movement
+
+    opening = f"{int(as_of_period[:4]) - 1:04d}-12"
+    return register_movement(register, opening, as_of_period[:7])
+
+
 def _totals(heads: dict[str, list[int]], size: int) -> list[int]:
     return [sum(series[i] for series in heads.values()) for i in range(size)]
 
@@ -472,6 +482,7 @@ def workforce_board_payload(
         "heads_budget_total": budget_total,
         "hires_total": hires_total,
         "exits_total": exits_total,
+        "ytd_headcount": _ytd_headcount(register, as_of_period),
         "heads_source": "actual_payroll_register" if close_from_register else (
             roster_source if heads_kind == "roster" else heads_kind
         ),
