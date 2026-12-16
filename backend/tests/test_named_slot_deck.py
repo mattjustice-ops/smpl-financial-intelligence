@@ -300,6 +300,16 @@ def test_people_slide_uses_register_pay_and_plan_cash_total(monkeypatch):
     assert chart is not None
     assert any(value not in (None, 0) for series in chart.series for value in series.values)
     assert notes.get("cash.notes", "").strip() or notes.get("year.notes", "").strip()
+    names = [shape.name for slide in prs.slides for shape in slide.shapes]
+    assert "pipe.title" not in names
+    assert len(prs.slides) == 10
+    people_notes = " ".join(
+        shape.text_frame.text
+        for slide in prs.slides
+        for shape in slide.shapes
+        if shape.has_text_frame and shape.name == "people.notes"
+    )
+    assert "people at the end of" in people_notes
 
 
 def test_mda_deck_fills_named_slots_and_does_not_call_the_model(monkeypatch):
