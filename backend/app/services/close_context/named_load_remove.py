@@ -448,13 +448,15 @@ def list_period_loads(db: Session, organization_id: uuid.UUID, as_of_period: str
     _month_bounds(period)
     names = _count_names(db, organization_id, period)
     receipts = _receipt_counts(db, organization_id, period)
-    sandbox = db.scalars(select(Organization).where(Organization.slug == "campfire-sandbox")).first()
-    if sandbox is not None and sandbox.id != organization_id:
+    for slug, prefix in (("campfire-sandbox", "Campfire · "), ("rillet-sandbox", "Rillet · ")):
+        sandbox = db.scalars(select(Organization).where(Organization.slug == slug)).first()
+        if sandbox is None or sandbox.id == organization_id:
+            continue
         for name, count in _count_names(db, sandbox.id, period).items():
-            if name.startswith("Campfire · "):
+            if name.startswith(prefix):
                 names[name] = max(names.get(name, 0), count)
         for name, payload in _receipt_counts(db, sandbox.id, period).items():
-            if name.startswith("Campfire · ") and name not in receipts:
+            if name.startswith(prefix) and name not in receipts:
                 receipts[name] = payload
     loads: list[dict[str, Any]] = []
     for name in sorted(names):

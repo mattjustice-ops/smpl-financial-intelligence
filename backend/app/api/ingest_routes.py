@@ -76,6 +76,17 @@ def remove_load(
             )
             forget_outlook()
             return removed
+        if system == "Rillet":
+            from app.services.rillet.sandbox_import import remove_sandbox_load as remove_rillet_load
+
+            removed = remove_rillet_load(
+                db,
+                dataset=body.dataset,
+                as_of_period=body.as_of_period,
+                scope="name",
+            )
+            forget_outlook()
+            return removed
         if system == "CSV":
             removed = remove_csv_load(
                 db,

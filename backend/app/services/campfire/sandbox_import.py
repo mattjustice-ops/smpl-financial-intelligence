@@ -1,4 +1,4 @@
-"""Pull one Campfire dataset into the Campfire Sandbox company.
+"""Pull one Campfire dataset into the Campfire company.
 
 The sandbox company is separate from the company already on the board.
 Budget and Forecast rows are never written. A second pull of the same name
@@ -14,14 +14,14 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models.organization import Organization
 from app.services.campfire.client import CampfireClient, CampfireError
 from app.services.close_context.named_load_remove import ensure_load_name_column, load_display_name
 
-SANDBOX_NAME = "Campfire Sandbox"
+SANDBOX_NAME = "Campfire"
 SANDBOX_SLUG = "campfire-sandbox"
 SYSTEM = "Campfire"
 
@@ -46,14 +46,9 @@ def campfire_client() -> CampfireClient:
 
 
 def ensure_sandbox_org(db: Session, *, close_month: str) -> Organization:
-    org = db.scalars(select(Organization).where(Organization.slug == SANDBOX_SLUG)).first()
-    if org is None:
-        org = Organization(name=SANDBOX_NAME, slug=SANDBOX_SLUG, status="active", close_month=close_month)
-        db.add(org)
-        db.flush()
-    elif not org.close_month:
-        org.close_month = close_month
-    return org
+    from app.services.integrations.source_company import open_source_company
+
+    return open_source_company(db, name=SANDBOX_NAME, slug=SANDBOX_SLUG, close_month=close_month)
 
 
 def _text(value: Any, limit: int) -> str:
@@ -320,7 +315,7 @@ KIND_FOR_DATASET = {
 
 def _guard_org(organization_id: uuid.UUID) -> None:
     if organization_id == DEMO_ORG_ID:
-        raise ValueError("Campfire Sandbox cannot write the company already on the board.")
+        raise ValueError("Campfire cannot write the company already on the board.")
 
 
 def _known_customer_ids(db: Session, organization_id: uuid.UUID) -> set[str]:
