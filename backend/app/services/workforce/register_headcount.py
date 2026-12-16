@@ -43,6 +43,18 @@ def _period(row: dict[str, Any]) -> str:
     return text if len(text) == 7 else ""
 
 
+def _people_in_month(rows: list[dict[str, Any]], period: str) -> set[str] | None:
+    """Person ids in one month. ``None`` when that month is missing or a person is listed twice."""
+    found: list[str] = []
+    for row in rows:
+        if not is_person_row(row) or _period(row) != period:
+            continue
+        found.append(str(row.get("employee_id") or "").strip())
+    if not found or len(found) != len(set(found)):
+        return None
+    return set(found)
+
+
 def register_movement(rows: list[dict[str, Any]], opening: str, closing: str) -> dict[str, Any] | None:
     """People on the register at ``closing`` who were not there at ``opening``, and the reverse.
 
@@ -53,19 +65,8 @@ def register_movement(rows: list[dict[str, Any]], opening: str, closing: str) ->
     end = (closing or "").strip()[:7]
     if len(start) != 7 or len(end) != 7 or start == end:
         return None
-
-    def people(period: str) -> set[str] | None:
-        found: list[str] = []
-        for row in rows:
-            if not is_person_row(row) or _period(row) != period:
-                continue
-            found.append(str(row.get("employee_id") or "").strip())
-        if not found or len(found) != len(set(found)):
-            return None
-        return set(found)
-
-    before = people(start)
-    after = people(end)
+    before = _people_in_month(rows, start)
+    after = _people_in_month(rows, end)
     if before is None or after is None:
         return None
     hires = len(after - before)
@@ -80,6 +81,20 @@ def register_movement(rows: list[dict[str, Any]], opening: str, closing: str) ->
         "hires": hires,
         "departures": departures,
     }
+
+
+def register_window(rows: list[dict[str, Any]], periods: list[str]) -> dict[str, Any] | None:
+    """Month-end headcount for each period. Omitted when any month is missing or duplicated."""
+    keys = [(period or "").strip()[:7] for period in periods]
+    if not keys or any(len(key) != 7 for key in keys):
+        return None
+    counts: list[int] = []
+    for key in keys:
+        people = _people_in_month(rows, key)
+        if people is None:
+            return None
+        counts.append(len(people))
+    return {"from": keys[0], "to": keys[-1], "counts": counts, "total": sum(counts)}
 
 
 def person_counts_by_month(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:

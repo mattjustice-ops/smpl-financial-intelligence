@@ -4000,6 +4000,7 @@ function wfBar(row, key) {
 const WF_PAY_KEYS = [
   ['hires', 'Hires'],
   ['departures', 'Departures'],
+  ['months', 'Months on the roster'],
   ['offset', 'Same seats'],
   ['rate', 'Pay rate'],
   ['reconciling', 'Other'],
@@ -4048,7 +4049,7 @@ function wfLaborSection(w) {
   if (!Array.isArray(list) || !list.length) return '';
   return `<div class="card" style="margin-bottom:12px">
     <div class="card-title">Compensation</div>
-    <div class="card-sub">Month to month, from the general ledger. Hires and departures are people who joined or left, priced at salary, bonus, and benefits divided by 12. Commissions are not included. Other is a ledger change where the people in that department did not change.</div>
+    <div class="card-sub">From the general ledger. The month compares this close with the prior month. Year to date compares January through the close with the same months last year. People are priced at salary, bonus, and benefits divided by 12 for the months in that comparison. Commissions are not included. Other is the ledger change the roster price does not explain.</div>
     ${list.map(wfPayTable).join('')}
   </div>`;
 }

@@ -17,6 +17,50 @@ def _person(employee_id: str, department: str, account: str) -> dict:
     }
 
 
+def test_register_window_counts_every_month_in_the_span() -> None:
+    from app.services.workforce.register_headcount import register_window
+
+    def row(period: str, employee_id: str) -> dict:
+        return {
+            "period": period,
+            "employee_id": employee_id,
+            "employee_name": employee_id,
+            "department": "Sales",
+            "gl_account": "6100",
+        }
+
+    rows = [
+        row("2025-01", "EMP-1"),
+        row("2025-02", "EMP-1"),
+        row("2025-02", "EMP-2"),
+        row("2026-01", "EMP-1"),
+        row("2026-01", "EMP-2"),
+        row("2026-01", "EMP-3"),
+        row("2026-02", "EMP-1"),
+        row("2026-02", "EMP-2"),
+        row("2026-02", "EMP-3"),
+        row("2026-02", "EMP-4"),
+    ]
+    counted = register_window(rows, ["2026-01", "2026-02"])
+    assert counted == {"from": "2026-01", "to": "2026-02", "counts": [3, 4], "total": 7}
+    assert register_window(rows, ["2025-01", "2025-02"])["total"] == 3
+    assert register_window(rows, ["2025-01", "2025-03"]) is None
+    assert register_window(rows + [row("2026-02", "EMP-1")], ["2026-01", "2026-02"]) is None
+    from app.services.reporting.board_workforce import _ytd_headcount
+
+    span = _ytd_headcount(rows, "2026-02")
+    assert span == {
+        "current_from": "2026-01",
+        "current_to": "2026-02",
+        "prior_from": "2025-01",
+        "prior_to": "2025-02",
+        "current_sum": 7,
+        "prior_sum": 3,
+        "months": 2,
+    }
+    assert _ytd_headcount(rows, "2026-07") is None
+
+
 def test_register_movement_explains_the_change_between_two_months() -> None:
     from app.services.workforce.register_headcount import register_movement
 
