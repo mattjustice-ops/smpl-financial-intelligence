@@ -4217,9 +4217,31 @@ function fcYoyPct(curr, prior) {
   return (curr - prior) / Math.abs(prior);
 }
 
+/** Calendar halves. Six months each — not closed months vs open months. */
+function fcCalendarHalfSums(series) {
+  const vals = series || [];
+  return {
+    h1: fcSumSeries(vals.slice(0, 6)),
+    h2: fcSumSeries(vals.slice(6, 12)),
+  };
+}
+
+/** Which months inside a calendar half are locked actuals, and which are still forecast. */
+function fcHalfMixLabel(fromIdx, toIdx) {
+  const months = ALL_P.slice(fromIdx, toIdx);
+  const close = getCloseMonth();
+  const act = months.filter(p => p <= close).length;
+  const open = months.length - act;
+  const range = fromIdx === 0 ? 'Jan–Jun' : 'Jul–Dec';
+  if (!open) return `${range} · actuals`;
+  if (!act) return `${range} · forecast`;
+  const closeLbl = typeof getCloseMoLabel === 'function' ? getCloseMoLabel() : CLOSE_MO_LABEL;
+  return `${range} · actuals through ${closeLbl}, then forecast`;
+}
+
 /**
- * Outlier review: actuals-through-close vs open-month forecast pace + Dec vs base plan.
- * Forecast-surface framing — not Budget prior-year vs plan.
+ * Outlier review: calendar H1 (Jan–Jun) vs calendar H2 (Jul–Dec), six months each,
+ * plus Dec vs base plan. Months through the close are actuals; later months are forecast.
  */
 function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
   const findings = [];
@@ -4243,18 +4265,18 @@ function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
       push({
         id: `pace_${m.id}`,
         severity: abs >= m.highPp + 15 ? 'high' : 'medium',
-        title: `${m.label}: H2 forecast pace ${stepPp > 0 ? 'accelerates' : 'decelerates'} vs H1 actuals`,
-        detail: `H2 ${fM(m.h2, 1)} vs H1 ${fM(m.h1, 1)} (${stepPp > 0 ? '+' : ''}${stepPp.toFixed(1)}pp).`,
-        citation: `H1 actuals through close · H2 open-month forecast · ${m.label}`,
+        title: `${m.label}: H2 ${stepPp > 0 ? 'runs ahead of' : 'runs behind'} H1`,
+        detail: `Jul–Dec ${fM(m.h2, 1)} vs Jan–Jun ${fM(m.h1, 1)} (${stepPp > 0 ? '+' : ''}${stepPp.toFixed(1)}%).`,
+        citation: `Jan–Jun vs Jul–Dec · six months each · ${m.label}`,
         lens: 'intra_year',
       });
     } else if (abs >= m.medPp) {
       push({
         id: `pace_tilt_${m.id}`,
         severity: 'info',
-        title: `${m.label}: mild H1→H2 pace shift`,
-        detail: `H2 vs H1 ${pp(m.d)}.`,
-        citation: `Intra-year · ${m.label}`,
+        title: `${m.label}: mild H1 to H2 shift`,
+        detail: `Jul–Dec vs Jan–Jun ${pp(m.d)}.`,
+        citation: `Jan–Jun vs Jul–Dec · ${m.label}`,
         lens: 'intra_year',
       });
     } else {
@@ -4314,9 +4336,9 @@ function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
     push({
       id: 'cross_mkt_nn',
       severity: 'medium',
-      title: 'Marketing H2 pace outruns net-new ARR',
-      detail: `Mkt H2vsH1 ${pp(deltas.mktH2vsH1)} vs net-new ${pp(deltas.nnH2vsH1)}.`,
-      citation: 'Program spend vs ARR net new · H1/H2',
+      title: 'H2 marketing outruns net-new ARR versus H1',
+      detail: `Marketing Jul–Dec vs Jan–Jun ${pp(deltas.mktH2vsH1)}; net new ${pp(deltas.nnH2vsH1)}.`,
+      citation: 'Jan–Jun vs Jul–Dec · program spend vs net new ARR',
       lens: 'cross_metric',
     });
   }
@@ -4338,7 +4360,7 @@ function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
     id: 'fc_review_basis',
     severity: 'info',
     title: 'Review basis',
-    detail: `Scanned H1 actuals through ${h1.label.replace(/^Actuals through /, '')} vs H2 forecast pace, Dec path vs base plan, cash floor, and pipeline cover. This is actuals↔forecast shape — not prior-year vs next-year plan.`,
+    detail: `Scanned ${h1.label} vs ${h2.label}. ${h1.source}. ${h2.source}. Also checked Dec vs base plan, the cash floor, and pipeline cover.`,
     citation: 'runFcHistoryOutlierReview · buildFcAssuranceHistoryPacket',
     lens: 'meta',
   });
@@ -4388,25 +4410,30 @@ function buildFcAssuranceHistoryPacket(planPacket) {
     return a && a.arr_eop != null ? Number(a.arr_eop) : null;
   });
 
+  const nnH = fcCalendarHalfSums(nn);
+  const nbH = fcCalendarHalfSums(nb);
+  const revH = fcCalendarHalfSums(rev);
+  const ebitdaH = fcCalendarHalfSums(ebitda);
+  const mktH = fcCalendarHalfSums(mkt);
   const h1 = {
-    label: `Actuals through ${closeLbl}`,
-    source: `Locked actuals · Jan–${closeLbl}`,
-    nn: fcSumSeries(nn.slice(0, actN)),
-    nb: fcSumSeries(nb.slice(0, actN)),
-    rev: fcSumSeries(rev.slice(0, actN)),
-    ebitda: fcSumSeries(ebitda.slice(0, actN)),
-    mkt: fcSumSeries(mkt.slice(0, actN)),
-    endArr: eop[actN - 1],
-    endCash: cash[actN - 1],
+    label: 'H1 · Jan–Jun',
+    source: fcHalfMixLabel(0, 6),
+    nn: nnH.h1,
+    nb: nbH.h1,
+    rev: revH.h1,
+    ebitda: ebitdaH.h1,
+    mkt: mktH.h1,
+    endArr: actN ? eop[actN - 1] : null,
+    endCash: actN ? cash[actN - 1] : null,
   };
   const h2 = {
-    label: `Forecast ${FC_START_LABEL}–Dec`,
-    source: 'Open-month forecast path',
-    nn: fcSumSeries(nn.slice(actN)),
-    nb: fcSumSeries(nb.slice(actN)),
-    rev: fcSumSeries(rev.slice(actN)),
-    ebitda: fcSumSeries(ebitda.slice(actN)),
-    mkt: fcSumSeries(mkt.slice(actN)),
+    label: 'H2 · Jul–Dec',
+    source: fcHalfMixLabel(6, 12),
+    nn: nnH.h2,
+    nb: nbH.h2,
+    rev: revH.h2,
+    ebitda: ebitdaH.h2,
+    mkt: mktH.h2,
     endArr: plan.decArr,
     endCash: plan.endCash,
   };
@@ -4441,13 +4468,13 @@ function buildDeterministicFcHistoryNarrative(hist) {
   const pp = (r) => r == null ? '—' : `${(r * 100).toFixed(1)}%`;
   const lines = [];
   lines.push(
-    `Outlier review vs locked actuals (${h.h1.source}): close ending ARR ${fM(h.h1.endArr, 1)} → Dec forecast ${fM(h.fy.decArr, 1)} (${pp(d.arrFromClose)}), ` +
+    `Jan–Jun vs Jul–Dec (six months each; ${h.h1.source}; ${h.h2.source}): close ending ARR ${fM(h.h1.endArr, 1)} → Dec ${fM(h.fy.decArr, 1)} (${pp(d.arrFromClose)}), ` +
     `H1 net new ${fM(h.h1.nn, 1)} → H2 ${fM(h.h2.nn, 1)} (${pp(d.nnH2vsH1)}), revenue ${fM(h.h1.rev, 1)} → ${fM(h.h2.rev, 1)} (${pp(d.revH2vsH1)}).`,
   );
   lines.push(
     `Base plan Dec ${fM(h.fy.targetArr, 1)} vs forecast path ${fM(h.fy.decArr, 1)} (${pp(d.arrVsPlan)}). ` +
     `Cash at close ${fM(h.h1.endCash, 1)} → Dec ${fM(h.fy.decCash, 1)}; H1 EBITDA ${fM(h.h1.ebitda, 1)} → H2 ${fM(h.h2.ebitda, 1)}; ` +
-    `marketing ${fM(h.h1.mkt, 1)} → ${fM(h.h2.mkt, 1)}. This is actuals-through-close vs open-month forecast — not prior year vs next-year plan.`,
+    `marketing ${fM(h.h1.mkt, 1)} → ${fM(h.h2.mkt, 1)}. H1 is January through June and H2 is July through December. A month through the close stays actual; a later month stays forecast.`,
   );
   const flags = (h.findings || []).filter(f => f.severity === 'high' || f.severity === 'medium');
   const infos = (h.findings || []).filter(f => f.severity === 'info' && f.lens !== 'meta');
@@ -4505,7 +4532,7 @@ function buildDeterministicFcAssuranceNarrative(packet, risks) {
   } else if (meds.length) {
     lines.push(`Watch items: ${meds.map(x => x.title).join('; ')}. No high-severity blockers on hard checks.`);
   } else {
-    lines.push('Hard checks are clear against current commitments. Review History for H1 actuals vs H2 forecast shape.');
+    lines.push('Hard checks are clear against current commitments. Review January–June against July–December.');
   }
   return lines.join('\n\n');
 }
@@ -4774,7 +4801,7 @@ function polishFcAssuranceCommentaryInputs(soT, allowlist, laneLabel) {
     'POLISH ONLY. Rewrite ENGINE_STATUS in concise CFO English.',
     'Every dollar, percent, and multiple in your rewrite must already appear in ENGINE_STATUS or EVIDENCE.',
     'Do not invent metrics, bridges, collections/DSO claims, or zero churn/expansion/contraction unless ENGINE_STATUS states that.',
-    'Frame as actuals-through-close vs open-month forecast (or Dec vs base plan). Do not reframe as prior-year budget vs next-year plan.',
+    'Frame a half comparison as January–June vs July–December, six months each. Months through the close are actuals; later months are forecast. Do not call the actual months the first half or the forecast months the second half. Do not reframe as prior-year budget vs next-year plan.',
     '',
     'ENGINE_STATUS:',
     soT,
@@ -5525,7 +5552,7 @@ function renderOverview(area) {
       <button class="ov-tog${grainQ ? ' on' : ''}" onclick="setFcOvGrain('q')">Quarterly</button>
       <button class="ov-tog${!grainQ ? ' on' : ''}" onclick="setFcOvGrain('m')">Monthly</button>
       <button class="ov-tog${showPrior ? ' on' : ''}" onclick="setFcOvShowPrior(${showPrior ? 'false' : 'true'})">FY${String(year - 2).slice(2)}</button>
-      <span style="font-size:10px;color:var(--text3);margin-left:4px">FY${String(year).slice(2)} = actual through ${closeLbl} + H2 forecast · prior years from loaded history only · compare same calendar month</span>
+      <span style="font-size:10px;color:var(--text3);margin-left:4px">FY${String(year).slice(2)} = actual through ${closeLbl} + open-month forecast · prior years from loaded history only · compare the same calendar month</span>
     </div>
     ${histFlags.length ? `<div class="pa-banner" style="border-color:var(--amber);color:var(--amber)">Missing history (not filled in): ${histFlags.join(' ')}</div>` : ''}
     <div class="ov-charts">
@@ -5586,7 +5613,7 @@ function renderOverview(area) {
       FY net new ${fM(fyNn, 1)} ·
       Dec ARR ${fM(decArr, 1)} vs base ${fM(packet.targetArr, 1)} ·
       Dec cash ${fM(endCash, 1)}
-      <span style="color:var(--text3)"> · YoY lines should rhyme with history; steep H2 breaks vs H1 show up in the risk strip</span>
+      <span style="color:var(--text3)"> · YoY lines should rhyme with history; a steep Jul–Dec vs Jan–Jun break shows up in the risk strip</span>
     </div>
   </div>`;
 
@@ -9813,14 +9840,14 @@ function renderSens(area){
         <div class="chart-wrap" style="height:280px"><canvas id="sensArrC" role="img" aria-label="Scenario comparison bar chart for Dec ARR">Dec ARR comparison across scenarios.</canvas></div>
       </div>
       <div class="card">
-        <div class="card-title">Scenario comparison -- H2 EBITDA</div>
-        <div class="chart-wrap" style="height:280px"><canvas id="sensEbitC" role="img" aria-label="Scenario comparison for H2 EBITDA">H2 EBITDA comparison across scenarios.</canvas></div>
+        <div class="card-title">Scenario comparison -- open-month EBITDA</div>
+        <div class="chart-wrap" style="height:280px"><canvas id="sensEbitC" role="img" aria-label="Scenario comparison for open-month EBITDA">Open-month EBITDA comparison across scenarios.</canvas></div>
       </div>
     </div>
     <div class="card" style="margin-top:12px">
       <div class="card-title" style="margin-bottom:8px">Full scenario table</div>
       <table class="sens-tbl">
-        <thead><tr><th style="text-align:left">Scenario</th><th>Dec ARR</th><th>vs Base</th><th>H2 EBITDA</th><th>vs Base</th><th>Dec Cash</th><th>vs Base</th></tr></thead>
+        <thead><tr><th style="text-align:left">Scenario</th><th>Dec ARR</th><th>vs Base</th><th>Open-month EBITDA</th><th>vs Base</th><th>Dec Cash</th><th>vs Base</th></tr></thead>
         <tbody>${results.map(s=>{
           const ad=s.arr-base_arr, ed=s.ebitda-base_ebitda, cd=s.cash-base_cash;
           return `<tr class="${s.is_base?'base-row':''}">
