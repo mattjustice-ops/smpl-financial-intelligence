@@ -680,6 +680,36 @@ def build_workforce_payload(db: Session, organization_id: uuid.UUID, *, as_of_pe
     )
 
 
+def budget_labor_walk(db: Session, organization_id: uuid.UUID, as_of_period: str) -> dict[str, Any] | None:
+    """Close-versus-budget compensation walk, the same bars the board builds.
+
+    Only a walk that lands on GL compensation is returned. Commissions are not in that total.
+    """
+    payload = build_workforce_payload(db, organization_id, as_of_period=as_of_period)
+    for bridge in payload.get("labor_bridges") or []:
+        if bridge.get("id") != "budget" or not bridge.get("available") or not bridge.get("ties"):
+            continue
+        bars = [
+            {
+                "key": bar.get("key"),
+                "label": bar.get("label"),
+                "amount": bar.get("amount"),
+                "heads": bar.get("heads"),
+            }
+            for bar in (bridge.get("bars") or [])
+            if bar.get("amount") not in (None, 0)
+        ]
+        if not bars:
+            return None
+        return {
+            "beginning": bridge.get("beginning"),
+            "ending": bridge.get("ending"),
+            "change": bridge.get("change"),
+            "bars": bars,
+        }
+    return None
+
+
 def _load_register(db: Session, organization_id: uuid.UUID) -> list[dict[str, Any]]:
     table = REGISTER_TABLES["Actual"]
     try:
