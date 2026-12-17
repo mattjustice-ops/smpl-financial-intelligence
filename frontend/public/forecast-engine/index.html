@@ -10047,6 +10047,107 @@ function downloadForecastCSVs(tables, vid, name) {
   return Object.keys(csvs).length;
 }
 
+/** Loaded detail the engine does not recalculate. These three are also saved, so promote does not replace them with a thinner summary. */
+const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_marketing_pipeline', 'forecast_pipeline_waterfall'];
+
+async function loadForecastExportBook(orgId, asOf) {
+  const res = await fetch(
+    '/api/v1/forecast/versions/export-book?organization_id=' + encodeURIComponent(orgId) + '&as_of=' + encodeURIComponent(asOf),
+    { credentials: 'include' }
+  );
+  if (!res.ok) throw new Error(await res.text());
+  const body = await res.json();
+  return (body && body.tables) || {};
+}
+
+function applyForecastExportBook(engineTables, book) {
+  const save = Object.assign({}, engineTables || {});
+  const download = Object.assign({}, engineTables || {});
+  Object.keys(book || {}).forEach(name => {
+    const rows = book[name];
+    if (!rows || !rows.length) return;
+    download[name] = rows;
+    if (FC_EXPORT_CARRY.indexOf(name) >= 0) save[name] = rows;
+  });
+  return { save, download };
+}
+
+function crc32Bytes(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) {
+    c ^= bytes[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+  }
+  return (~c) >>> 0;
+}
+
+/** One zip, so a full forecast book is not dropped by the browser's download limit. */
+function downloadForecastZip(tables, vid, name) {
+  const encoder = new TextEncoder();
+  const files = [];
+  Object.entries(tables || {}).forEach(([table, rows]) => {
+    if (!rows || !rows.length) return;
+    const stem = String(table).replace(/^forecast_/, '');
+    files.push({ name: 'Forecast_' + stem + '_' + vid + '.csv', bytes: encoder.encode(forecastRowsToCSV(rows)) });
+  });
+  const label = HORIZON[hz] && HORIZON[hz].label ? HORIZON[hz].label : hz;
+  files.push({
+    name: 'forecast_versions_registry.csv',
+    bytes: encoder.encode(forecastRowsToCSV([{
+      version_id: vid, version_name: name, status: 'final', as_of_period: getCloseMonth(), horizon: label,
+    }])),
+  });
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  files.forEach(file => {
+    const nameBytes = encoder.encode(file.name);
+    const crc = crc32Bytes(file.bytes);
+    const local = new Uint8Array(30 + nameBytes.length);
+    const view = new DataView(local.buffer);
+    view.setUint32(0, 0x04034b50, true);
+    view.setUint16(4, 20, true);
+    view.setUint16(8, 0, true);
+    view.setUint32(14, crc, true);
+    view.setUint32(18, file.bytes.length, true);
+    view.setUint32(22, file.bytes.length, true);
+    view.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    parts.push(local, file.bytes);
+    const dir = new Uint8Array(46 + nameBytes.length);
+    const dirView = new DataView(dir.buffer);
+    dirView.setUint32(0, 0x02014b50, true);
+    dirView.setUint16(4, 20, true);
+    dirView.setUint16(6, 20, true);
+    dirView.setUint32(16, crc, true);
+    dirView.setUint32(20, file.bytes.length, true);
+    dirView.setUint32(24, file.bytes.length, true);
+    dirView.setUint16(28, nameBytes.length, true);
+    dirView.setUint32(42, offset, true);
+    dir.set(nameBytes, 46);
+    central.push(dir);
+    offset += local.length + file.bytes.length;
+  });
+  const centralSize = central.reduce((sum, part) => sum + part.length, 0);
+  const end = new Uint8Array(22);
+  const endView = new DataView(end.buffer);
+  endView.setUint32(0, 0x06054b50, true);
+  endView.setUint16(8, files.length, true);
+  endView.setUint16(10, files.length, true);
+  endView.setUint32(12, centralSize, true);
+  endView.setUint32(16, offset, true);
+  const blob = new Blob([...parts, ...central, end], { type: 'application/zip' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'Forecast_' + vid + '.zip';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return files.length;
+}
+
 /** Saved versions come from the server (GET /forecast/versions); save / promote is window.saveVersion. */
 function renderVersions(area){
   area.innerHTML=`<div class="slide">
@@ -10199,7 +10300,16 @@ if(getCloseMonth()) updLabels();
     const vid='V'+Date.now();
     const asOf=getCloseMonth();
     const savedPacket=typeof window.buildForecastAssurancePacket==='function'?window.buildForecastAssurancePacket():null;
-    const tables=typeof buildForecastTableRows==='function'?buildForecastTableRows(res,lv,vid,orgId,asOf):{};
+    const engineTables=typeof buildForecastTableRows==='function'?buildForecastTableRows(res,lv,vid,orgId,asOf):{};
+    let book;
+    try {
+      book = await loadForecastExportBook(orgId, asOf);
+    } catch (e) {
+      alert('The forecast export book did not load. Nothing was saved, so the current forecast files stay as they are.\n\n' + (e && e.message ? e.message : e));
+      return;
+    }
+    const packed = applyForecastExportBook(engineTables, book);
+    const tables = packed.save;
     const body={
       version_name:name,
       as_of_period:asOf,
@@ -10222,8 +10332,8 @@ if(getCloseMonth()) updLabels();
       });
       if(!promoteRes.ok){alert('Promote failed: '+forecastPromoteError(await promoteRes.text()));return;}
       if (typeof downloadForecastCSVs === 'function') {
-        const n = downloadForecastCSVs(tables, vid, name);
-        fileNote = '\n\n' + n + ' CSV files downloading.';
+        const n = downloadForecastZip(packed.download, vid, name);
+        fileNote = '\n\nForecast_' + vid + '.zip is downloading (' + n + ' files).';
       }
     }
     // Assess the forecast exactly as saved, before hydrate reloads warehouse data.
