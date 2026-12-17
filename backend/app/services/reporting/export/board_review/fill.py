@@ -1015,8 +1015,9 @@ def fill(deck, inp):
         La = sum(LAB_(d, 'actual') for d in D_) if has_la else None
         Lp = sum(LAB_(d, 'plan') for d in D_) if has_lp else None
         sbc = sum((d['labor'].get('actual') or {}).get('sbc', 0) for d in D_)
-        sgn = lambda n: (f'+{n}' if n > 0 else f'{MINUS}{abs(n)}' if n < 0 else '0')
-        plural = lambda n, w: f'{n} {w}' if n == 1 else (f'{n} people' if w == 'person' else f'{n} {w}s')
+        whole = lambda n: int(round(n or 0))
+        sgn = lambda n: (f'+{whole(n)}' if n > 0 else f'{MINUS}{whole(abs(n))}' if n < 0 else '0')
+        plural = lambda n, w: f'{whole(n)} {w}' if whole(n) == 1 else (f'{whole(n)} people' if w == 'person' else f'{whole(n)} {w}s')
 
         def who(f):
             n = [d['name'] for d in D_ if d.get(f)]
@@ -1037,7 +1038,7 @@ def fill(deck, inp):
         deck.text('people.plan.label', f'{lab["month_name"].upper()} {plan.upper()}')
         if pln is not None:
             deck.text('people.plan.value', count(pln), pln, 'count')
-            deck.text('people.plan.sub', f'{abs(pln - cls)} {"more" if pln > cls else "fewer"} than actual' if pln != cls else 'Same as actual')
+            deck.text('people.plan.sub', f'{whole(abs(pln - cls))} {"more" if pln > cls else "fewer"} than actual' if pln != cls else 'Same as actual')
         else:
             deck.text('people.plan.value', DASH)
             deck.text('people.plan.sub', no_plan)
@@ -1110,16 +1111,16 @@ def fill(deck, inp):
         # message and commentary
         if pln is not None and Lp is not None:
             gap, lg = cls - pln, La - Lp
-            titles[key] = (f'{cls} people at {lab["month_name"]}, ' + (f'{abs(gap)} {"fewer" if gap < 0 else "more"} than {plan}' if gap else f'in line with {plan}')
+            titles[key] = (f'{whole(cls)} people at {lab["month_name"]}, ' + (f'{whole(abs(gap))} {"fewer" if gap < 0 else "more"} than {plan}' if gap else f'in line with {plan}')
                            + f'; labor cost {usd(abs(lg))} {"under" if lg < 0 else "over"} {plan}')
         else:
-            titles[key] = f'{cls} people at {lab["month_name"]}, net {sgn(cls - opn)} in the month'
+            titles[key] = f'{whole(cls)} people at {lab["month_name"]}, net {sgn(cls - opn)} in the month'
         ps = []
         hn, dn = [d['name'] for d in D_ if d['hires']], [d['name'] for d in D_ if d['departures']]
         body = f' {lab["month_name"]} brought {plural(hires, "hire")}' + (f' ({joined(hn)})' if hn and len(hn) <= 3 else '')
         body += f' and {plural(deps, "departure")}' + (f' ({joined(dn)})' if dn and len(dn) <= 3 else '')
-        body += f', a net {"gain" if cls >= opn else "loss"} of {abs(cls - opn)}.' if cls != opn else ', no net change.'
-        lead = f'{cls} people at the end of {lab["month_name"]}' + (f', {abs(cls - pln)} {"fewer" if cls < pln else "more"} than {plan}.' if (pln is not None and pln != cls) else '.')
+        body += f', a net {"gain" if cls >= opn else "loss"} of {whole(abs(cls - opn))}.' if cls != opn else ', no net change.'
+        lead = f'{whole(cls)} people at the end of {lab["month_name"]}' + (f', {whole(abs(cls - pln))} {"fewer" if cls < pln else "more"} than {plan}.' if (pln is not None and pln != cls) else '.')
         ps.append((lead, body))
         if eff:
             he, re_, te, ve = eff
@@ -1134,15 +1135,15 @@ def fill(deck, inp):
             ps.append((f'Variable pay {usd(abs(ve))} {"under" if ve < 0 else "over"} {plan}.', body))
         n_open = 12 - lab['months_closed']
         if ye.get('plan') is not None and n_open:
-            body = f' The {plan} has {ye["plan"]} people in {lab["fy_end_name"]}, {abs(ye["plan"] - cls)} {"more" if ye["plan"] >= cls else "fewer"} than today: '
+            body = f' The {plan} has {whole(ye["plan"])} people in {lab["fy_end_name"]}, {whole(abs(ye["plan"] - cls))} {"more" if ye["plan"] >= cls else "fewer"} than today: '
             body += f'{(ye["plan"] - cls) / n_open:.1f} net hires a month.'
             if ye.get('outlook') is not None:
-                body += f' The outlook has {ye["outlook"]}, {sgn(ye["outlook"] - cls)} from today.'
+                body += f' The outlook has {whole(ye["outlook"])}, {sgn(ye["outlook"] - cls)} from today.'
             ps.append(('Hiring to year end.', body))
         if has_hp:
             gaps_ = sorted([d for d in D_ if d['heads_close'] != d['heads_plan']], key=lambda d: d['heads_close'] - d['heads_plan'])[:2]
             if gaps_:
-                parts = [f'{d["name"]} has {d["heads_close"]} against {d["heads_plan"]}' for d in gaps_]
+                parts = [f'{d["name"]} has {whole(d["heads_close"])} against {whole(d["heads_plan"])}' for d in gaps_]
                 ps.append((f'Furthest from {plan}.', ' ' + cap(joined(parts)) + '.'))
         if opn + cls:
             ar = deps / ((opn + cls) / 2) * 12

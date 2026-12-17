@@ -310,6 +310,21 @@ def test_people_slide_uses_register_pay_and_plan_cash_total(monkeypatch):
         if shape.has_text_frame and shape.name == "people.notes"
     )
     assert "people at the end of" in people_notes
+    assert "49.0" not in people_notes
+    titles = [
+        shape.text_frame.text
+        for slide in prs.slides
+        for shape in slide.shapes
+        if shape.has_text_frame and shape.name == "people.title"
+    ]
+    assert titles and titles[0].startswith("49 people at")
+    hires = [
+        shape.text_frame.text
+        for slide in prs.slides
+        for shape in slide.shapes
+        if shape.has_text_frame and shape.name == "people.hires.value"
+    ]
+    assert hires == ["+1"]
 
 
 def test_people_chart_draws_heads_rate_taxes_and_variable(monkeypatch):
