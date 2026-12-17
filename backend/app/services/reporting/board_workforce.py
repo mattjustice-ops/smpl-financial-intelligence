@@ -706,6 +706,15 @@ def budget_labor_walk(db: Session, organization_id: uuid.UUID, as_of_period: str
             "ending": bridge.get("ending"),
             "change": bridge.get("change"),
             "bars": bars,
+            "departments": [
+                {
+                    "department": row.get("department"),
+                    "beginning": row.get("beginning"),
+                    "ending": row.get("ending"),
+                }
+                for row in (bridge.get("departments") or [])
+                if row.get("department")
+            ],
         }
     return None
 

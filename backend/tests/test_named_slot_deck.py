@@ -347,6 +347,9 @@ def test_people_chart_draws_the_budget_labor_walk(monkeypatch):
                 {"key": "rate", "label": "Rate", "amount": -80000, "heads": 4},
                 {"key": "reconciling", "label": "GL reconciling", "amount": -280300},
             ],
+            "departments": [
+                {"department": "Sales", "beginning": 766140, "ending": 704502},
+            ],
         },
     )
     assert source == "named_slots"
@@ -354,17 +357,22 @@ def test_people_chart_draws_the_budget_labor_walk(monkeypatch):
     prs = Presentation(BytesIO(raw))
     note = ""
     categories = []
+    cells = {}
     for slide in prs.slides:
         for shape in slide.shapes:
-            if shape.has_text_frame and shape.name == "people.chart.note":
-                note = shape.text_frame.text
+            if shape.has_text_frame and shape.name in ("people.chart.note", "people.t.total.cost_var", "people.t.d1.cost", "people.t.d1.plan"):
+                cells[shape.name] = shape.text_frame.text
             if shape.has_chart and shape.name == "people.chart":
                 categories = [str(item) for item in shape.chart.plots[0].categories]
+    note = cells.get("people.chart.note", "")
     assert categories[0].startswith("Hires")
     assert any(item.startswith("Pay rate") for item in categories)
     assert any(item.startswith("Other") for item in categories)
     assert "Commissions are not included" in note
     assert "$3.34M" in note and "$3.58M" in note
+    assert "240.3" in cells.get("people.t.total.cost_var", "")
+    assert cells.get("people.t.d1.cost") == "$704.5K"
+    assert cells.get("people.t.d1.plan") == "50"
 
 
 def test_mda_deck_fills_named_slots_and_does_not_call_the_model(monkeypatch):

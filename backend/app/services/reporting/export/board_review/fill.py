@@ -1000,6 +1000,8 @@ def fill(deck, inp):
         has_lp = has_la and P is not None and all(d['labor'].get('plan') for d in D_)
         La = sum(LAB_(d, 'actual') for d in D_) if has_la else None
         Lp = sum(LAB_(d, 'plan') for d in D_) if has_lp else None
+        walk = inp.get('labor_walk') if isinstance(inp.get('labor_walk'), dict) else None
+        walk_depts = {row['department']: row for row in (walk or {}).get('departments') or [] if row.get('department')}
         sbc = sum((d['labor'].get('actual') or {}).get('sbc', 0) for d in D_)
         sgn = lambda n: (f'+{n}' if n > 0 else f'{MINUS}{abs(n)}' if n < 0 else '0')
         plural = lambda n, w: f'{n} {w}' if n == 1 else (f'{n} people' if w == 'person' else f'{n} {w}s')
@@ -1051,6 +1053,7 @@ def fill(deck, inp):
             la = d['_La'] if rk == 'total' else LAB_(d, 'actual')
             lp = d['_Lp'] if rk == 'total' else (LAB_(d, 'plan') if has_lp else None)
             hp = d.get('heads_plan')
+            dept_walk = None if rk == 'total' else walk_depts.get(d['name'])
             deck.text(f'people.t.{rk}.label', d['name'])
             deck.text(f'people.t.{rk}.open', count(d['heads_open']), d['heads_open'], 'count')
             deck.text(f'people.t.{rk}.hires', count(d['hires']), d['hires'], 'count')
@@ -1059,8 +1062,14 @@ def fill(deck, inp):
             deck.text(f'people.t.{rk}.plan', count(hp) if hp is not None else DASH, hp, 'count' if hp is not None else 'blank')
             hv = None if hp is None else d['heads_close'] - hp
             deck.text(f'people.t.{rk}.var', sgn(hv) if hv is not None else DASH, None if hv is None else abs(hv), 'count' if hv is not None else 'blank', 'neu')
+            cv = None if la is None or lp is None else la - lp
+            if walk and rk == 'total':
+                la, cv = walk.get('ending'), walk.get('change')
+            elif dept_walk is not None:
+                la = dept_walk.get('ending')
+                begin = dept_walk.get('beginning')
+                cv = None if la is None or begin is None else la - begin
             deck.text(f'people.t.{rk}.cost', usd(la) if la is not None else DASH, la)
-            cv = None if lp is None else la - lp
             deck.text(f'people.t.{rk}.cost_var', usd(cv, True), cv, None, tone(None if cv is None else -cv))
         deck.text('people.chart.label', f'LABOR COST AGAINST {plan.upper()} · {lab["month"].upper()}')
         walk_labels, walk_amounts = _labor_walk_chart(inp.get('labor_walk'))
