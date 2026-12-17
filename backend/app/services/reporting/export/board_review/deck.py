@@ -19,14 +19,14 @@ def build_named_slot_deck(
     *,
     finalized: bool = False,
     ts_data: dict | None = None,
-    labor_walk: dict | None = None,
+    labor_mix: dict | None = None,
 ) -> tuple[bytes, str] | None:
     """Bytes of the filled deck, or None when the bundle has no close-month P&L."""
     payload = review_input(bundle, finalized=finalized, ts_data=ts_data)
     if payload is None:
         return None
-    if labor_walk:
-        payload["labor_walk"] = labor_walk
+    if labor_mix:
+        payload["labor_mix"] = labor_mix
     payload["engine_notes"] = notes_from_payload(payload)
     reg = json.loads((_HERE / "slots.json").read_text(encoding="utf-8"))
     deck = Deck(str(_HERE / "template.pptx"), reg)

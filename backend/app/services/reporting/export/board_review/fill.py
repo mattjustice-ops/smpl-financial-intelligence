@@ -504,24 +504,37 @@ def waterfall_series(start, deltas, end):
     return series, [v / m for v in levels[:n - 1]]
 
 
-def _labor_walk_chart(walk):
-    """Category labels and amounts from the close-versus-budget compensation walk.
+def _apply_labor_mix(departments, mix) -> None:
+    """Put GL salaries, taxes and benefits, and bonus on each department.
 
-    The board calls the rate bar Pay rate and the reconciling bar Other.
+    Headcount stays. Both sides have to carry all three parts for every department
+    on the slide, or the rows stay as they were loaded.
     """
-    if not isinstance(walk, dict) or not walk.get("ties", True):
-        return [], []
-    labels, amounts = [], []
-    for bar in walk.get("bars") or []:
-        amount = bar.get("amount")
-        if amount in (None, 0):
-            continue
-        name = {"reconciling": "Other", "rate": "Pay rate"}.get(bar.get("key"), bar.get("label") or "")
-        if not name:
-            continue
-        labels.append(f"{name} {usd(amount, True)}")
-        amounts.append(float(amount))
-    return labels, amounts
+    if not isinstance(mix, dict):
+        return
+    actual = mix.get("actual") or {}
+    budget = mix.get("budget") or {}
+    names = [d.get("name") for d in departments if d.get("name")]
+    keys = ("salaries", "taxes_benefits", "variable")
+
+    def ready(side, name):
+        row = side.get(name)
+        return isinstance(row, dict) and all(row.get(key) is not None for key in keys)
+
+    if not names or any(not ready(actual, name) or not ready(budget, name) for name in names):
+        return
+    for department in departments:
+        name = department.get("name")
+        prior = department.get("labor") or {}
+
+        def parts(side, slot):
+            out = {key: float(side[name][key]) for key in keys}
+            sbc = (prior.get(slot) or {}).get("sbc")
+            if sbc is not None:
+                out["sbc"] = sbc
+            return out
+
+        department["labor"] = {"actual": parts(actual, "actual"), "plan": parts(budget, "plan")}
 
 
 # ------------------------------------------------------------------ fill
@@ -981,6 +994,7 @@ def fill(deck, inp):
     key = 'people'
     pe = inp.get('people')
     if pe:
+        _apply_labor_mix(pe['departments'], inp.get('labor_mix'))
         D_ = sorted(pe['departments'], key=lambda d: -((d['labor'].get('actual') or {}).get('salaries') or 0))
         if len(D_) > 8:  # the table holds eight rows; the rest are summed into one
             rest = D_[7:]
@@ -1063,7 +1077,6 @@ def fill(deck, inp):
             cv = None if lp is None else la - lp
             deck.text(f'people.t.{rk}.cost_var', usd(cv, True), cv, None, tone(None if cv is None else -cv))
         deck.text('people.chart.label', f'LABOR COST AGAINST {plan.upper()} · {lab["month"].upper()}')
-        walk_labels, walk_amounts = _labor_walk_chart(inp.get('labor_walk'))
         names_ = [f'Heads vs {plan}', 'Pay rate and mix', 'Taxes and benefits', 'Variable pay']
         mix = ('salaries', 'taxes_benefits', 'variable')
         has_mix = has_lp and has_hp and all(
@@ -1071,17 +1084,7 @@ def fill(deck, inp):
         )
         sbc_known = any('sbc' in (d['labor'].get('actual') or {}) for d in D_)
         sbc_note = f' Excludes stock-based compensation ({usd(sbc)}).' if sbc_known else ''
-        if walk_labels:
-            deck.chart(
-                'people.chart',
-                walk_labels,
-                [(f'Above {plan}', [max(amount, 0) / 1000 for amount in walk_amounts]),
-                 (f'Below {plan}', [min(amount, 0) / 1000 for amount in walk_amounts])],
-            )
-            end, begin = inp['labor_walk'].get('ending'), inp['labor_walk'].get('beginning')
-            deck.text('people.chart.note', nb(f'Labor cost {usd(end)} against {usd(begin)} {plan}. Commissions are not included.'))
-            eff = None
-        elif has_mix:
+        if has_mix:
             he = sum((d['heads_close'] - d['heads_plan']) * d['labor']['plan']['salaries'] / d['heads_plan'] for d in D_ if d['heads_plan'])
             re_ = sum(d['labor']['actual']['salaries'] - d['labor']['plan']['salaries'] for d in D_) - he
             te = sum(d['labor']['actual']['taxes_benefits'] - d['labor']['plan']['taxes_benefits'] for d in D_)
@@ -1105,10 +1108,7 @@ def fill(deck, inp):
                 )
                 deck.text('people.chart.note', nb(f'Labor cost {usd(La)} against {usd(Lp)} {plan}, {usd(variance, True)}.{sbc_note}'))
         # message and commentary
-        if walk_labels and pln is not None:
-            gap = cls - pln
-            titles[key] = (f'{cls} people at {lab["month_name"]}, ' + (f'{abs(gap)} {"fewer" if gap < 0 else "more"} than {plan}' if gap else f'in line with {plan}'))
-        elif pln is not None and Lp is not None:
+        if pln is not None and Lp is not None:
             gap, lg = cls - pln, La - Lp
             titles[key] = (f'{cls} people at {lab["month_name"]}, ' + (f'{abs(gap)} {"fewer" if gap < 0 else "more"} than {plan}' if gap else f'in line with {plan}')
                            + f'; labor cost {usd(abs(lg))} {"under" if lg < 0 else "over"} {plan}')
