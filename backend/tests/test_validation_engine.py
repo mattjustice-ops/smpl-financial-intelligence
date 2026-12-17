@@ -328,6 +328,56 @@ def test_a_saved_map_stays_mapped_on_a_later_month(monkeypatch: pytest.MonkeyPat
     assert status["mapping_material_open_count"] == 0
 
 
+def test_a_saved_map_resolves_the_account_in_every_month(monkeypatch: pytest.MonkeyPatch) -> None:
+    july = _blob(
+        {
+            "mapping_queue": [
+                {
+                    "account_id": "5040",
+                    "account_number": "5040",
+                    "name": "Stock-Based Compensation COGS",
+                    "status": "open",
+                    "amount": 23983.51,
+                }
+            ]
+        }
+    )
+    august = _blob(
+        {
+            "mapping_queue": [
+                {
+                    "account_id": "5040",
+                    "account_number": "5040",
+                    "name": "Stock-Based Compensation COGS",
+                    "status": "open",
+                    "amount": 47646.66,
+                },
+                {
+                    "account_id": "6560",
+                    "account_number": "6560",
+                    "name": "Bad Debt",
+                    "status": "open",
+                    "amount": 100.0,
+                },
+            ]
+        }
+    )
+    db = MagicMock()
+    db.scalars.return_value.all.return_value = [july, august]
+    monkeypatch.setattr(
+        "app.services.reporting.account_maps.load_account_maps",
+        lambda *_a, **_k: {"5040": "cogs"},
+    )
+    changed = ve.apply_saved_maps_to_every_month(db, uuid.uuid4())
+    assert changed == 2
+    assert july.sections_json["mapping_queue"][0]["status"] == "mapped"
+    assert july.sections_json["mapping_queue"][0]["mapped_to"] == "cogs"
+    assert august.sections_json["mapping_queue"][0]["status"] == "mapped"
+    assert august.sections_json["mapping_queue"][0]["mapped_to"] == "cogs"
+    assert august.sections_json["mapping_queue"][1]["status"] == "open"
+    assert august.sections_json["mapping_queue"][1]["account_id"] == "6560"
+
+
 def test_an_open_stock_comp_row_drops_when_the_books_already_place_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

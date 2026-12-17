@@ -216,6 +216,7 @@ def get_validation_status(
 ) -> dict[str, Any]:
     from app.services.warehouse.cash_bridge_residual import read_bridge_residual
 
+    apply_saved_maps_to_every_month(db, organization_id)
     blob = _get_blob(db, organization_id, as_of_period)
     sections = _sections(blob)
     allow = sections.get("validation_allow") if isinstance(sections.get("validation_allow"), dict) else None
@@ -427,6 +428,79 @@ def _apply_saved_maps(queue: list, maps: dict[str, str]) -> bool:
         item["mapped_to"] = line
         changed = True
     return changed
+
+
+def _close_blobs(db: Session, organization_id: uuid.UUID) -> list:
+    """Every close month for the company. A mock database has no month list."""
+    try:
+        found = db.scalars(
+            select(CloseContextBlob).where(CloseContextBlob.organization_id == organization_id)
+        ).all()
+    except Exception:
+        return []
+    if not isinstance(found, list):
+        return []
+    return found
+
+
+def apply_saved_maps_to_every_month(db: Session, organization_id: uuid.UUID) -> int:
+    """A saved map belongs to the account. It resolves that account on every month's list.
+
+    The mapping list is stored once per month. Opening one month used to leave the
+    other months asking. The company map is the copy every month reads.
+    """
+    from app.services.reporting.account_maps import load_account_maps
+
+    maps = load_account_maps(db, organization_id)
+    if not maps:
+        return 0
+    changed_months = 0
+    for blob in _close_blobs(db, organization_id):
+        sections = _sections(blob)
+        queue = [q for q in (sections.get("mapping_queue") or []) if isinstance(q, dict)]
+        if not queue or not _apply_saved_maps(queue, maps):
+            continue
+        sections["mapping_queue"] = queue
+        blob.sections_json = sections
+        blob.updated_at = _utcnow()
+        db.add(blob)
+        changed_months += 1
+    if changed_months:
+        db.commit()
+    return changed_months
+
+
+def reopen_account_on_every_month(
+    db: Session,
+    organization_id: uuid.UUID,
+    account_id: str,
+) -> int:
+    """Removing the company map reopens that account on every month's list."""
+    account = str(account_id or "").strip()
+    if not account:
+        return 0
+    changed_months = 0
+    for blob in _close_blobs(db, organization_id):
+        sections = _sections(blob)
+        queue = [q for q in (sections.get("mapping_queue") or []) if isinstance(q, dict)]
+        hit = False
+        for item in queue:
+            key = str(item.get("account_id") or item.get("account_number") or "").strip()
+            if key != account or item.get("status") not in ("mapped", "excluded"):
+                continue
+            item["status"] = "open"
+            item["mapped_to"] = None
+            hit = True
+        if not hit:
+            continue
+        sections["mapping_queue"] = queue
+        blob.sections_json = sections
+        blob.updated_at = _utcnow()
+        db.add(blob)
+        changed_months += 1
+    if changed_months:
+        db.commit()
+    return changed_months
 
 
 def _merge_cash_bridge_candidates(
@@ -858,6 +932,7 @@ def unmap_account(
 
     clear_account_map(db, organization_id, account_id)
     forget_outlook(organization_id)
+    reopen_account_on_every_month(db, organization_id, account_id)
     blob = _get_blob(db, organization_id, as_of_period)
     if blob is None:
         return get_validation_status(db, organization_id, as_of_period)
