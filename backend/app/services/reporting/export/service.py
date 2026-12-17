@@ -154,6 +154,7 @@ def build_pptx_mda_deck(
     freeze_stale: bool = False,
     fail_closed: bool = True,
     finalized: bool = False,
+    labor_walk: dict | None = None,
 ) -> tuple[bytes, str]:
     from app.services.reporting.export.board_export_service import build_mda_deck_pptx_bytes
 
@@ -172,4 +173,5 @@ def build_pptx_mda_deck(
         freeze_stale=freeze_stale,
         fail_closed=fail_closed,
         finalized=finalized,
+        labor_walk=labor_walk,
     )

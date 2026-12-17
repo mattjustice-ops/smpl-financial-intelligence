@@ -790,6 +790,17 @@ def _run_mda_package_job(
         reset_usage_context(tokens)
 
 
+def _budget_labor_walk(db, organization_id, as_of: str):
+    """The board's close-versus-budget compensation walk. A failure leaves the chart on its total."""
+    try:
+        from app.services.reporting.board_workforce import budget_labor_walk
+
+        return budget_labor_walk(db, organization_id, as_of)
+    except Exception:
+        logger.exception("Budget labor walk was not added to the MD&A deck")
+        return None
+
+
 def _run_mda_deck_job(
     job_id: str,
     *,
@@ -830,6 +841,7 @@ def _run_mda_deck_job(
         except ValueError as exc:
             raise RuntimeError(str(exc)) from exc
         finalized = _close_finalized(db, organization_id, bundle.as_of_period)
+        labor_walk = _budget_labor_walk(db, organization_id, bundle.as_of_period)
         freeze_status = freeze.status
         freeze_as_of = freeze.context_as_of_iso
         freeze_stale = freeze.stale
@@ -854,6 +866,7 @@ def _run_mda_deck_job(
             freeze_stale=freeze_stale,
             fail_closed=block_on_failure,
             finalized=finalized,
+            labor_walk=labor_walk,
         )
         complete_export_job(
             job_id,
@@ -1228,6 +1241,7 @@ def _board_pptx_response(
     freeze_stale: bool = False,
     fail_closed: bool = True,
     finalized: bool = False,
+    labor_walk: dict | None = None,
 ) -> Response:
     try:
         if deck_kind == "mda":
@@ -1246,6 +1260,7 @@ def _board_pptx_response(
                 freeze_stale=freeze_stale,
                 fail_closed=fail_closed,
                 finalized=finalized,
+                labor_walk=labor_walk,
             )
             filename = f"mda_deck_{bundle.as_of_period}.pptx"
         else:
@@ -1567,6 +1582,7 @@ def export_mda_deck(
         ) from exc
     ts_data, cash_bridge_data = _load_board_export_enrichment(db, organization_id, bundle)
     finalized = _close_finalized(db, organization_id, bundle.as_of_period)
+    labor_walk = _budget_labor_walk(db, organization_id, bundle.as_of_period)
     return _board_pptx_response(
         bundle,
         include_commentary=include_commentary,
@@ -1583,4 +1599,5 @@ def export_mda_deck(
         freeze_stale=freeze.stale,
         fail_closed=block_on_failure,
         finalized=finalized,
+        labor_walk=labor_walk,
     )

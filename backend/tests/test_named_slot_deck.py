@@ -312,6 +312,61 @@ def test_people_slide_uses_register_pay_and_plan_cash_total(monkeypatch):
     assert "people at the end of" in people_notes
 
 
+def test_people_chart_draws_the_budget_labor_walk(monkeypatch):
+    def _fail(*_args, **_kwargs):
+        raise AssertionError("Prompt 5 should not run when the close month is loaded")
+
+    monkeypatch.setattr(
+        "app.services.reporting.export.prompt5_deck.build_claude_deck_pptx_bytes",
+        _fail,
+    )
+    bundle = _bundle()
+    bundle.headcount = [
+        HeadcountRow(
+            scenario="Actual", period="2026-05", department="Sales", headcount=Decimal("49"),
+            heads_open=Decimal("48"), hires=Decimal("1"), departures=Decimal("0"),
+            salaries=Decimal("100"), taxes_benefits=Decimal("20"), variable_pay=Decimal("10"),
+            source_table="actual_payroll_register",
+        ),
+        HeadcountRow(
+            scenario="Budget", period="2026-05", department="Sales", headcount=Decimal("50"),
+            heads_open=Decimal("50"), hires=Decimal("0"), departures=Decimal("0"),
+            salaries=Decimal("140"), stock_comp=Decimal("5"),
+            source_table="budget_headcount_plan",
+        ),
+    ]
+    raw, source = build_mda_deck_pptx_bytes(
+        bundle,
+        use_ai_commentary=False,
+        labor_walk={
+            "beginning": 3575406,
+            "ending": 3335106,
+            "change": -240300,
+            "bars": [
+                {"key": "hires", "label": "Hires", "amount": 120000, "heads": 2},
+                {"key": "rate", "label": "Rate", "amount": -80000, "heads": 4},
+                {"key": "reconciling", "label": "GL reconciling", "amount": -280300},
+            ],
+        },
+    )
+    assert source == "named_slots"
+    from pptx import Presentation
+    prs = Presentation(BytesIO(raw))
+    note = ""
+    categories = []
+    for slide in prs.slides:
+        for shape in slide.shapes:
+            if shape.has_text_frame and shape.name == "people.chart.note":
+                note = shape.text_frame.text
+            if shape.has_chart and shape.name == "people.chart":
+                categories = [str(item) for item in shape.chart.plots[0].categories]
+    assert categories[0].startswith("Hires")
+    assert any(item.startswith("Pay rate") for item in categories)
+    assert any(item.startswith("Other") for item in categories)
+    assert "Commissions are not included" in note
+    assert "$3.34M" in note and "$3.58M" in note
+
+
 def test_mda_deck_fills_named_slots_and_does_not_call_the_model(monkeypatch):
     def _fail(*_args, **_kwargs):
         raise AssertionError("Prompt 5 should not run when the close month is loaded")
