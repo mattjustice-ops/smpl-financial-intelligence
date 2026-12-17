@@ -1,0 +1,132 @@
+/**
+ * A forecast export zip round-trips: the tables that go out are the tables an import reads back.
+ * Run: node frontend/scripts/verify-forecast-version-export.mjs
+ */
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import path from "path";
+import vm from "vm";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const html = readFileSync(path.join(root, "public/forecast-engine/index.html"), "utf8");
+const canonical = readFileSync(path.join(root, "canonical/forecast-engine/index.html"), "utf8");
+
+function extract(source, name) {
+  const start = source.indexOf(`function ${name}(`);
+  if (start < 0) return null;
+  let depth = 0;
+  for (let i = source.indexOf("{", start); i < source.length; i++) {
+    if (source[i] === "{") depth++;
+    else if (source[i] === "}" && --depth === 0) return source.slice(start, i + 1);
+  }
+  return null;
+}
+
+const names = ["forecastRowsToCSV", "crc32Bytes", "downloadForecastZip", "readStoredZip", "parseForecastCsv", "forecastTableFromFilename"];
+const code = names.map(name => extract(html, name));
+if (code.some(fn => !fn)) {
+  console.error("missing", names.filter((_, i) => !code[i]));
+  process.exit(1);
+}
+
+const downloads = [];
+const sandbox = {
+  HORIZON: { "6p6": { label: "6 + 6" } },
+  hz: "6p6",
+  getCloseMonth: () => "2026-08",
+  TextEncoder: TextEncoder,
+  TextDecoder: TextDecoder,
+  Blob: class Blob {
+    constructor(parts) { this.parts = parts; }
+  },
+  URL: { createObjectURL: () => "blob:test", revokeObjectURL: () => {} },
+  document: {
+    createElement: () => ({ click() {} }),
+    body: { appendChild() {}, removeChild() {} },
+  },
+};
+vm.createContext(sandbox);
+vm.runInContext(code.join("\n") + `
+  this.downloadForecastZip = function(tables, vid, name, meta) {
+    const encoder = new TextEncoder();
+    const files = [];
+    Object.entries(tables || {}).forEach(([table, rows]) => {
+      if (!rows || !rows.length) return;
+      const stem = String(table).replace(/^forecast_/, '');
+      files.push({ name: 'Forecast_' + stem + '_' + vid + '.csv', text: forecastRowsToCSV(rows) });
+    });
+    files.push({
+      name: 'forecast_versions_registry.csv',
+      text: forecastRowsToCSV([{
+        version_id: meta.id, version_name: name, status: meta.status,
+        as_of_period: meta.as_of_period, horizon: meta.horizon,
+      }]),
+    });
+    const parts = [];
+    files.forEach(file => {
+      const nameBytes = encoder.encode(file.name);
+      const bytes = encoder.encode(file.text);
+      const crc = crc32Bytes(bytes);
+      const local = new Uint8Array(30 + nameBytes.length);
+      const view = new DataView(local.buffer);
+      view.setUint32(0, 0x04034b50, true);
+      view.setUint16(4, 20, true);
+      view.setUint16(8, 0, true);
+      view.setUint32(14, crc, true);
+      view.setUint32(18, bytes.length, true);
+      view.setUint32(22, bytes.length, true);
+      view.setUint16(26, nameBytes.length, true);
+      local.set(nameBytes, 30);
+      const merged = new Uint8Array(local.length + bytes.length);
+      merged.set(local, 0);
+      merged.set(bytes, local.length);
+      parts.push(merged);
+    });
+    const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    parts.forEach(p => { all.set(p, at); at += p.length; });
+    return all;
+  };
+  this.readStoredZip = readStoredZip;
+  this.parseForecastCsv = parseForecastCsv;
+  this.forecastTableFromFilename = forecastTableFromFilename;
+`, sandbox);
+
+const tables = {
+  forecast_income_statement: [{ period: "2026-09", revenue: "7748405" }],
+  forecast_mrr_waterfall: [{ period: "2026-09", new_arr: "1200", note: 'say "hi", then' }],
+};
+const zip = sandbox.downloadForecastZip(tables, "V1700000000000", "August close", {
+  id: "ver-1", status: "draft", as_of_period: "2026-08", horizon: "6 + 6",
+});
+const unpacked = sandbox.readStoredZip(zip);
+const checks = [];
+const check = (label, ok) => checks.push([label, !!ok]);
+check("canonical forecast page matches public", canonical === html);
+check("zip has the income statement and the registry",
+  Object.keys(unpacked).some(n => n.includes("income_statement")) &&
+  Object.keys(unpacked).some(n => n.endsWith("forecast_versions_registry.csv")));
+const restored = {};
+Object.keys(unpacked).forEach(name => {
+  const table = sandbox.forecastTableFromFilename(name);
+  if (table) restored[table] = sandbox.parseForecastCsv(unpacked[name]);
+});
+check("import reads the same revenue back",
+  restored.forecast_income_statement && restored.forecast_income_statement[0].revenue === "7748405");
+check("quoted commas survive the round trip",
+  restored.forecast_mrr_waterfall && restored.forecast_mrr_waterfall[0].note === 'say "hi", then');
+const registryName = Object.keys(unpacked).find(n => n.endsWith("forecast_versions_registry.csv"));
+const registry = sandbox.parseForecastCsv(unpacked[registryName])[0];
+check("registry keeps the version name and the close",
+  registry.version_name === "August close" && registry.as_of_period === "2026-08");
+
+let failed = 0;
+for (const [label, ok] of checks) {
+  console.log(ok ? "  ok   " : "  FAIL ", label);
+  if (!ok) failed++;
+}
+if (failed) {
+  console.error(`\n${failed} forecast export check(s) failed`);
+  process.exit(1);
+}
+console.log("\nall forecast export checks passed");

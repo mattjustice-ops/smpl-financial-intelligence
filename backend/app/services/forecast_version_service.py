@@ -199,6 +199,22 @@ def promote_forecast_version(
     return version
 
 
+def stored_forecast_tables(version: ForecastVersion) -> dict[str, list[dict[str, Any]]]:
+    """Tables saved on a version, ready to export or load back into the warehouse."""
+    results = version.results or {}
+    raw_tables = results.get("tables") if isinstance(results, dict) else None
+    if not isinstance(raw_tables, dict):
+        return {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for table_name, rows in raw_tables.items():
+        if not isinstance(table_name, str) or not table_name.startswith("forecast_"):
+            continue
+        if not isinstance(rows, list):
+            continue
+        out[table_name] = [row for row in rows if isinstance(row, dict)]
+    return out
+
+
 def _extract_tables_from_version(version: ForecastVersion) -> dict[str, list[dict[str, str]]]:
     results = version.results or {}
     raw_tables = results.get("tables") if isinstance(results, dict) else None

@@ -1035,6 +1035,16 @@
       if (config.onStatus) {
         var orgName = result.data.meta && result.data.meta.organization_name;
         var forecastLabel = result.data.meta && result.data.meta.active_forecast_version_name;
+        var forecastId = result.data.meta && result.data.meta.active_forecast_version_id;
+        global.SMPL_ACTIVE_FORECAST = forecastId
+          ? { id: String(forecastId), name: forecastLabel || "" }
+          : null;
+        var versionBadge = document.getElementById("forecastVersionBadge");
+        if (versionBadge) {
+          versionBadge.textContent = forecastLabel
+            ? "Forecast version · " + forecastLabel
+            : "No final forecast";
+        }
         var label = orgName
           ? "Live · " + orgName + (forecastLabel ? " · " + forecastLabel : "")
           : "Live warehouse";
