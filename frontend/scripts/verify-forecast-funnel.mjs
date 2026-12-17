@@ -32,7 +32,7 @@ function extract(name) {
   return null;
 }
 
-const names = ["fcGtmPriorMonth", "fcGtmLoadedFunnel", "fcGtmBookedNb", "fcGtmFunnelRates", "fcGtmImpliedMqls", "ensureFcGtmState", "fcGtmAllocate"];
+const names = ["fcGtmPriorMonth", "fcGtmLoadedFunnel", "fcGtmBookedNb", "fcGtmFunnelRates", "fcGtmImpliedMqls", "ensureFcGtmState", "fcGtmDefaultOpenMqls", "fcGtmOpenMqls", "fcGtmAllocate"];
 const code = names.map(extract);
 check("funnel functions present", code.every(Boolean));
 const rateMonths = html.match(/const FC_GTM_RATE_MONTHS = (\d+);/);
@@ -59,9 +59,12 @@ function run(funnel, spend, nb) {
   ];
   sandbox.fcGtmChannelSpend = (period, key) => {
     if (period === "2026-06") return key.endsWith("Paid Search") ? 400_000 : 200_000;
-    if (period === "2026-07") return key.endsWith("Paid Search") ? 600_000 : 300_000;
+    if (period === "2026-07") return key.endsWith("Paid Search") ? 800_000 : 200_000;
     return 0;
   };
+  sandbox.fcGlOpexBase = () => ({
+    detail: { "gl|sm|Paid Search": 400_000, "gl|sm|Content": 200_000 },
+  });
   vm.createContext(sandbox);
   vm.runInContext(`const FC_GTM_RATE_MONTHS = ${rateMonths[1]};\n` + code.join("\n") +
     "\n;this.fcGtmFunnelRates = fcGtmFunnelRates; this.fcGtmImpliedMqls = fcGtmImpliedMqls; this.fcGtmAllocate = fcGtmAllocate; this.fcGtmState = fcGtmState;", sandbox);
@@ -103,20 +106,21 @@ if (code.every(Boolean) && rateMonths) {
   check("nothing loaded → implied MQLs null", none.fcGtmImpliedMqls({ wtdNb: 1_000_000 }) == null);
 
   const alloc = s.fcGtmAllocate("2026-07");
-  check("forecast MQLs ignore the loaded forecast count and use spend ÷ the closed-month rate",
-    Math.abs(alloc.channels["gl|sm|Paid Search"].mqls - 200) < 1e-9 &&
-    Math.abs(alloc.channels["gl|sm|Content"].mqls - 100) < 1e-9 &&
-    Math.abs(alloc.mqlSum - 300) < 1e-9);
-  check("forecast cost per MQL stays the closed-month rate",
-    Math.abs(alloc.channels["gl|sm|Paid Search"].cpl - 3000) < 1e-9 &&
-    Math.abs(alloc.channels["gl|sm|Content"].cpl - 3000) < 1e-9);
-  s.fcGtmState.cpl["2026-07"] = { "gl|sm|Paid Search": 6000 };
-  const raised = s.fcGtmAllocate("2026-07");
-  check("a channel cost goal buys fewer MQLs from the same spend",
-    Math.abs(raised.channels["gl|sm|Paid Search"].mqls - 100) < 1e-9 &&
-    Math.abs(raised.channels["gl|sm|Paid Search"].cpl - 6000) < 1e-9 &&
-    Math.abs(raised.channels["gl|sm|Content"].mqls - 100) < 1e-9 &&
-    Math.abs(raised.mqlSum - 200) < 1e-9);
+  check("forecast MQLs start from the loaded funnel, not from spend ÷ a rate",
+    Math.abs(alloc.channels["gl|sm|Paid Search"].mqls - 666) < 1e-6 &&
+    Math.abs(alloc.channels["gl|sm|Content"].mqls - 333) < 1e-6 &&
+    Math.abs(alloc.mqlSum - 999) < 1e-6);
+  check("forecast cost per MQL is channel spend ÷ those MQLs",
+    Math.abs(alloc.channels["gl|sm|Paid Search"].cpl - 800_000 / 666) < 1e-6 &&
+    Math.abs(alloc.channels["gl|sm|Content"].cpl - 200_000 / 333) < 1e-6);
+  s.fcGtmState.mqls["2026-07"] = { "gl|sm|Paid Search": 400 };
+  const typed = s.fcGtmAllocate("2026-07");
+  check("typing MQLs changes cost per MQL and leaves spend put",
+    typed.channels["gl|sm|Paid Search"].spend === 800_000 &&
+    Math.abs(typed.channels["gl|sm|Paid Search"].mqls - 400) < 1e-9 &&
+    Math.abs(typed.channels["gl|sm|Paid Search"].cpl - 2000) < 1e-6 &&
+    Math.abs(typed.channels["gl|sm|Content"].mqls - 333) < 1e-6 &&
+    Math.abs(typed.mqlSum - 733) < 1e-6);
   const closed = s.fcGtmAllocate("2026-06");
   check("closed month keeps the loaded funnel and cost per MQL is spend ÷ those MQLs",
     closed.mqlSum === 200 &&
