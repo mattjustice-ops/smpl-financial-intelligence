@@ -140,7 +140,8 @@ vm.runInContext(
   compute, getLevers, getResults, getDisplayCFS, getDisplayIS, getDisplayBS, invalidateCfsChain, markScenarioDirty, buildCFSChain,
   HORIZON, FC_P, ALL_P, SRC, hz, reqActive, getEl, getCloseMonth,
   fcArrState, fcCostState, fcWcState, fcHcState, ensureFcHcState, seedFcHcFromData, computeFcHcPlan, fcPlHcDelta, fcHcReqPlanGaps,
-  fcSeedLevers, getOutlookCFS, fcRevenueBridge, fcRowSub
+  fcSeedLevers, getOutlookCFS, fcRevenueBridge, fcRowSub, fcRowImpl,
+  fcImplRevenue, fcImplLogos, fcImplFeeEdits, fcImplSegments
 });\n`,
   sandbox,
 );
@@ -167,6 +168,11 @@ const {
   getCloseMonth,
   fcRevenueBridge,
   fcRowSub,
+  fcRowImpl,
+  fcImplRevenue,
+  fcImplLogos,
+  fcImplFeeEdits,
+  fcImplSegments,
 } = sandbox;
 
 if (typeof compute !== "function" || typeof getResults !== "function" || !ALL_P) {
@@ -290,6 +296,14 @@ function bsFoots(p) {
   return Math.abs(Number(bs.total_assets) - (liabilities + Number(bs.equity))) < 1;
 }
 
+const sep = "2026-09";
+const sepRevBefore = getDisplayIS(sep).revenue;
+const sepImplBefore = fcImplRevenue(sep);
+fcImplFeeEdits["Mid-Market"] = { "2026-09": 100000 };
+markScenarioDirty();
+const sepImplDelta = fcImplRevenue(sep) - sepImplBefore;
+const sepRevDelta = getDisplayIS(sep).revenue - sepRevBefore;
+
 const checks = [
   ["Forecast subscription follows the ARR bridge", bridgeIdentity && openSubTies && closedBridgeBlank],
   ["Closed months keep the loaded cash", closedCashHeld],
@@ -301,6 +315,7 @@ const checks = [
   ["Headcount plan at defaults equals loaded heads every month", headsMatch],
   ["Headcount plan at defaults adds no payroll adjustment", defaultAdj === 0],
   ["Open reqs tie to the loaded headcount plan", fcHcReqPlanGaps().length === 0],
+  ["A September implementation fee flows into September revenue", sepImplDelta > 100000 && Math.abs(sepRevDelta - sepImplDelta) < 1],
 ];
 
 console.log("Baseline Dec cash:", fmt(base.cash), "loaded:", fmt(loadedDecCash), "Dec ARR:", fmt(base.arr), "Jul R&D:", fmt(base.rd));

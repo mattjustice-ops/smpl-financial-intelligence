@@ -7429,7 +7429,7 @@ const FC_GTM_RATE_MONTHS = 12;
 // Program spend is not GTM state: it is the GL marketing program accounts on the P&L
 // (Actual GL through close, Forecast GL after, plus forecast account edits in fcPlSpend).
 let fcGtmState = {
-  cpl: null,           // { period: { programKey: $/MQL } } — forecast edits over the loaded cost per MQL
+  mqls: null, // { period: { programKey: count } } — forecast edits over the loaded funnel
 };
 
 function fcGtmPriorMonth(p) {
@@ -7569,7 +7569,7 @@ function fcGtmChannelSpend(period, key) {
 }
 
 function ensureFcGtmState() {
-  if (!fcGtmState.cpl) fcGtmState.cpl = {};
+  if (!fcGtmState.mqls) fcGtmState.mqls = {};
 }
 
 /** Program spend edits are P&L account edits; the GL amount (within $500) clears the edit. */
@@ -7602,12 +7602,37 @@ function updateFcGtmSpend(period, raw) {
   refresh();
 }
 
-function updateFcGtmCpl(period, idx, raw) {
+/** Forecast MQLs start as the loaded funnel, split by the unedited GL spend. A typed count replaces that channel. */
+function fcGtmDefaultOpenMqls(period, key) {
+  const loaded = fcGtmLoadedFunnel(period);
+  const total = loaded && loaded.mqls != null ? Number(loaded.mqls) : null;
+  if (total == null) return null;
+  const chans = fcGtmChannels();
+  let baseTot = 0;
+  const base = {};
+  chans.forEach(ch => {
+    base[ch.key] = Number(fcGlOpexBase(period).detail[ch.key]) || 0;
+    baseTot += base[ch.key];
+  });
+  if (baseTot > 0) return total * (base[key] || 0) / baseTot;
+  return chans.length ? total / chans.length : null;
+}
+
+function fcGtmOpenMqls(period, key) {
+  ensureFcGtmState();
+  const edited = fcGtmState.mqls[period];
+  if (edited && edited[key] != null) return Number(edited[key]);
+  return fcGtmDefaultOpenMqls(period, key);
+}
+
+function updateFcGtmMqls(period, idx, raw) {
   const ch = fcGtmChannels()[idx];
   if (!ch || period <= getCloseMonth()) return;
   ensureFcGtmState();
-  if (!fcGtmState.cpl[period]) fcGtmState.cpl[period] = {};
-  fcGtmState.cpl[period][ch.key] = Math.max(1, Math.round(Number(raw) || 0));
+  if (!fcGtmState.mqls[period]) fcGtmState.mqls[period] = {};
+  if (raw === '' || isNaN(Number(raw))) delete fcGtmState.mqls[period][ch.key];
+  else fcGtmState.mqls[period][ch.key] = Math.max(0, Math.round(Number(raw)));
+  if (!Object.keys(fcGtmState.mqls[period]).length) delete fcGtmState.mqls[period];
   refresh();
 }
 
@@ -7716,35 +7741,33 @@ function fcGtmPipelineBooks(periods) {
 }
 
 /**
- * Program spend and MQLs for a month by GL program account.
- * MQLs always come from the loaded funnel (Actual when closed, Forecast when open),
- * spread over accounts by spend. Never invent MQLs from spend ÷ CPL.
- * mqlSum is null when that month's funnel MQLs are not loaded.
+ * Program spend and MQLs by GL program account.
+ * Closed months: the loaded funnel, spread by spend. Cost per MQL is spend ÷ those MQLs.
+ * Open months: spend and MQLs are the inputs. MQLs start from the loaded funnel.
+ * Cost per MQL is that channel's spend ÷ its MQLs. No loaded MQLs and no typed count leaves both blank.
  */
 function fcGtmAllocate(period) {
   ensureFcGtmState();
-  const cpls = fcGtmState.cpl[period] || {};
-  const rates = fcGtmFunnelRates();
   const loaded = fcGtmLoadedFunnel(period);
   const loadedMqls = loaded && loaded.mqls != null ? Number(loaded.mqls) : null;
+  const open = period > getCloseMonth();
   const channels = {};
   let spendTot = 0;
-  fcGtmChannels().forEach(ch => { spendTot += fcGtmChannelSpend(period, ch.key); });
-  const mqlSum = loadedMqls;
-  fcGtmChannels().forEach(ch => {
+  const chans = fcGtmChannels();
+  chans.forEach(ch => { spendTot += fcGtmChannelSpend(period, ch.key); });
+  let mqlSum = 0;
+  let anyMql = false;
+  let missing = false;
+  chans.forEach(ch => {
     const spend = fcGtmChannelSpend(period, ch.key);
     const mix = spendTot > 0 ? spend / spendTot : 0;
-    const mqls = loadedMqls != null ? loadedMqls * mix : null;
-    let cpl = mqls ? spend / mqls : null;
-    if (period > getCloseMonth() && Number(cpls[ch.key]) > 0) {
-      // Editable CPL display only — does not create MQLs.
-      cpl = Number(cpls[ch.key]);
-    } else if (period > getCloseMonth() && cpl == null && rates.cpl) {
-      cpl = rates.cpl;
-    }
-    channels[ch.key] = { spend, cpl, mqls, mix };
+    const mqls = open ? fcGtmOpenMqls(period, ch.key) : (loadedMqls != null ? loadedMqls * mix : null);
+    if (mqls == null) missing = true;
+    else { mqlSum += mqls; anyMql = true; }
+    channels[ch.key] = { spend, cpl: mqls > 0 ? spend / mqls : null, mqls, mix };
   });
-  return { spendTot, channels, mqlSum };
+  if (!open) return { spendTot, channels, mqlSum: loadedMqls };
+  return { spendTot, channels, mqlSum: !chans.length || missing || !anyMql ? null : mqlSum };
 }
 
 /**
@@ -7999,7 +8022,7 @@ function renderPipeline(area){
       · Dec ARR <strong>${fM(decArr,1)}</strong> vs base <strong>${decBasePlan != null ? fM(decBasePlan,1) : 'no budget ARR loaded'}</strong>
       · FY spend <strong>${fM(fySpend,1)}</strong> (YTD ${fM(ytdSpend,1)} · Fcst ${fM(fcSpend,1)})
     </div>
-    <div class="hc-legend"><i></i><span><strong>Act</strong> columns = booked ARR / locked spend / loaded MQLs. <strong>Fcst</strong> = lever-adjusted CRM pipe + editable spend and cost per MQL. MQLs implied = New Business ARR × MQLs per $ of New Business (${fcGtmRatesLabel(rates)}).</span></div>
+    <div class="hc-legend"><i></i><span><strong>Act</strong> columns = booked ARR / locked spend / loaded MQLs. <strong>Fcst</strong> = lever-adjusted CRM pipe + editable spend and MQLs. Cost per MQL is spend ÷ MQLs. MQLs implied = New Business ARR × MQLs per $ of New Business (${fcGtmRatesLabel(rates)}).</span></div>
     <div class="gtm-strip">
       <div class="gtm-tile"><div class="gtm-tile-lbl">YTD net ARR</div><div class="gtm-tile-val">${fM(ytdNet,1)}</div><div class="gtm-tile-sub">Booked through ${getCloseMoLabel()}</div></div>
       <div class="gtm-tile"><div class="gtm-tile-lbl">Fcst net (weighted)</div><div class="gtm-tile-val">${fM(fcNet,1)}</div><div class="gtm-tile-sub">NB ${fM(fcNb,1)} + Exp ${fM(fcExp,1)} · lever-adj</div></div>
@@ -8047,23 +8070,34 @@ function renderPipeline(area){
   })}</tr>`;
 
   const fmtMql = v => (v == null ? 'n/l' : v ? Math.round(v).toLocaleString() : '—');
-  body += `<tr class="sec"><td colspan="${colSpan}">MQLs — loaded funnel only (Actual when closed, Forecast when open), spread over program accounts by spend</td></tr>`;
-  chans.forEach(ch => {
-    body += `<tr><td>${fcPlAttr(ch.label)} MQLs</td>${fcGtmNumCells(periods, p => allocByP[p].channels[ch.key].mqls, fmtMql)}</tr>`;
+  const fmtCpl = v => (v == null ? 'n/l' : '$' + Math.round(v).toLocaleString());
+  body += `<tr class="sec"><td colspan="${colSpan}">MQLs — closed months are the loaded funnel, spread by spend. Forecast months start there. Type a count to change it</td></tr>`;
+  chans.forEach((ch, i) => {
+    const cells = periods.map(p => {
+      const mqls = allocByP[p].channels[ch.key].mqls;
+      const c = p > getCloseMonth() ? 'fc-c' : 'act-c';
+      if (p <= getCloseMonth()) return `<td class="${c}">${fmtMql(mqls)}</td>`;
+      const shown = mqls == null ? '' : Math.round(mqls);
+      return `<td class="${c}"><input class="hc-hire" style="width:52px;max-width:100%" type="number" min="0" step="1" value="${shown}"
+        onchange="updateFcGtmMqls('${p}',${i},this.value)" title="MQLs created"></td>`;
+    }).join('');
+    const vals = periods.map(p => allocByP[p].channels[ch.key].mqls);
+    const fy = vals.some(v => v == null) ? null : vals.reduce((s, v) => s + v, 0);
+    body += `<tr class="adj"><td>${fcPlAttr(ch.label)} MQLs</td>${cells}<td class="fy-c">${fmtMql(fy)}</td></tr>`;
   });
   body += `<tr class="tot"><td>Total MQLs</td>${fcGtmNumCells(periods, p => allocByP[p].mqlSum, fmtMql)}</tr>`;
 
-  body += `<tr class="sec"><td colspan="${colSpan}">Cost per MQL — Act: spend ÷ loaded MQLs · Fcst: loaded rate (${fcGtmRatesLabel(rates)}) · raise when a program isn't going as far</td></tr>`;
-  chans.forEach((ch, i) => {
+  body += `<tr class="sec"><td colspan="${colSpan}">Cost per MQL — channel spend ÷ MQLs</td></tr>`;
+  chans.forEach(ch => {
     const cells = periods.map(p => {
       const cpl = allocByP[p].channels[ch.key].cpl;
       const c = p > getCloseMonth() ? 'fc-c' : 'act-c';
-      if (cpl == null) return `<td class="${c}">n/l</td>`;
-      if (p <= getCloseMonth()) return `<td class="${c}">$${Math.round(cpl).toLocaleString()}</td>`;
-      return `<td class="${c}"><input class="hc-hire" style="width:52px;max-width:100%" type="number" min="1" step="10" value="${Math.round(cpl)}"
-        onchange="updateFcGtmCpl('${p}',${i},this.value)"></td>`;
+      return `<td class="${c}">${fmtCpl(cpl)}</td>`;
     }).join('');
-    body += `<tr class="adj"><td>${fcPlAttr(ch.label)} cost per MQL</td>${cells}<td class="fy-c">—</td></tr>`;
+    const fySpend = periods.reduce((s, p) => s + (allocByP[p].channels[ch.key].spend || 0), 0);
+    const fyMqls = periods.reduce((s, p) => s + (allocByP[p].channels[ch.key].mqls || 0), 0);
+    const fyMissing = periods.some(p => allocByP[p].channels[ch.key].mqls == null);
+    body += `<tr><td>${fcPlAttr(ch.label)} cost per MQL</td>${cells}<td class="fy-c">${fmtCpl(!fyMissing && fyMqls > 0 ? fySpend / fyMqls : null)}</td></tr>`;
   });
 
   body += `<tr class="sec"><td colspan="${colSpan}">MQL check — MQLs vs implied by New Business (NB$ × ${rates.mqlPerNb != null ? (rates.mqlPerNb * 1e6).toFixed(1) : 'n/l'} MQLs per $1M of New Business, ${fcGtmRatesLabel(rates)})</td></tr>`;
