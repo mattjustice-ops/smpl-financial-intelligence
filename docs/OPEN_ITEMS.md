@@ -2,7 +2,8 @@
 
 Living list of holes, deferred work, and known data debt.  
 **Rule:** Platform stays honest. Data fixes happen later unless Matt prioritizes them. When a screen does not match this process, add the item in that pass. Do not ship a shortcut first.  
-Last updated: **2026-12-16**.
+**D** is a data hole. **W** is work still to do. A W item that depends on a D item names that D item and does not invent the missing source.  
+Last updated: **2026-12-17**.
 
 ---
 
@@ -47,6 +48,25 @@ Last updated: **2026-12-16**.
 
 ---
 
+## Work still to do
+
+| ID | Item | Location | Notes |
+|---|---|---|---|
+| W1 | **Cash commentary: who paid, and the runway** | MD&A cash slide | Collections in the July deck ran about $3.85M ahead of plan. Name the largest customers collected in the month and the amount, and say the runway. Use cash already on the books. July cash is one net line (D16), so a customer split waits until that detail is a credit to cash. Do not invent a customer or a balance. |
+| W2 | **Go-to-market commentary** | MD&A go-to-market slide | The slide has spend, MQLs, cost per MQL, opportunities, and pipeline created. The takeaways can say more from those same rows. No second source. |
+| W3 | **Bookings slide** | MD&A deck | Bookings belong in the deck. They drive commissions. ARR and bookings do not have to fall in the same month. This close may line them up because the data is simpler, and that is acceptable. The slide is absent because it has not been built. |
+| W4 | **Open requisitions against the hiring plan** | MD&A appendix | Show the hires the plan still expects against the hires that have not happened, the open requisitions, and which of those were filled on time. Wait for the mock before drawing it. Do not invent a requisition. |
+| W5 | **Pipeline slide** | MD&A deck | Off until the bridge carries month to month (D23). Put it back when beginning plus created, won, lost, and slipped equals the next month’s beginning. Go-to-market still shows pipeline created. |
+| W6 | **Variance workbook** | Commentary `spine/m2-g12-variance-workbook` | Active rung. The Excel leave-behind quotes the discussion. A sentence stays only when every dollar in it is already on the sheet. The workbook does not add a second explanation. |
+| W7 | **Commissions written from bookings** | Forecast engine, after M2 | The forecast engine generates commission outputs from bookings, pipeline, and quotas (F2, F3). Simpler math is fine. Consuming a pre-loaded commission line is not enough. Pairs with the bookings slide (W3). |
+| W8 | **Labor sentences name the bridge** | Board prose | Headcount and hire facts can appear when they are loaded (F7). The sentence still has to foot to the labor walk: heads, pay rate and mix, taxes and benefits, and variable pay (D24). |
+| W9 | **Revenue facts before the next customer** | DW / `actual_product_usage` | One table, period by customer by product by meter (F8). ARR dollars stay on the waterfall. Do not point the revenue tab at the current ledger (D8). No demo rows. |
+| W10 | **Who on the team produced the result** | Board sales | Expansion attainment waits until the opportunity owner is the rep who holds the account at that stage (D20). Sales-development attainment waits until meetings are both the quota and the result (D21). Do not assign closed-won dollars to the quota roster to fill the gap. |
+| W11 | **An unmapped deal stays visible until someone maps it** | Board ARR | A month that does not tie shows the gap (F12). The user sets the movement type or the contract dates. The next refresh reads that row. Do not copy a waterfall over the detail. |
+| W12 | **Stale docs** | Docs | `Data_Model.md`, `Forecasting_Assumptions.md`, the commission design header, and the SOC2 controls map still teach older paths (O3, F4, F5). Mark them in `DOC_STATUS.md` until they match `PRINCIPLES.md`. |
+
+---
+
 ## Product / engine follow-ups
 
 | ID | Item | When |
@@ -63,16 +83,12 @@ Last updated: **2026-12-16**.
 | F10 | **Problem reporting, resolution, and a help center** | **Future.** Not G8. G8 only lists the gap. Three different breaks, three different fixes. Do not formula-fill. Do not make the customer email us to diagnose and ship a patch. **(1) Edited comment.** The analyst’s own sentence dropped a driver or the line change. The grid already says “Doesn’t tie” and blocks review until that comment cites the number. The analyst fixes the comment. **(2) Engine foot.** Our math: named accounts plus other accounts miss the line, departments miss the section, or two sources for the same dollars disagree (GL compensation vs the payroll register). The customer did not type this. Rewriting the sentence does not fix it. The queue already names the gap and, when we know them, the accounts in neither list. Resolution is correct the source or fix our build once, then every customer gets it. **(3) Missing explanation table.** The dollars are on the books. Compensation, hosting, software, subscription, implementation, or marketing is missing the labor bridge, usage meters, contract, ARR waterfall, funnel, or product usage. The customer loads or corrects that table in the product. The next close cites it. We do not invent the Why. **Done:** one report classifies each item as edited comment, engine foot, or missing feed, with the line and the dollars, visible to the customer and to us across customers. A repeated engine foot is one defect. The help center documents the same three cases so the first two are resolved without us. |
 | F11 | **Prepared totals still shown without the detail tie** | The income statement, balance sheet, and cash flow sum `gl_actuals`. Actual ARR on the board, the history block, retention, and the forecast engine's closed months reads `actual_mrr_waterfall`. The close builds that waterfall from the opportunities. Budget and Forecast ARR read their own waterfall files. The outlook does not substitute an embedded demo statement, waterfall, headcount, funnel, pipeline book, or Monte Carlo fit when the live payload is absent. A missing month stays blank. F8 must not treat a waterfall as the ARR book. |
 | F12 | **Unmapped actual deal: show the gap and let the user map it** | An actual month that does not tie is a deal, or a subscription, that is not on a named line. The board shows that amount as Unmapped or Tie gap. It does not copy a waterfall or a bridge over the detail. The user opens the record, sets the movement type (new business, expansion, reactivation, contraction, or churn) or the contract dates, and the next refresh reads the row. No warehouse edit to force the tie. The same path is the one in F10 for a missing feed: the customer fixes the source in the product. |
-| F13 | **MD&A cash commentary: who was collected, and the runway** | **Future.** The July deck is the close review. Cash still needs a few sentences an owner would ask for. Collections ran about $3.85M ahead of plan. Name the largest customers collected in the month and the amount. Say the runway. Use the cash already on the deck. Do not invent a customer or a balance. |
-| F14 | **MD&A go-to-market commentary** | **Future.** The go-to-market slide has the measures. The takeaways can say more about spend, MQLs, opportunities, and pipeline created, from those same rows. No second source. |
-| F15 | **MD&A bookings slide** | **Future.** Bookings belong in the deck. They drive commissions. ARR and bookings do not have to fall in the same month. This close may line them up because the data is simpler, and that is acceptable. The slide is absent because it has not been built, not because bookings do not matter. |
-| F16 | **MD&A appendix: open requisitions against the hiring plan** | **Future.** A later people breakout, likely an appendix. Show the hires the plan still expects against the hires that have not happened, the open requisitions, and which of those were filled on time. Wait for the mock before drawing it. Do not invent a requisition. |
-| F17 | **MD&A pipeline slide returns with the month-to-month bridge** | **Future.** Same gate as D23. Put the slide back when beginning plus created, won, lost, and slipped equals the next month’s beginning. |
 
 ---
 
 ## How to add an item
 
-1. Give it an ID and say **platform vs DW**.
+1. A data hole gets a **D** id. Work still to do gets a **W** id. Say **platform vs DW**.
 2. One line on what “done” means.
 3. Do **not** add a platform formula fallback to clear it.
+4. A W item that needs a missing source names the D item. It does not invent that source.
