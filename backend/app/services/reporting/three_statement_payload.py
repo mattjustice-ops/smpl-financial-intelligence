@@ -220,7 +220,8 @@ def _gl_statement_rows(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Balance sheet and cash flow rows for ``actual`` / ``budget`` / ``forecast`` from the GL.
 
-    Forecast months after the last Actual month open on the Actual ledger (``roll_after_close``).
+    Every Forecast month opens on the prior Actual month when that month is closed, and January opens on
+    December (``roll_after_close``).
     """
     balance, cash_flow = gl_balance_sheet_and_cash_flow_by_period(db, organization_id, prefix, roll_from_close=True)
     return (

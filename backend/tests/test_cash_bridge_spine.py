@@ -5,6 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 from unittest.mock import MagicMock
 
+import pytest
+
 from app.services.warehouse.compile_schedules import cash_costs, is_noncash_account_name
 from app.services.warehouse import cash_bridge_residual as residual_mod
 
@@ -103,6 +105,27 @@ def test_mapping_candidates_do_not_hint_vendor_cor_as_other_operating(
     assert by_acct["5040"]["statement_hint"] == "exclude"
     assert by_acct["5040"]["reason"] == "noncash_in_cash_bucket"
     assert by_acct["6900"]["statement_hint"] == "other_operating"
+
+
+def test_a_mapped_account_is_not_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    residual = Decimal("15858.12")
+    rows = [
+        {
+            "account_number": "5040",
+            "account_name": "Stock-Based Compensation COGS",
+            "account_group": "COGS",
+            "expense_type": "Stock-Based Compensation",
+            "statement": "Income Statement",
+            "amount": Decimal("7730"),
+        }
+    ]
+    db = MagicMock()
+    db.execute.return_value.mappings.return_value.all.return_value = rows
+    monkeypatch.setattr(residual_mod, "load_account_maps", lambda *_a, **_k: {"5040": "cogs"})
+    found = residual_mod.cash_bridge_mapping_candidates(
+        db, MagicMock(), "2026-08", residual=residual
+    )
+    assert [row["account_number"] for row in found] == []
 
 
 def test_footed_sbc_and_single_tieout_bridge_math() -> None:

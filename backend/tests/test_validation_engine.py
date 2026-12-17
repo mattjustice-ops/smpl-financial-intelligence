@@ -280,6 +280,54 @@ def test_cash_bridge_residual_opens_mapping_even_when_statements_classify(
     assert status["mapping_queue"][0]["account_id"] == "6560"
 
 
+def test_a_saved_map_stays_mapped_on_a_later_month(monkeypatch: pytest.MonkeyPatch) -> None:
+    from decimal import Decimal
+
+    org_id = uuid.uuid4()
+    blob = _blob(
+        {
+            "mapping_queue": [
+                {
+                    "account_id": "5040",
+                    "account_number": "5040",
+                    "name": "Stock-Based Compensation COGS",
+                    "amount": 7730.0,
+                    "status": "open",
+                }
+            ]
+        }
+    )
+    db = _db_with_blob(blob)
+    monkeypatch.setattr(
+        "app.services.warehouse.cash_bridge_residual.read_bridge_residual",
+        lambda *_a, **_k: Decimal("15858.12"),
+    )
+    monkeypatch.setattr(
+        "app.services.warehouse.cash_bridge_residual.cash_bridge_mapping_candidates",
+        lambda *_a, **_k: [
+            {
+                "account_id": "5040",
+                "account_number": "5040",
+                "name": "Stock-Based Compensation COGS",
+                "amount": 7730.0,
+                "statement_hint": "exclude",
+                "status": "open",
+                "reason": "noncash_in_cash_bucket",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        "app.services.reporting.account_maps.load_account_maps",
+        lambda *_a, **_k: {"5040": "cogs"},
+    )
+    status = ve.get_validation_status(db, org_id, "2026-08")
+    row = status["mapping_queue"][0]
+    assert row["account_id"] == "5040"
+    assert row["status"] == "mapped"
+    assert row["mapped_to"] == "cogs"
+    assert status["mapping_material_open_count"] == 0
+
+
 def test_mapping_saves_the_account_and_does_not_build(monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(

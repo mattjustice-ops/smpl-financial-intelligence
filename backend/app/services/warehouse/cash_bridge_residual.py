@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.services.dashboard.query_utils import table_exists
-from app.services.reporting.account_maps import load_account_maps
+from app.services.reporting.account_maps import APPLY_LINES, load_account_maps
 from app.services.reporting.gl_one_book import ONE_BOOK_SQL
 from app.services.warehouse.compile_schedules import (
     NONCASH_ACCOUNT_TOKENS,
@@ -341,15 +341,8 @@ def cash_bridge_mapping_candidates(
         if not account:
             continue
         saved = (maps.get(account) or "").strip().lower()
-        if saved in {
-            "payroll",
-            "commission",
-            "vendor",
-            "interest",
-            "tax",
-            "other_operating",
-            "exclude",
-        }:
+        # A map is for the account, not for one month. A later load must not ask again.
+        if saved in APPLY_LINES:
             continue
         name = str(raw["account_name"] or "")
         group = str(raw["account_group"] or "")
