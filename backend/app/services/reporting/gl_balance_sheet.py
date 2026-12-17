@@ -320,6 +320,26 @@ def last_actual_month(actual_bs: list[dict[str, Any]], actual_pl: list[dict[str,
     return max(months) if months else None
 
 
+def _month(row: dict[str, Any]) -> str:
+    return str(row.get("period") or "")[:7]
+
+
+def prior_month(period: str) -> str:
+    """The calendar month before ``period``. January opens on the prior December."""
+    year = int(period[:4])
+    month = int(period[5:7])
+    if month == 1:
+        return f"{year - 1:04d}-12"
+    return f"{year:04d}-{month - 1:02d}"
+
+
+def _rows_from(rows: list[dict[str, Any]], start: str, end: str | None = None) -> list[dict[str, Any]]:
+    picked = [row for row in rows if _month(row) >= start]
+    if end is None:
+        return picked
+    return [row for row in picked if _month(row) <= end]
+
+
 def roll_after_close(
     planned: tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]],
     actual_bs: list[dict[str, Any]],
@@ -327,25 +347,49 @@ def roll_after_close(
     version_bs: list[dict[str, Any]],
     version_pl: list[dict[str, Any]],
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
-    """A plan's months after the last Actual month open on the Actual ledger, each with only its own activity.
+    """Open every forecast month on the prior month's actual balance, then keep that month's own entries.
 
-    Months the actuals have reached keep the plan as it was built, so they can still be compared with the
-    actuals. Nothing is copied onto the plan: the open months are the Actual ledger through the close plus the
-    plan's own entries for each later month.
+    A forecast month the actuals have already reached still opens on the prior actual month, not on the
+    forecast month before it. Months after the close are one chain: the first opens on the actual close,
+    and each later month, including January after December, opens on the rolled month before it.
+    Nothing from the actual month is copied onto the forecast month's own entries.
     """
     close = last_actual_month(actual_bs, actual_pl)
-    later = sorted({str(r["period"])[:7] for r in version_bs if close is not None and str(r["period"])[:7] > close})
-    if not later or not planned[0] or min(planned[0]) > close:
+    if close is None or not planned[0]:
         return planned
-    start = later[0]
-    bs = [r for r in actual_bs if str(r["period"])[:7] < start] + [r for r in version_bs if str(r["period"])[:7] >= start]
-    pl = [r for r in actual_pl if str(r["period"])[:7] < start] + [r for r in version_pl if str(r["period"])[:7] >= start]
-    rolled_balance, rolled_flow = _clip(build_balance_sheet_and_cash_flow(bs, pl), start)
-    balance, cash_flow = planned
-    return (
-        {**{p: v for p, v in balance.items() if p < start}, **rolled_balance},
-        {**{p: v for p, v in cash_flow.items() if p < start}, **rolled_flow},
-    )
+    forecast_months = sorted({_month(row) for row in version_bs if _month(row)})
+    if not forecast_months:
+        return planned
+
+    balance = dict(planned[0])
+    cash_flow = dict(planned[1])
+
+    def adopt(start: str, end: str | None) -> None:
+        # The opening ledger runs through the prior month. For January that month is December.
+        opening = prior_month(start)
+        built_bs, built_cf = _clip(
+            build_balance_sheet_and_cash_flow(
+                [row for row in actual_bs if _month(row) <= opening] + _rows_from(version_bs, start, end),
+                [row for row in actual_pl if _month(row) <= opening] + _rows_from(version_pl, start, end),
+            ),
+            start,
+        )
+        months = [start] if end == start else [
+            month for month in forecast_months if month >= start and (end is None or month <= end)
+        ]
+        for month in months:
+            if month in built_bs:
+                balance[month] = built_bs[month]
+            if month in built_cf:
+                cash_flow[month] = built_cf[month]
+
+    for month in forecast_months:
+        if month <= close:
+            adopt(month, month)
+    later = [month for month in forecast_months if month > close]
+    if later:
+        adopt(later[0], None)
+    return balance, cash_flow
 
 
 def gl_balance_sheet_and_cash_flow_by_period(
@@ -357,8 +401,9 @@ def gl_balance_sheet_and_cash_flow_by_period(
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
     """Monthly balance sheet and cash flow for ``actual`` / ``budget`` / ``forecast`` from the GL.
 
-    With ``roll_from_close`` the Forecast's months after the last Actual month continue from the Actual ledger
-    (``roll_after_close``); without it each Forecast month continues from the Forecast before it.
+    With ``roll_from_close`` every Forecast month opens on the prior Actual month when that month is closed,
+    and later months chain from there, including January on December (``roll_after_close``). Without it each
+    Forecast month continues from the Forecast before it.
     """
     version = GL_VERSION_BY_SCENARIO[scenario.lower()]
     actual_bs = fetch_gl_bs_rows(db, organization_id, "Actual")

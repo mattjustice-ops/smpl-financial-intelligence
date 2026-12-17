@@ -367,6 +367,68 @@ def _drop_stale_cash_bridge_queue_items(
     return kept
 
 
+def _remembered_account_maps(
+    db: Session,
+    organization_id: uuid.UUID,
+    as_of_period: str,
+) -> dict[str, str]:
+    """Company maps, plus a map saved on an earlier close.
+
+    The mapping list for a new month starts empty. An account mapped in a prior
+    month stays mapped. The company record is the copy the next load reads.
+    """
+    from app.services.reporting.account_maps import APPLY_LINES, load_account_maps, save_account_map
+
+    company = load_account_maps(db, organization_id)
+    remembered = dict(company)
+    try:
+        earlier = db.scalars(
+            select(CloseContextBlob)
+            .where(
+                CloseContextBlob.organization_id == organization_id,
+                CloseContextBlob.as_of_period < as_of_period,
+            )
+            .order_by(CloseContextBlob.as_of_period.desc())
+        ).all()
+    except Exception:
+        earlier = []
+    if not isinstance(earlier, list):
+        return remembered
+    for blob in earlier:
+        for item in _sections(blob).get("mapping_queue") or []:
+            if not isinstance(item, dict):
+                continue
+            account = str(item.get("account_id") or item.get("account_number") or "").strip()
+            if not account or account in remembered:
+                continue
+            status = str(item.get("status") or "")
+            line = str(item.get("mapped_to") or "").strip().lower()
+            if status == "excluded":
+                line = "exclude"
+            if status in ("mapped", "excluded") and line in APPLY_LINES:
+                remembered[account] = line
+                if account not in company:
+                    save_account_map(db, organization_id, account, line)
+                    company[account] = line
+    return remembered
+
+
+def _apply_saved_maps(queue: list, maps: dict[str, str]) -> bool:
+    """An open row for an account that already has a map is mapped, not a new ask."""
+    changed = False
+    for item in queue:
+        if not isinstance(item, dict) or item.get("status") != "open":
+            continue
+        account = str(item.get("account_id") or item.get("account_number") or "").strip()
+        line = maps.get(account)
+        if not line:
+            continue
+        item["status"] = "excluded" if line == "exclude" else "mapped"
+        item["mapped_to"] = line
+        changed = True
+    return changed
+
+
 def _merge_cash_bridge_candidates(
     db: Session,
     organization_id: uuid.UUID,
@@ -376,22 +438,25 @@ def _merge_cash_bridge_candidates(
     residual,
     persist: bool,
 ) -> list:
-    """Attach cash-bridge review accounts to the Mapping queue when C4 is open."""
+    """Attach cash-bridge review accounts to the Mapping queue when C4 is open.
+
+    An account that already has a map is left mapped. A new month does not ask again.
+    """
     from app.services.warehouse.cash_bridge_residual import cash_bridge_mapping_candidates
 
+    remembered = _remembered_account_maps(db, organization_id, as_of_period)
+    existing = [q for q in queue if isinstance(q, dict)]
+    changed = _apply_saved_maps(existing, remembered)
     candidates = cash_bridge_mapping_candidates(
         db, organization_id, as_of_period, residual=residual
     )
-    if not candidates:
-        return queue
-    existing = [q for q in queue if isinstance(q, dict)]
     by_id = {
         str(q.get("account_id") or q.get("account_number") or ""): q for q in existing
     }
-    changed = False
+    added = False
     for item in candidates:
         key = str(item.get("account_id") or "")
-        if not key:
+        if not key or key in remembered:
             continue
         prior = by_id.get(key)
         if prior is not None and prior.get("status") in ("mapped", "excluded"):
@@ -400,6 +465,7 @@ def _merge_cash_bridge_candidates(
             existing.append(item)
             by_id[key] = item
             changed = True
+            added = True
             continue
         # Refresh open workshop rows with residual context.
         if prior.get("status") == "open":
@@ -412,7 +478,8 @@ def _merge_cash_bridge_candidates(
         if blob is not None:
             sections = _sections(blob)
             sections["mapping_queue"] = existing
-            sections["mapping_queue_source"] = "cash_bridge_residual"
+            if added:
+                sections["mapping_queue_source"] = "cash_bridge_residual"
             blob.sections_json = sections
             blob.updated_at = _utcnow()
             db.add(blob)
@@ -917,10 +984,9 @@ def sync_mapping_queue_from_gl_actuals(
     period_start = date(year, month, 1)
     period_end = date(year, month, monthrange(year, month)[1])
 
-    from app.services.reporting.account_maps import load_account_maps
     from app.services.reporting.gl_income_statement import classify_gl_line
 
-    saved_maps = load_account_maps(db, organization_id)
+    saved_maps = _remembered_account_maps(db, organization_id, as_of_period)
     rows = db.execute(
         select(
             GlActual.account_number,
