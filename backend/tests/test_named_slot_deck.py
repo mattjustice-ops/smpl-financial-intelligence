@@ -312,7 +312,7 @@ def test_people_slide_uses_register_pay_and_plan_cash_total(monkeypatch):
     assert "people at the end of" in people_notes
 
 
-def test_people_chart_draws_the_budget_labor_walk(monkeypatch):
+def test_people_chart_draws_heads_rate_taxes_and_variable(monkeypatch):
     def _fail(*_args, **_kwargs):
         raise AssertionError("Prompt 5 should not run when the close month is loaded")
 
@@ -338,15 +338,9 @@ def test_people_chart_draws_the_budget_labor_walk(monkeypatch):
     raw, source = build_mda_deck_pptx_bytes(
         bundle,
         use_ai_commentary=False,
-        labor_walk={
-            "beginning": 3575406,
-            "ending": 3335106,
-            "change": -240300,
-            "bars": [
-                {"key": "hires", "label": "Hires", "amount": 120000, "heads": 2},
-                {"key": "rate", "label": "Rate", "amount": -80000, "heads": 4},
-                {"key": "reconciling", "label": "GL reconciling", "amount": -280300},
-            ],
+        labor_mix={
+            "actual": {"Sales": {"salaries": 100, "taxes_benefits": 20, "variable": 10}},
+            "budget": {"Sales": {"salaries": 120, "taxes_benefits": 15, "variable": 8}},
         },
     )
     assert source == "named_slots"
@@ -360,11 +354,12 @@ def test_people_chart_draws_the_budget_labor_walk(monkeypatch):
                 note = shape.text_frame.text
             if shape.has_chart and shape.name == "people.chart":
                 categories = [str(item) for item in shape.chart.plots[0].categories]
-    assert categories[0].startswith("Hires")
-    assert any(item.startswith("Pay rate") for item in categories)
-    assert any(item.startswith("Other") for item in categories)
-    assert "Commissions are not included" in note
-    assert "$3.34M" in note and "$3.58M" in note
+    assert categories[0].startswith("Heads vs budget")
+    assert categories[1].startswith("Pay rate and mix")
+    assert categories[2].startswith("Taxes and benefits")
+    assert categories[3].startswith("Variable pay")
+    assert all(not item.startswith("Hires") and not item.startswith("Other") for item in categories)
+    assert "$130" in note and "$143" in note
 
 
 def test_mda_deck_fills_named_slots_and_does_not_call_the_model(monkeypatch):

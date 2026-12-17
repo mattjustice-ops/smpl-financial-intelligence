@@ -710,6 +710,35 @@ def budget_labor_walk(db: Session, organization_id: uuid.UUID, as_of_period: str
     return None
 
 
+def labor_mix(db: Session, organization_id: uuid.UUID, as_of_period: str) -> dict[str, Any] | None:
+    """Salaries, taxes and benefits, and bonus by department, actual and budget.
+
+    The same GL split the board uses. Commissions stay out. Missing either side
+    leaves the people chart on its total.
+    """
+    from app.services.workforce.gl_payroll import gl_payroll
+
+    close = period_to_date(as_of_period)
+
+    def side(version: str) -> dict[str, dict[str, float]]:
+        payroll = gl_payroll(db, organization_id, version)
+        out: dict[str, dict[str, float]] = {}
+        for (period, department), gl in payroll.by_department.items():
+            if period != close or not department:
+                continue
+            out[department] = {
+                "salaries": float(gl.wages + gl.labor),
+                "taxes_benefits": float(gl.benefits),
+                "variable": float(gl.bonus),
+            }
+        return out
+
+    actual, budget = side("Actual"), side("Budget")
+    if not actual or not budget:
+        return None
+    return {"actual": actual, "budget": budget}
+
+
 def _load_register(db: Session, organization_id: uuid.UUID) -> list[dict[str, Any]]:
     table = REGISTER_TABLES["Actual"]
     try:
