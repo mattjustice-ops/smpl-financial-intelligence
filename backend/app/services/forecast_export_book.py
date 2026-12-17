@@ -1,0 +1,160 @@
+"""Open-month forecast rows at the grain already loaded in the warehouse.
+
+A new forecast version recalculates statements, cash, headcount, and open reqs.
+Every other forecast table is exported as it stands, for months after the close.
+Months the loaded book does not cover stay empty. Nothing is copied forward.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+_NAME = re.compile(r"^forecast_[a-z0-9_]+$")
+_COLUMN = re.compile(r"^[a-z][a-z0-9_]*$")
+
+# Recalculated by the engine. Copying the previous forecast would ignore the new close.
+ENGINE_OWNED = frozenset(
+    {
+        "forecast_mrr_waterfall",
+        "forecast_income_statement",
+        "forecast_cash_flow_statement",
+        "forecast_balance_sheet",
+        "forecast_bookings_summary",
+        "forecast_cash_flow_bridge",
+        "forecast_headcount_plan_upload",
+        "forecast_open_requisitions",
+    }
+)
+
+# The engine also emits these, but thinner than the loaded book. The book wins.
+CARRY_OVER_ENGINE = frozenset(
+    {
+        "forecast_opportunities",
+        "forecast_marketing_pipeline",
+        "forecast_pipeline_waterfall",
+    }
+)
+
+_SKIP_EXACT = frozenset(
+    {
+        "forecast_versions",
+        "forecast_file_manifest",
+        "forecast_data_dictionary",
+        "forecast_dataset_summary",
+    }
+)
+
+_OMIT_COLUMNS = frozenset({"created_at", "updated_at"})
+
+
+def is_export_table(name: str) -> bool:
+    if not _NAME.match(name or ""):
+        return False
+    if name in ENGINE_OWNED or name in _SKIP_EXACT:
+        return False
+    if "validation" in name:
+        return False
+    return True
+
+
+def period_column(columns: set[str]) -> str | None:
+    if "forecast_period" in columns:
+        return "forecast_period"
+    if "period" in columns:
+        return "period"
+    return None
+
+
+def month_key(value: Any) -> str | None:
+    if value is None:
+        return None
+    text_value = str(value).strip()
+    if len(text_value) < 7 or text_value[4] != "-":
+        return None
+    return text_value[:7]
+
+
+def row_is_open(value: Any, as_of: str) -> bool:
+    month = month_key(value)
+    return bool(month and month > as_of)
+
+
+def _cell(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    return value
+
+
+def load_forecast_export_book(
+    db: Session,
+    organization_id: uuid.UUID,
+    as_of: str,
+) -> dict[str, list[dict[str, Any]]]:
+    """Forecast tables for months after ``as_of``, one list of rows per table.
+
+    A table with no period column is included whole (chart, customers, reps).
+    A monthly table contributes only months after the close.
+    """
+    names = db.execute(
+        text(
+            """
+            select table_name
+            from information_schema.tables
+            where table_schema = 'public' and table_name like 'forecast_%'
+            order by table_name
+            """
+        )
+    ).scalars().all()
+    org = str(organization_id)
+    book: dict[str, list[dict[str, Any]]] = {}
+    for name in names:
+        if not is_export_table(str(name)):
+            continue
+        columns = [
+            str(col)
+            for col in db.execute(
+                text(
+                    """
+                    select column_name
+                    from information_schema.columns
+                    where table_schema = 'public' and table_name = :name
+                    order by ordinal_position
+                    """
+                ),
+                {"name": name},
+            ).scalars().all()
+            if _COLUMN.match(str(col))
+        ]
+        if "organization_id" not in columns:
+            continue
+        keep = [col for col in columns if col not in _OMIT_COLUMNS]
+        when = period_column(set(keep))
+        selected = ", ".join(f'"{col}"' for col in keep)
+        rows = db.execute(
+            text(f'select {selected} from "{name}" where organization_id = :org'),
+            {"org": org},
+        ).mappings().all()
+        out: list[dict[str, Any]] = []
+        for raw in rows:
+            item = {col: _cell(raw[col]) for col in keep}
+            if when is not None and not row_is_open(item.get(when), as_of):
+                continue
+            out.append(item)
+        if out:
+            book[str(name)] = out
+    return book

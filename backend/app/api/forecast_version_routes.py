@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.schemas.forecast_version import ForecastDraftCreate, ForecastPromoteResponse, ForecastVersionOut
+from app.services.forecast_export_book import load_forecast_export_book
 from app.services.forecast_version_service import (
     list_forecast_versions,
     promote_forecast_version,
@@ -25,6 +27,19 @@ def get_forecast_versions(
 ) -> list[ForecastVersionOut]:
     versions = list_forecast_versions(db, organization_id)
     return [ForecastVersionOut.model_validate(v) for v in versions]
+
+
+@forecast_versions_router.get("/export-book")
+def get_forecast_export_book(
+    organization_id: uuid.UUID,
+    as_of: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Open months of the loaded forecast book, at the columns those tables have now."""
+    if not re.fullmatch(r"\d{4}-\d{2}", as_of or ""):
+        raise HTTPException(status_code=400, detail="as_of must be YYYY-MM")
+    tables = load_forecast_export_book(db, organization_id, as_of)
+    return {"as_of": as_of, "tables": tables}
 
 
 @forecast_versions_router.post("/draft", response_model=ForecastVersionOut)
