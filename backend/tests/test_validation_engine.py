@@ -328,6 +328,41 @@ def test_a_saved_map_stays_mapped_on_a_later_month(monkeypatch: pytest.MonkeyPat
     assert status["mapping_material_open_count"] == 0
 
 
+def test_an_open_stock_comp_row_drops_when_the_books_already_place_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from decimal import Decimal
+
+    org_id = uuid.uuid4()
+    blob = _blob(
+        {
+            "mapping_queue": [
+                {
+                    "account_id": "5040",
+                    "account_number": "5040",
+                    "name": "Stock-Based Compensation COGS",
+                    "amount": 7730.0,
+                    "status": "open",
+                    "reason": "noncash_in_cash_bucket",
+                    "statement_hint": "exclude",
+                }
+            ]
+        }
+    )
+    db = _db_with_blob(blob)
+    monkeypatch.setattr(
+        "app.services.warehouse.cash_bridge_residual.read_bridge_residual",
+        lambda *_a, **_k: Decimal("15858.12"),
+    )
+    monkeypatch.setattr(
+        "app.services.warehouse.cash_bridge_residual.cash_bridge_mapping_candidates",
+        lambda *_a, **_k: [],
+    )
+    status = ve.get_validation_status(db, org_id, "2026-08")
+    assert status["mapping_queue"] == []
+    assert status["mapping_material_open_count"] == 0
+
+
 def test_mapping_saves_the_account_and_does_not_build(monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(

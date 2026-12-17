@@ -450,6 +450,21 @@ def _merge_cash_bridge_candidates(
     candidates = cash_bridge_mapping_candidates(
         db, organization_id, as_of_period, residual=residual
     )
+    candidate_ids = {str(item.get("account_id") or "") for item in candidates}
+    kept: list = []
+    for prior in existing:
+        key = str(prior.get("account_id") or prior.get("account_number") or "")
+        # An open cash-bridge ask that the books already place is no longer a question.
+        if (
+            prior.get("status") == "open"
+            and str(prior.get("reason") or "")
+            in {"noncash_in_cash_bucket", "unbucketed_gl", "other_pnl"}
+            and key not in candidate_ids
+        ):
+            changed = True
+            continue
+        kept.append(prior)
+    existing = kept
     by_id = {
         str(q.get("account_id") or q.get("account_number") or ""): q for q in existing
     }
