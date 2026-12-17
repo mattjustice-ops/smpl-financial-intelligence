@@ -71,6 +71,7 @@ Import only saves the files or loads data. Table Update is the step that builds 
 | P26 | **Commentary: one section, one subject, one dollar voice.** The opening is one paragraph. ARR stays with ARR. Named dollars foot. Do not repeat a fact in a second section or a second format (`$11.07M` and `$11.07m` are not both allowed in one discussion). |
 | P27 | **Our goal is standardization. Not making things work with new sources and pasting over old ones. We need to find the key/core data that we can run our platform on.** We cannot switch sources on a monthly basis, pull from another location to make one of our tabs work. |
 | P28 | **One source, the same fields, every month.** Headcount actuals are the payroll register: the people, every closed month. Budget headcount is the budget employee file and the budget headcount plan. Forecast headcount is the forecast employee file and the forecast headcount plan. Payroll dollars are the GL, every month. A column that is filled for one month is not a source for that column. |
+| P29 | **If it is not what we want, we do not build it and we do not suggest it.** The chart, the table, and the sentence are one comparison. When they are not, stop and name the comparison. A pull request is only for a result we would stand behind in review. |
 
 ---
 
@@ -98,6 +99,7 @@ Import only saves the files or loads data. Table Update is the step that builds 
 | G18 | Give one month its own actuals method, or fill a zero from a side file | Same classification as every other month. Record the break in `OPEN_ITEMS.md`. |
 | G19 | Restate a fact in a second commentary section, or in a second dollar format | One section, one subject, one voice. |
 | G20 | Use a file because one month on it is complete, and leave the other months blank or fill them from somewhere else | The source has to carry the same fields every month. Headcount actuals stay on the payroll register. Payroll dollars stay on the GL. A month missing those fields is a missing load in `OPEN_ITEMS.md`. |
+| G21 | Build or suggest a comparison we would not want to review | Stop. Name the comparison first. The people chart is one labor walk from budget to actual (`OPEN_ITEMS.md` D24). Do not put a different walk in the pull request and then decide it was the wrong one. |
 
 ---
 
