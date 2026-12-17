@@ -128,6 +128,30 @@ def test_a_mapped_account_is_not_asked_again(monkeypatch: pytest.MonkeyPatch) ->
     assert [row["account_number"] for row in found] == []
 
 
+def test_cost_of_revenue_stock_comp_is_not_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    residual = Decimal("15858.12")
+    rows = [
+        {
+            "account_number": "5040",
+            "account_name": "Stock-Based Compensation COGS",
+            "account_group": "COGS",
+            "expense_type": "Stock-Based Compensation",
+            "statement": "Income Statement",
+            "statement_category": "Cost of Revenue",
+            "category": "Cost of Revenue",
+            "department": "Customer Success",
+            "amount": Decimal("47646.66"),
+        }
+    ]
+    db = MagicMock()
+    db.execute.return_value.mappings.return_value.all.return_value = rows
+    monkeypatch.setattr(residual_mod, "load_account_maps", lambda *_a, **_k: {})
+    found = residual_mod.cash_bridge_mapping_candidates(
+        db, MagicMock(), "2026-08", residual=residual
+    )
+    assert [row["account_number"] for row in found] == []
+
+
 def test_footed_sbc_and_single_tieout_bridge_math() -> None:
     """Optional arithmetic: balanced SBC + one tieout → residual can reach 0.
 

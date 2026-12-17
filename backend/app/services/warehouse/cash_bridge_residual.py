@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.services.dashboard.query_utils import table_exists
 from app.services.reporting.account_maps import APPLY_LINES, load_account_maps
+from app.services.reporting.gl_income_statement import classify_gl_line
 from app.services.reporting.gl_one_book import ONE_BOOK_SQL
 from app.services.warehouse.compile_schedules import (
     NONCASH_ACCOUNT_TOKENS,
@@ -322,13 +323,16 @@ def cash_bridge_mapping_candidates(
                    coalesce(account_group, '') as account_group,
                    coalesce(expense_type, '') as expense_type,
                    coalesce(statement, '') as statement,
+                   coalesce(statement_category, '') as statement_category,
+                   coalesce(category, '') as category,
+                   coalesce(department, '') as department,
                    sum(cast(amount as numeric)) as amount
             from gl_actuals
             where organization_id = :org
               and lower(version) = 'actual'
               and to_char(period, 'YYYY-MM') = :period
               and {ONE_BOOK_SQL}
-            group by 1, 2, 3, 4, 5
+            group by 1, 2, 3, 4, 5, 6, 7, 8
             having abs(sum(cast(amount as numeric))) > 0.005
             """
         ),
@@ -343,6 +347,20 @@ def cash_bridge_mapping_candidates(
         saved = (maps.get(account) or "").strip().lower()
         # A map is for the account, not for one month. A later load must not ask again.
         if saved in APPLY_LINES:
+            continue
+        # The file already places this account on a statement line. Do not ask again.
+        placed = classify_gl_line(
+            {
+                "statement": raw.get("statement"),
+                "statement_category": raw.get("statement_category"),
+                "category": raw.get("category"),
+                "account_group": raw.get("account_group"),
+                "expense_type": raw.get("expense_type"),
+                "department": raw.get("department"),
+                "account_name": raw.get("account_name"),
+            }
+        )
+        if placed not in (None, "", "unmapped"):
             continue
         name = str(raw["account_name"] or "")
         group = str(raw["account_group"] or "")
