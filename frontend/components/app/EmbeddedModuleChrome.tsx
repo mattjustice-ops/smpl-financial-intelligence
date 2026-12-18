@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { useEffect, useRef } from "react";
 
+import { EngineNavRestore } from "@/components/app/PlatformModuleNavLinks";
 import { applyPlatformSkin, hydratePlatformSkin } from "@/components/app/PlatformSkinSelect";
 import { useActiveOrganization } from "@/hooks/useActiveOrganization";
 import { useEntitlements } from "@/hooks/useEntitlements";
@@ -94,25 +95,28 @@ export function EmbeddedModuleChrome({
 
   return (
     <div className="embedded-module">
-      <header className="embedded-module__bar">
-        <span className="embedded-module__title">
-          {moduleTitle}
-          {!loading ? (
-            <>
-              {" "}
-              · <strong>{orgName}</strong> · <strong>{planLabel}</strong>
-            </>
-          ) : (
-            " · Loading…"
-          )}
-        </span>
-        <div className="embedded-module__bar-right">
-          {links ? <div className="embedded-module__links">{links}</div> : null}
-          {trailing}
+      {links}
+      <div className="embedded-module__main">
+        <header className="embedded-module__bar">
+          <span className="embedded-module__title">
+            {moduleTitle}
+            {!loading ? (
+              <>
+                {" "}
+                · <strong>{orgName}</strong> · <strong>{planLabel}</strong>
+              </>
+            ) : (
+              " · Loading…"
+            )}
+          </span>
+          <div className="embedded-module__bar-right">
+            {links ? <EngineNavRestore /> : null}
+            {trailing}
+          </div>
+        </header>
+        <div className="embedded-module__body" ref={bodyRef}>
+          {children}
         </div>
-      </header>
-      <div className="embedded-module__body" ref={bodyRef}>
-        {children}
       </div>
     </div>
   );
