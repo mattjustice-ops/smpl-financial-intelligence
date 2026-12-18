@@ -10811,11 +10811,13 @@ if(getCloseMonth()) updLabels();
     const asOf=getCloseMonth();
     const savedPacket=typeof window.buildForecastAssurancePacket==='function'?window.buildForecastAssurancePacket():null;
     const engineTables=typeof buildForecastTableRows==='function'?buildForecastTableRows(res,lv,vid,orgId,asOf):{};
+    if (openDraft) fcPaintScreenNote('Saving updates to "' + name + '"…');
     let book;
     try {
       book = await loadForecastExportBook(orgId, asOf);
     } catch (e) {
       alert('The forecast export book did not load. Nothing was saved, so the current forecast files stay as they are.\n\n' + (e && e.message ? e.message : e));
+      if (openDraft) fcPaintScreenNote('Could not update "' + name + '". Nothing was saved. Not loaded into the warehouse.');
       return;
     }
     const packed = applyForecastExportBook(engineTables, book);
@@ -10833,9 +10835,26 @@ if(getCloseMonth()) updLabels();
     const draftRes=await fetch('/api/v1/forecast/versions/draft?organization_id='+encodeURIComponent(orgId),{
       method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
     });
-    if(!draftRes.ok){alert('Draft save failed: '+await draftRes.text());return;}
+    if(!draftRes.ok){
+      alert('Draft save failed: '+await draftRes.text());
+      if (openDraft) fcPaintScreenNote('Could not update "' + name + '". Nothing was saved. Not loaded into the warehouse.');
+      return;
+    }
     const draft=await draftRes.json();
     if (savedPacket) fcSavePaBinding(draft.id, savedPacket, orgId);
+    if (openDraft) {
+      window._fcScreenVersion = {
+        id: String(draft.id),
+        name: draft.version_name || name,
+        status: 'draft',
+        levers: lv,
+        byPeriod: {},
+        statements: false,
+      };
+      const updatedLine = 'Updated "' + (draft.version_name || name) + '". This is the same draft. The board still reads the forecast already in use.';
+      fcPaintScreenNote(updatedLine);
+      alert(updatedLine);
+    }
     let fileNote = '';
     if(status==='final'){
       if (typeof downloadForecastZip === 'function') {
@@ -10870,15 +10889,6 @@ if(getCloseMonth()) updLabels();
       await smplHydrate();
       if(typeof showTab==='function') showTab('versions',null);
     } else if (openDraft) {
-      window._fcScreenVersion = {
-        id: String(draft.id),
-        name: draft.version_name || name,
-        status: 'draft',
-        levers: lv,
-        byPeriod: {},
-        statements: false,
-      };
-      fcPaintScreenNote('Saved updates to "' + (draft.version_name || name) + '". This is the same draft. Not loaded into the warehouse.');
       markScenarioDirty();
       refresh({ skipDirty: true });
     } else {

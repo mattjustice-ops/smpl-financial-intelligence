@@ -103,6 +103,10 @@ const unpacked = sandbox.readStoredZip(zip);
 const checks = [];
 const check = (label, ok) => checks.push([label, !!ok]);
 check("canonical forecast page matches public", canonical === html);
+check("updating the open draft tells the user it was updated",
+  html.includes("Saving updates to \"' + name + '\"") &&
+  html.includes("Updated \"' + (draft.version_name || name) + '\". This is the same draft. The board still reads the forecast already in use.") &&
+  html.includes("alert(updatedLine)"));
 check("save loads the export book before it writes the version",
   html.includes("async function loadForecastExportBook(") &&
   html.includes("function applyForecastExportBook(") &&
