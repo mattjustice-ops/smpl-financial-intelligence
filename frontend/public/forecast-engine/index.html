@@ -999,7 +999,15 @@ var _fcFinFx=null;
 var _scenarioDirty=false;
 function invalidateCfsChain(){_cfsChainCache=null;}
 var _fcPlCache=null;
-function markScenarioDirty(){_scenarioDirty=true;_resultsCache=null;_fcPlCache=null;_fcRevBridge=null;_fcFinFx=null;invalidateCfsChain();}
+function markScenarioDirty(){
+  if (!window._fcSnapshotLock && window._fcScreenVersion && window._fcScreenVersion.statements) {
+    window._fcScreenVersion.statements = false;
+    if (window._fcScreenVersion.status === 'draft' && typeof fcPaintScreenNote === 'function') {
+      fcPaintScreenNote('Editing "' + window._fcScreenVersion.name + '". Save updates to this draft to keep them. Not loaded into the warehouse.');
+    }
+  }
+  _scenarioDirty=true;_resultsCache=null;_fcPlCache=null;_fcRevBridge=null;_fcFinFx=null;invalidateCfsChain();
+}
 
 function getCfsChain(){
   if(_cfsChainCache) return _cfsChainCache;
@@ -10348,12 +10356,17 @@ window.importForecastExport = async function(input) {
 
 /** Saved versions come from the server (GET /forecast/versions); save / promote is window.saveVersion. */
 function renderVersions(area){
+  const openDraft = window._fcScreenVersion && window._fcScreenVersion.status === 'draft';
+  const saveButtons = openDraft
+    ? `<button type="button" class="act-btn outline" onclick="saveVersion('draft', { updateOpen: true })">Save updates to this draft</button>
+       <button type="button" class="act-btn outline" onclick="saveVersion('draft')">Save as a new draft</button>`
+    : `<button type="button" class="act-btn outline" onclick="saveVersion('draft')">Save working draft</button>`;
   area.innerHTML=`<div class="slide">
     <div class="slide-title">Version Management</div>
-    <div class="slide-sub">Save a draft to keep a named copy. Show in engine opens that copy on this screen and names it. It does not load the warehouse. Show the forecast in use returns to the book already loaded. Export downloads the zip. Load into warehouse is what the board and reporting then read.</div>
+    <div class="slide-sub">Save a draft to keep a named copy. Show in engine opens that copy on this screen and names it. It does not load the warehouse. Save updates to this draft writes over the draft you are showing. Save as a new draft keeps a separate copy. Show the forecast in use returns to the book already loaded.</div>
     <div style="display:flex;gap:10px;margin-bottom:16px;align-items:center;flex-wrap:wrap">
       <button type="button" class="act-btn outline" onclick="fcShowLoadedForecast()">Show the forecast in use</button>
-      <button class="act-btn outline" onclick="saveVersion('draft')">Save working draft</button>
+      ${saveButtons}
       <button class="act-btn success" onclick="saveVersion('final')">\u2713 Load current plan into warehouse</button>
       <button class="act-btn" onclick="document.getElementById('fcImportFile').click()">Import an export</button>
       <input id="fcImportFile" type="file" accept=".zip,application/zip" style="display:none" onchange="importForecastExport(this)">
@@ -10530,8 +10543,10 @@ function fcPaintScreenNote(text){
   if (!note) return;
   if (!text) { note.hidden = true; note.innerHTML = ''; return; }
   const esc = function(t){ return String(t).replace(/[&<>]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c]; }); };
+  const openDraft = window._fcScreenVersion && window._fcScreenVersion.status === 'draft';
+  const save = openDraft ? '<button type="button" class="act-btn" onclick="saveVersion(\'draft\', { updateOpen: true })">Save updates to this draft</button>' : '';
   note.hidden = false;
-  note.innerHTML = '<span>' + esc(text) + '</span><button type="button" class="act-btn" onclick="fcShowLoadedForecast()">Show the forecast in use</button>';
+  note.innerHTML = '<span>' + esc(text) + '</span>' + save + '<button type="button" class="act-btn" onclick="fcShowLoadedForecast()">Show the forecast in use</button>';
 }
 function fcShowLoadedForecast(){
   window._fcScreenVersion = null;
@@ -10596,7 +10611,9 @@ async function fcShowForecastVersion(id){
       const lbl = document.getElementById('hzLabel');
       if (lbl) lbl.textContent = HORIZON[packet.horizon].label;
     }
+    window._fcSnapshotLock = true;
     markScenarioDirty();
+    window._fcSnapshotLock = false;
     const periodNote = fcScreenPeriodSentence(packet && packet.horizon);
     if (statements) {
       fcPaintScreenNote('Showing "' + label + '". ' + periodNote + ' These are the saved statements. They are not loaded into the warehouse.');
@@ -10731,7 +10748,8 @@ if(getCloseMonth()) updLabels();
     } catch (e) { /* the response is already text */ }
     return raw.length > 400 ? raw.slice(0, 400) : raw;
   }
-  window.saveVersion=async function(status){
+  window.saveVersion=async function(status, opts){
+    opts = opts || {};
     const orgId=await smplOrgId();
     if(!orgId){alert('Sign in to save forecast versions.');return;}
     if (status === 'final' && window.SMPLProvenance && typeof window.SMPLProvenance.gatePublish === 'function') {
@@ -10751,7 +10769,16 @@ if(getCloseMonth()) updLabels();
     }
     const res=getResults();
     const lv=getLevers();
-    const name=prompt('Name this '+(status==='final'?'FINAL':'draft')+' version:','Forecast '+new Date().toLocaleDateString());
+    const openDraft = opts.updateOpen && window._fcScreenVersion && window._fcScreenVersion.status === 'draft'
+      ? window._fcScreenVersion
+      : null;
+    if (opts.updateOpen && !openDraft) {
+      alert('Show a draft in the engine before saving updates to it. Save as a new draft still makes a separate copy.');
+      return;
+    }
+    const name = openDraft
+      ? openDraft.name
+      : prompt('Name this '+(status==='final'?'FINAL':'draft')+' version:','Forecast '+new Date().toLocaleDateString());
     if(!name) return;
     const vid='V'+Date.now();
     const asOf=getCloseMonth();
@@ -10775,6 +10802,7 @@ if(getCloseMonth()) updLabels();
       results:{engine:res},
       tables:tables
     };
+    if (openDraft) body.version_id = openDraft.id;
     const draftRes=await fetch('/api/v1/forecast/versions/draft?organization_id='+encodeURIComponent(orgId),{
       method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
     });
@@ -10813,10 +10841,23 @@ if(getCloseMonth()) updLabels();
     if(status==='final'){
       alert('Loaded into the warehouse. The board, reporting, and this screen read "'+name+'".'+fileNote+paNote);
       await smplHydrate();
+      if(typeof showTab==='function') showTab('versions',null);
+    } else if (openDraft) {
+      window._fcScreenVersion = {
+        id: String(draft.id),
+        name: draft.version_name || name,
+        status: 'draft',
+        levers: lv,
+        byPeriod: {},
+        statements: false,
+      };
+      fcPaintScreenNote('Saved updates to "' + (draft.version_name || name) + '". This is the same draft. Not loaded into the warehouse.');
+      markScenarioDirty();
+      refresh({ skipDirty: true });
     } else {
       alert('Draft saved. The board still reads the current forecast. Export is on this version in the list.'+fileNote+paNote);
+      if(typeof showTab==='function') showTab('versions',null);
     }
-    if(typeof showTab==='function') showTab('versions',null);
   };
   window.SMPL_ON_ORG_READY=function(){
     window._fcDropScreenOnHydrate = true;

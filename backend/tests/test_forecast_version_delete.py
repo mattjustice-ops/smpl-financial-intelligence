@@ -7,13 +7,13 @@ from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.db.base import Base
 from app.models.forecast_version import ForecastVersion
 from app.models.organization import Organization
-from app.services.forecast_version_service import delete_forecast_version
+from app.services.forecast_version_service import delete_forecast_version, save_forecast_draft
 
 
 @pytest.fixture()
@@ -102,6 +102,77 @@ def test_delete_removes_a_draft_and_leaves_the_loaded_forecast(db_session, monke
     assert kept is not None and kept.version_name == "Loaded forecast"
     org = db_session.get(Organization, org_id)
     assert org.active_forecast_version_id == active_id
+
+
+def test_resave_updates_the_same_draft(db_session, monkeypatch) -> None:
+    org_id = uuid.uuid4()
+    draft_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    db_session.add(
+        Organization(
+            id=org_id,
+            name="Version Co",
+            status="active",
+            plan="growth",
+            close_month="2026-09",
+        )
+    )
+    db_session.add(
+        ForecastVersion(
+            id=draft_id,
+            organization_id=org_id,
+            version_name="Yesterday draft",
+            status="draft",
+            as_of_period="2026-09",
+            horizon="9p3",
+            levers={"nb": 1},
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    db_session.commit()
+    _allow_delete(monkeypatch)
+
+    saved = save_forecast_draft(
+        db_session,
+        org_id,
+        version_name="Yesterday draft",
+        as_of_period="2026-09",
+        horizon="9p3",
+        levers={"nb": 1.1},
+        tables={"forecast_income_statement": [{"period": "2026-10", "revenue": 5}]},
+        version_id=draft_id,
+    )
+
+    assert saved.id == draft_id
+    assert saved.levers == {"nb": 1.1}
+    rows = list(
+        db_session.scalars(select(ForecastVersion).where(ForecastVersion.organization_id == org_id)).all()
+    )
+    assert len(rows) == 1
+    assert rows[0].results["tables"]["forecast_income_statement"][0]["revenue"] == 5
+
+
+def test_resave_refuses_a_final(db_session, monkeypatch) -> None:
+    org_id, _draft_id, active_id = _org_with_versions(db_session)
+    org = db_session.get(Organization, org_id)
+    org.close_month = "2026-09"
+    db_session.commit()
+    _allow_delete(monkeypatch)
+
+    with pytest.raises(HTTPException) as raised:
+        save_forecast_draft(
+            db_session,
+            org_id,
+            version_name="Loaded forecast",
+            as_of_period="2026-09",
+            levers={"nb": 1.2},
+            version_id=active_id,
+        )
+
+    assert raised.value.status_code == 409
+    kept = db_session.get(ForecastVersion, active_id)
+    assert kept.version_name == "Loaded forecast"
 
 
 def test_delete_refuses_the_forecast_in_use(db_session, monkeypatch) -> None:
