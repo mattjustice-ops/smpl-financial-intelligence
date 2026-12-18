@@ -1015,9 +1015,143 @@ body {
 .embedded-module {
   height: 100vh;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   background: var(--bg);
   color: var(--text);
+}
+
+.embedded-module__main {
+  flex: 1;
+  min-width: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.engine-nav {
+  width: 228px;
+  flex: none;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border-right: 0.5px solid var(--border);
+  color: var(--muted);
+}
+
+.engine-nav--icons {
+  width: 76px;
+}
+
+.engine-nav__mark {
+  padding: 16px 16px 8px;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  color: var(--text);
+}
+
+.engine-nav--icons .engine-nav__mark {
+  padding: 16px 0 8px;
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.engine-nav__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+}
+
+.engine-nav__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.engine-nav--icons .engine-nav__item {
+  justify-content: center;
+}
+
+.engine-nav__item:hover {
+  color: var(--text);
+  background: var(--panel);
+}
+
+.engine-nav__item.is-active {
+  color: var(--accent);
+}
+
+.engine-nav svg {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.engine-nav__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.engine-nav__foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 8px 16px;
+  border-top: 0.5px solid var(--border);
+}
+
+.engine-nav__width {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+
+.engine-nav--icons .engine-nav__width {
+  text-align: center;
+  font-size: 10px;
+  padding: 6px 2px;
+}
+
+.engine-nav__width:hover {
+  color: var(--text);
+}
+
+.engine-nav__show {
+  border: 0.5px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  border-radius: 20px;
+  padding: 5px 10px;
+  cursor: pointer;
 }
 
 .embedded-module__bar {
