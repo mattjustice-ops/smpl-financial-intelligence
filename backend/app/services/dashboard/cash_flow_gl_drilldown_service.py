@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import re
 import uuid
+from collections.abc import Callable
+from contextvars import ContextVar, Token
 from datetime import date
 from decimal import Decimal
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.services.dashboard.query_utils import fetch_table_rows, table_exists, value_any
+from app.services.dashboard.query_utils import _table_columns, table_exists, value_any
 from app.services.dashboard.schemas import CashFlowDrilldownLine, CashFlowDrilldownResponse
 from app.services.management_pl.gl_hierarchy import GlEntry, classify_raw_gl_row, resolve_section_and_group
-from app.services.management_pl.service import _gl_version_label, _load_gl_raw
+from app.services.management_pl.service import _gl_version_label
 from app.services.reporting.period_utils import combined_scenario_for_period, to_period
 from app.services.reporting.validation_service import ValidationCheck, compare_values
 from app.services.workforce import integration
@@ -30,6 +34,31 @@ CASH_DRILLDOWN_TYPES = frozenset(
 )
 
 CASH_BALANCE_TYPES = frozenset({"beginning_cash", "ending_cash"})
+
+_cash_count_note: ContextVar[Callable[[str], None] | None] = ContextVar(
+    "cash_count_note", default=None
+)
+
+
+def bind_cash_count_note(fn: Callable[[str], None]) -> Token[Callable[[str], None] | None]:
+    return _cash_count_note.set(fn)
+
+
+def reset_cash_count_note(token: Token[Callable[[str], None] | None]) -> None:
+    _cash_count_note.reset(token)
+
+
+def note_freeze_step(message: str) -> None:
+    """Tell the close screen which month is being counted. No-op outside a freeze."""
+    fn = _cash_count_note.get()
+    if fn is not None:
+        fn(message)
+
+
+def _month_title(period: str) -> str:
+    key = to_period(period)
+    year, month = int(key[:4]), int(key[5:7])
+    return date(year, month, 1).strftime("%B %Y")
 
 VENDOR_GROUP_KEYWORDS = (
     "software",
@@ -122,6 +151,44 @@ def _signed_line_amount(waterfall_type: str, amount: Decimal) -> Decimal:
     return -abs(amount)
 
 
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _month_predicate(columns: set[str], fields: tuple[str, ...]) -> str | None:
+    """SQL for the first non-empty date among fields, compared as YYYY-MM."""
+    present = [field for field in fields if field in columns and _IDENT.match(field)]
+    if not present:
+        return None
+    expr = "''"
+    for field in reversed(present):
+        cast = f"cast({field} as text)"
+        expr = (
+            f"case when {field} is not null and trim({cast}) <> '' "
+            f"then substr({cast}, 1, 7) else {expr} end"
+        )
+    return f"({expr}) = :period"
+
+
+def _rows_for_month(
+    session: Session,
+    table: str,
+    organization_id: uuid.UUID,
+    period: str,
+    fields: tuple[str, ...],
+) -> list[dict]:
+    """Rows for one month. A later cell reads the table again, so a new load is visible."""
+    if not _IDENT.match(table) or not table_exists(session, table):
+        return []
+    predicate = _month_predicate(_table_columns(session, table), fields)
+    if predicate is None:
+        return []
+    rows = session.execute(
+        text(f'select * from "{table}" where organization_id = :oid and {predicate}'),
+        {"oid": str(organization_id), "period": to_period(period)},
+    ).mappings()
+    return [dict(row) for row in rows]
+
+
 def _load_gl_entries_for_cell(
     session: Session,
     organization_id: uuid.UUID,
@@ -130,12 +197,9 @@ def _load_gl_entries_for_cell(
     source_scenario: str,
 ) -> list[tuple[GlEntry, dict]]:
     matched: list[tuple[GlEntry, dict]] = []
-    for raw in _load_gl_raw(session, organization_id):
+    for raw in _rows_for_month(session, "gl_actuals", organization_id, period, ("period",)):
         version = _gl_version_label(raw, default=source_scenario)
         if version.lower() != source_scenario.lower():
-            continue
-        period_key = to_period(str(raw.get("period") or ""))
-        if period_key != period:
             continue
         entry = classify_raw_gl_row({**dict(raw), "version": version})
         if entry:
@@ -152,10 +216,9 @@ def _invoice_collection_lines(
     if not table_exists(session, "actual_invoices"):
         return []
     lines: list[CashFlowDrilldownLine] = []
-    for raw in fetch_table_rows(session, "actual_invoices", organization_id):
-        invoice_period = to_period(str(raw.get("invoice_period") or raw.get("period") or ""))
-        if invoice_period != period:
-            continue
+    for raw in _rows_for_month(
+        session, "actual_invoices", organization_id, period, ("invoice_period", "period")
+    ):
         if str(raw.get("payment_status") or "").lower() != "paid":
             continue
         amount = value_any(raw, "invoice_amount", "amount")
@@ -199,9 +262,7 @@ def _commission_cash_lines(
         table = f"{prefix}{suffix}"
         if not table_exists(session, table):
             continue
-        for raw in fetch_table_rows(session, table, organization_id):
-            if to_period(str(raw.get("period") or "")) != period:
-                continue
+        for raw in _rows_for_month(session, table, organization_id, period, ("period",)):
             amount = value_any(raw, "commission_amount")
             if amount == 0:
                 continue
@@ -223,9 +284,7 @@ def _commission_cash_lines(
             )
     schedule = f"{prefix}{COMMISSION_SCHEDULE_SUFFIX}"
     if table_exists(session, schedule):
-        for raw in fetch_table_rows(session, schedule, organization_id):
-            if to_period(str(raw.get("period") or "")) != period:
-                continue
+        for raw in _rows_for_month(session, schedule, organization_id, period, ("period",)):
             plan = str(raw.get("plan_id") or "").strip()
             amount = value_any(raw, "commission_payout")
             if amount == 0 or plan in covered:
@@ -262,10 +321,9 @@ def _vendor_payment_lines(
     if not table_exists(session, table):
         return []
     lines: list[CashFlowDrilldownLine] = []
-    for raw in fetch_table_rows(session, table, organization_id):
-        paid = str(raw.get("payment_date") or raw.get("period") or "")
-        if not paid or to_period(paid) != period:
-            continue
+    for raw in _rows_for_month(
+        session, table, organization_id, period, ("payment_date", "period")
+    ):
         amount = value_any(raw, "amount")
         if amount == 0:
             continue
@@ -309,18 +367,12 @@ def _late_payment_message(lines: list[CashFlowDrilldownLine], period: str) -> st
     )
 
 
-def _gl_lines_for_type(
-    session: Session,
-    organization_id: uuid.UUID,
-    *,
-    period: str,
-    source_scenario: str,
+def _gl_lines_from_entries(
+    entries: list[tuple[GlEntry, dict]],
     waterfall_type: str,
 ) -> list[CashFlowDrilldownLine]:
     lines: list[CashFlowDrilldownLine] = []
-    for entry, raw in _load_gl_entries_for_cell(
-        session, organization_id, period=period, source_scenario=source_scenario
-    ):
+    for entry, raw in entries:
         if not gl_entry_matches(waterfall_type, entry, raw):
             continue
         commission = waterfall_type == "commission_cash_out"
@@ -342,6 +394,58 @@ def _gl_lines_for_type(
     return lines
 
 
+def _lines_for_type(
+    waterfall_type: str,
+    *,
+    invoices: list[CashFlowDrilldownLine],
+    payouts: list[CashFlowDrilldownLine],
+    payments: list[CashFlowDrilldownLine],
+    entries: list[tuple[GlEntry, dict]],
+) -> list[CashFlowDrilldownLine]:
+    if waterfall_type == "cash_collections" and invoices:
+        return invoices
+    if waterfall_type == "commission_cash_out" and payouts:
+        return payouts
+    if waterfall_type == "vendor_cash_out" and payments:
+        return payments
+    return _gl_lines_from_entries(entries, waterfall_type)
+
+
+def cash_lines_for_month(
+    session: Session,
+    organization_id: uuid.UUID,
+    *,
+    period: str,
+    source_scenario: str,
+) -> dict[str, list[CashFlowDrilldownLine]]:
+    """One read of each source for this month, then every cash line.
+
+    The next month reads again. Nothing is kept for a later month.
+    """
+    invoices = _invoice_collection_lines(session, organization_id, period=period)
+    payouts = _commission_cash_lines(
+        session, organization_id, period=period, source_scenario=source_scenario
+    )
+    payments = _vendor_payment_lines(
+        session, organization_id, period=period, source_scenario=source_scenario
+    )
+    entries = _load_gl_entries_for_cell(
+        session, organization_id, period=period, source_scenario=source_scenario
+    )
+    lines: dict[str, list[CashFlowDrilldownLine]] = {}
+    for waterfall_type in CASH_DRILLDOWN_TYPES:
+        chosen = _lines_for_type(
+            waterfall_type,
+            invoices=invoices,
+            payouts=payouts,
+            payments=payments,
+            entries=entries,
+        )
+        if chosen:
+            lines[waterfall_type] = chosen
+    return lines
+
+
 def cash_flow_drilldown_lines(
     session: Session,
     organization_id: uuid.UUID,
@@ -350,24 +454,34 @@ def cash_flow_drilldown_lines(
     source_scenario: str,
     waterfall_type: str,
 ) -> list[CashFlowDrilldownLine]:
-    if waterfall_type == "cash_collections":
-        invoices = _invoice_collection_lines(session, organization_id, period=period)
-        if invoices:
-            return invoices
-    if waterfall_type == "commission_cash_out":
-        payouts = _commission_cash_lines(session, organization_id, period=period, source_scenario=source_scenario)
-        if payouts:
-            return payouts
-    if waterfall_type == "vendor_cash_out":
-        payments = _vendor_payment_lines(session, organization_id, period=period, source_scenario=source_scenario)
-        if payments:
-            return payments
-    return _gl_lines_for_type(
-        session,
-        organization_id,
-        period=period,
-        source_scenario=source_scenario,
-        waterfall_type=waterfall_type,
+    invoices = (
+        _invoice_collection_lines(session, organization_id, period=period)
+        if waterfall_type == "cash_collections"
+        else []
+    )
+    payouts = (
+        _commission_cash_lines(session, organization_id, period=period, source_scenario=source_scenario)
+        if waterfall_type == "commission_cash_out"
+        else []
+    )
+    payments = (
+        _vendor_payment_lines(session, organization_id, period=period, source_scenario=source_scenario)
+        if waterfall_type == "vendor_cash_out"
+        else []
+    )
+    entries = (
+        []
+        if (invoices or payouts or payments)
+        else _load_gl_entries_for_cell(
+            session, organization_id, period=period, source_scenario=source_scenario
+        )
+    )
+    return _lines_for_type(
+        waterfall_type,
+        invoices=invoices,
+        payouts=payouts,
+        payments=payments,
+        entries=entries,
     )
 
 
@@ -392,14 +506,13 @@ def cash_flow_gl_detail_counts(
             if scenario == "Combined"
             else scenario
         )
-        for waterfall_type in CASH_DRILLDOWN_TYPES:
-            lines = cash_flow_drilldown_lines(
-                session,
-                organization_id,
-                period=period,
-                source_scenario=source_scenario,
-                waterfall_type=waterfall_type,
-            )
+        note_freeze_step(f"Counting {scenario} cash for {_month_title(period)}.")
+        for waterfall_type, lines in cash_lines_for_month(
+            session,
+            organization_id,
+            period=period,
+            source_scenario=source_scenario,
+        ).items():
             if lines:
                 counts[(source_scenario, period, waterfall_type)] = len(lines)
     return counts

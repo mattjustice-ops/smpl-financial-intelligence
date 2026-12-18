@@ -1389,10 +1389,11 @@
             ? "Stale — needs update"
             : "Not built";
     var month = monthTitle(closeMonth());
-    var detail =
-      (st && st.freezeNote) ||
-      rebuild.message ||
-      (failed && rebuild.error) ||
+    var serverLine = rebuild.message || (failed && rebuild.error) || "";
+    var detail = rebuildBusy && serverLine
+      ? serverLine
+      : (st && st.freezeNote) ||
+      serverLine ||
       (rebuildBusy
         ? "Freeze pack is building in the background. You can keep mapping and tying out — this step shows Ready when it finishes."
         : ready
@@ -1436,13 +1437,13 @@
           : "ve-warn";
     var month = monthTitle(closeMonth());
     return '<div class="card-title" style="margin-bottom:12px">Freeze pack</div>' +
-      '<div class="slide-sub" style="margin-top:0">This is the dataset the commentary and the deck read. Prefer starting hydrate from Import when loads are finished; Update dataset stamps a ready pack or joins a build already in progress.</div>' +
+      '<div class="slide-sub" style="margin-top:0">This is the dataset the commentary and the deck read. Prefer starting hydrate from Import when loads are finished. Update dataset stamps a ready pack. Restart dataset stops the run on screen and starts a new pack.</div>' +
       '<div class="card"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
       '<strong class="' + statusClass + '">' + esc(packState.label) + "</strong>" +
       "<strong>" + esc(packState.freezeWhen) + "</strong>" +
       '<button type="button" class="ai-global-btn ve-allow-btn" id="veRefreezeBtn"' +
-      (busy || allowOk ? " disabled" : "") + ">" +
-      (busy ? "Building dataset…" : packState.ready ? "Update dataset" : "Build dataset") +
+      (allowOk ? " disabled" : "") + ">" +
+      (busy ? "Restart dataset" : packState.ready ? "Update dataset" : "Build dataset") +
       "</button></div>" +
       (allowOk ? '<p class="ve-foot" style="margin-top:8px">This month is finalized. Unclose it on Approval before updating the dataset.</p>' : "") +
       (packState.detail ? '<p class="ve-foot" style="margin-top:8px">' + esc(packState.detail) + "</p>" : "") +
@@ -1699,7 +1700,11 @@
       '<div style="margin-top:10px"><button type="button" class="ai-global-btn" id="veHydrateBtn"' +
       (st && (st.importBusy || st.hydrateBusy) ? " disabled" : "") +
       ">" +
-      (st && st.hydrateBusy ? "Starting freeze pack…" : "Done loading — start freeze pack") +
+      (st && freezePackState(st).rebuildBusy
+        ? "Restart freeze pack"
+        : st && st.hydrateBusy
+          ? "Starting freeze pack…"
+          : "Done loading — start freeze pack") +
       "</button></div></div>" +
       '<div class="card" style="margin-top:12px"><div class="card-title">This period</div>' +
       (ledger
@@ -2112,9 +2117,9 @@
       "</span>" +
       (global.SMPL_REPORTING_ENGINE
         ? '<button type="button" class="ai-global-btn ve-allow-btn" id="veRefreezeBtn"' +
-          (ve.freezeBusy || allowOk ? " disabled" : "") +
+          (allowOk ? " disabled" : "") +
           ">" +
-          (ve.freezeBusy ? "Updating the dataset…" : "Update dataset") +
+          (ve.freezeBusy ? "Restart dataset" : "Update dataset") +
           "</button>"
         : '<span class="ve-check-meta" style="margin:0">Update the dataset on Freeze pack.</span>') +
       "</div></div></li>" +
@@ -2196,11 +2201,15 @@
       var hydrateBtn = body.querySelector("#veHydrateBtn");
       if (hydrateBtn) {
         hydrateBtn.onclick = function () {
-          if (st.hydrateBusy || st.importBusy) return;
+          if (st.importBusy) return;
+          var restartingPack = freezePackState(st).rebuildBusy;
+          if (st.hydrateBusy && !restartingPack) return;
           st.hydrateBusy = true;
           st.hydrateNote = {
             ok: "wait",
-            text: "Starting freeze pack hydrate. Step 5 will show Building, then Ready.",
+            text: restartingPack
+              ? "Restarting the freeze pack. This run stops, and a new pack starts."
+              : "Starting freeze pack hydrate. Step 5 will show Building, then Ready.",
           };
           paintValidationPanel(area);
           postRefreeze({ force: true, wait: false })
@@ -2814,12 +2823,14 @@
       var refreezeBtn = body.querySelector("#veRefreezeBtn");
       if (refreezeBtn) {
         refreezeBtn.onclick = function () {
-          if (st.freezeBusy) return;
+          var restarting = freezePackState(st).rebuildBusy || !!st.freezeBusy;
           st.freezeBusy = true;
-          st.freezeNote = "Starting dataset update…";
+          st.freezeNote = restarting
+            ? "Restarting the dataset. This run stops, and a new pack starts."
+            : "Starting dataset update…";
           paintValidationPanel(area);
           var beforeBuilt = st.status && st.status.freeze_built_at;
-          postRefreeze()
+          postRefreeze(restarting ? { force: true } : undefined)
             .then(function (next) {
               st.status = next;
               var pack = freezePackState(st);
