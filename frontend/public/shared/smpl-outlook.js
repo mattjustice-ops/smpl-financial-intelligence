@@ -1039,14 +1039,15 @@
         global.SMPL_ACTIVE_FORECAST = forecastId
           ? { id: String(forecastId), name: forecastLabel || "" }
           : null;
+        var shownForecast = forecastLabel || "6+6F";
         var versionBadge = document.getElementById("forecastVersionBadge");
         if (versionBadge) {
           versionBadge.textContent = forecastLabel
             ? "Forecast version · " + forecastLabel
-            : "No final forecast";
+            : "6+6F";
         }
         var label = orgName
-          ? "Live · " + orgName + (forecastLabel ? " · " + forecastLabel : "")
+          ? "Live · " + orgName + " · " + shownForecast
           : "Live warehouse";
         config.onStatus(label, "ok");
       }

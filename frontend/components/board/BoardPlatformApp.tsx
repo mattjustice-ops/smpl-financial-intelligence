@@ -201,7 +201,7 @@ export function BoardPlatformApp() {
             {payload?.meta.organization_name ?? "—"} · {closeLabel || "Live warehouse"} ·{" "}
             {payload?.meta.active_forecast_version_name
               ? `Forecast version · ${payload.meta.active_forecast_version_name}`
-              : "No final forecast"}
+              : "6+6F"}
           </div>
         </div>
         <div className="board-actions">
