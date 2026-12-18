@@ -235,6 +235,60 @@ def test_enqueue_joins_persisted_running_without_new_thread(monkeypatch) -> None
         db=db,
     )
     assert out["status"] == "running"
+    assert out.get("joined") is True
+
+
+def test_user_kickoff_clears_a_stuck_flag_and_starts(monkeypatch) -> None:
+    import uuid
+    from datetime import datetime, timezone
+
+    from app.services.close_context import freeze_blob_service as fbs
+
+    org_id = uuid.uuid4()
+    key = fbs._org_period_key(org_id, "2026-09")
+    with fbs._auto_freeze_lock:
+        fbs._auto_freeze_state.pop(key, None)
+    written: list[object] = []
+    started: list[str] = []
+
+    monkeypatch.setattr(
+        fbs,
+        "_read_persisted_rebuild",
+        lambda *_a, **_k: {
+            "status": "running",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "error": None,
+            "stamped": False,
+            "message": "Hydrating close pack…",
+        },
+    )
+    monkeypatch.setattr(
+        fbs,
+        "_write_persisted_rebuild",
+        lambda *_a, **_k: written.append(_a[3] if len(_a) > 3 else None),
+    )
+    monkeypatch.setattr(fbs, "_complete_freeze_is_fresh", lambda *_a, **_k: True)
+
+    def _fake_thread(*, target, kwargs, name, daemon):  # noqa: ANN001
+        started.append(name)
+        return SimpleNamespace(start=lambda: None)
+
+    monkeypatch.setattr(fbs.threading, "Thread", _fake_thread)
+    out = fbs.enqueue_freeze_rebuild(
+        org_id,
+        as_of_period="2026-09",
+        start_period="2026-01",
+        end_period="2026-12",
+        force=False,
+        db=MagicMock(),
+        supersede_stuck=True,
+    )
+    assert started == ["freeze-rebuild-2026-09"]
+    assert written[0] is None
+    assert out["status"] == "queued"
+    assert out.get("joined") is not True
+    with fbs._auto_freeze_lock:
+        fbs._auto_freeze_state.pop(key, None)
 
 
 def test_refreeze_keeps_wording_and_clears_reviews() -> None:
@@ -301,6 +355,7 @@ def test_validation_refreeze_returns_202_without_inline_build(monkeypatch) -> No
     )
 
     def _enqueue(organization_id, **kwargs):  # noqa: ANN001
+        assert kwargs.get("supersede_stuck") is True
         return {"status": "queued", "started_at": "2026-12-01T20:00:00+00:00", "error": None}
 
     def _build(*_a, **_k):  # noqa: ANN001
