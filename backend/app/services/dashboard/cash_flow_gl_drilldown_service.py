@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import uuid
-from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 
@@ -123,21 +122,6 @@ def _signed_line_amount(waterfall_type: str, amount: Decimal) -> Decimal:
     return -abs(amount)
 
 
-def _gl_rows_by_period(session: Session, organization_id: uuid.UUID) -> dict[str, list[dict]]:
-    """One ledger read for this session. Cash cells used to re-read every row."""
-    cache = session.info.setdefault("_gl_actuals_by_period", {})
-    key = str(organization_id)
-    grouped = cache.get(key)
-    if grouped is None:
-        grouped = defaultdict(list)
-        for raw in _load_gl_raw(session, organization_id):
-            period_key = to_period(str(raw.get("period") or ""))
-            if period_key:
-                grouped[period_key].append(dict(raw))
-        cache[key] = grouped
-    return grouped
-
-
 def _load_gl_entries_for_cell(
     session: Session,
     organization_id: uuid.UUID,
@@ -146,10 +130,12 @@ def _load_gl_entries_for_cell(
     source_scenario: str,
 ) -> list[tuple[GlEntry, dict]]:
     matched: list[tuple[GlEntry, dict]] = []
-    want = to_period(period)
-    for raw in _gl_rows_by_period(session, organization_id).get(want, []):
+    for raw in _load_gl_raw(session, organization_id):
         version = _gl_version_label(raw, default=source_scenario)
         if version.lower() != source_scenario.lower():
+            continue
+        period_key = to_period(str(raw.get("period") or ""))
+        if period_key != period:
             continue
         entry = classify_raw_gl_row({**dict(raw), "version": version})
         if entry:
