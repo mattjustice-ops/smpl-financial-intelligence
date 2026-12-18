@@ -320,7 +320,45 @@ def test_ready_pack_still_stamps_when_nothing_is_running(monkeypatch) -> None:
     assert out["status"] == "idle"
 
 
-def test_user_kickoff_stops_the_run_in_this_process(monkeypatch) -> None:
+def test_user_kickoff_leaves_a_running_pack_alone(monkeypatch) -> None:
+    import uuid
+    from datetime import datetime, timezone
+
+    from app.services.close_context import freeze_blob_service as fbs
+
+    org_id = uuid.uuid4()
+    key = fbs._org_period_key(org_id, "2026-09")
+    with fbs._auto_freeze_lock:
+        fbs._auto_freeze_state[key] = {
+            "status": "running",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "generation": 4,
+            "backend_pid": 99,
+            "message": "Counting Actual cash for September 2026.",
+        }
+
+    def _boom(*_a, **_k):  # noqa: ANN001
+        raise AssertionError("a running pack must not be replaced")
+
+    monkeypatch.setattr(fbs.threading, "Thread", _boom)
+    monkeypatch.setattr(fbs, "_terminate_freeze_backend", _boom)
+    out = fbs.enqueue_freeze_rebuild(
+        org_id,
+        as_of_period="2026-09",
+        start_period="2026-01",
+        end_period="2026-12",
+        force=True,
+        db=MagicMock(),
+        supersede_stuck=True,
+    )
+    assert out["status"] == "running"
+    assert out.get("joined") is True
+    with fbs._auto_freeze_lock:
+        assert fbs._auto_freeze_state[key]["generation"] == 4
+        fbs._auto_freeze_state.pop(key, None)
+
+
+def test_stop_freeze_ends_the_run_and_does_not_start_another(monkeypatch) -> None:
     import uuid
     from datetime import datetime, timezone
 
@@ -329,39 +367,33 @@ def test_user_kickoff_stops_the_run_in_this_process(monkeypatch) -> None:
     org_id = uuid.uuid4()
     key = fbs._org_period_key(org_id, "2026-09")
     stopped: list[int] = []
-    started: list[str] = []
+    written: list[dict] = []
     with fbs._auto_freeze_lock:
         fbs._auto_freeze_state[key] = {
             "status": "running",
             "started_at": datetime.now(timezone.utc).isoformat(),
             "generation": 4,
             "backend_pid": 99,
-            "message": "Hydrating close pack…",
+            "message": "Counting Actual cash for September 2026.",
         }
     monkeypatch.setattr(fbs, "_terminate_freeze_backend", lambda pid: stopped.append(pid))
-    monkeypatch.setattr(fbs, "_read_persisted_rebuild", lambda *_a, **_k: None)
-    monkeypatch.setattr(fbs, "_write_persisted_rebuild", lambda *_a, **_k: None)
-    monkeypatch.setattr(fbs, "_complete_freeze_is_fresh", lambda *_a, **_k: True)
-
-    def _fake_thread(*, target, kwargs, name, daemon):  # noqa: ANN001
-        started.append(name)
-        assert kwargs["generation"] == 5
-        return SimpleNamespace(start=lambda: None)
-
-    monkeypatch.setattr(fbs.threading, "Thread", _fake_thread)
-    out = fbs.enqueue_freeze_rebuild(
-        org_id,
-        as_of_period="2026-09",
-        start_period="2026-01",
-        end_period="2026-12",
-        force=False,
-        db=MagicMock(),
-        supersede_stuck=True,
+    monkeypatch.setattr(
+        fbs,
+        "_read_persisted_rebuild",
+        lambda *_a, **_k: {"status": "running", "generation": 4, "backend_pid": 99},
     )
+    monkeypatch.setattr(fbs, "_write_persisted_rebuild", lambda *_a, **_k: written.append(_a[3]))
+
+    def _boom(*_a, **_k):  # noqa: ANN001
+        raise AssertionError("stop must not start a pack")
+
+    monkeypatch.setattr(fbs.threading, "Thread", _boom)
+    out = fbs.stop_freeze_rebuild(org_id, as_of_period="2026-09", db=MagicMock())
     assert stopped == [99]
-    assert started == ["freeze-rebuild-2026-09"]
-    assert out["status"] == "queued"
-    assert out.get("joined") is not True
+    assert out["status"] == "idle"
+    assert out["message"] == "Stopped. Start the pack again when the books are loaded."
+    assert written[0]["generation"] == 5
+    assert written[0]["status"] == "idle"
     with fbs._auto_freeze_lock:
         assert fbs._auto_freeze_state[key]["generation"] == 5
         fbs._auto_freeze_state.pop(key, None)
