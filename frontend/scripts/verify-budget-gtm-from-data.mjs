@@ -51,7 +51,9 @@ check('Marketing P&L channel lines come from the loaded GL program types',
 check('GTM data gaps are rendered', /const flags = gtmDataFlags\(\);/.test(be));
 check('assurance packet sends the effective and loaded coverage',
   /pipelineCoverage: pipelineCoverage\(\),/.test(be) && /pipelineMin: priorYearCoverage\(\),/.test(be));
-check('Monte Carlo shocks the effective coverage', /const baseCov = pipelineCoverage\(\);/.test(be));
+check('Monte Carlo shocks the effective coverage',
+  /function shiftPipelineCoverage\(/.test(be) && /const cov = pipelineCoverage\(\);/.test(be)
+  && /if \(spec\.coverage\) shiftPipelineCoverage\(spec\.coverage\);/.test(be));
 const outlook = fs.readFileSync(path.join(root, 'public/shared/smpl-outlook.js'), 'utf8');
 check('shared loader exposes GL program rows', /getLoadedProgramRow: getLoadedProgramRow,/.test(outlook));
 const canon = fs.readFileSync(path.join(root, 'canonical/shared/smpl-outlook.js'), 'utf8');
@@ -61,7 +63,7 @@ console.log('funnel math from loaded data');
 const names = ['padMo', 'plLineSlug', 'loadedProgramByType', 'gtmChannels', 'loadedAvgAcv', 'gtmLoadedMonth',
   'gtmYearFunnel', 'gtmLoadedFyRates', 'priorYearCoverage', 'pipelineCoverage', 'gtmFyRates',
   'computeGtmFyFunnel', 'gtmMonthRatesFromHist', 'getGtmRates', 'defaultGtmChannelMix', 'getGtmChannelMix',
-  'normalizeGtmChannelMix', 'allocateGtmChannels', 'computeGtmPlan', 'gtmDataFlags'];
+  'normalizeGtmChannelMix', 'allocateGtmChannels', 'gtmPostedChannels', 'computeGtmPlan', 'gtmDataFlags'];
 const srcs = names.map(fnSource);
 check('GTM functions found', srcs.every(Boolean), names.filter((n, i) => !srcs[i]).join(', '));
 const constSrc = (name) => {
@@ -136,6 +138,20 @@ const janSpend = ctx.loadedProgramSpend('2026-01');
 const searchShare = (programs['2026-01']['sm|Marketing|Paid Search'] + programs['2026-01']['sm|Demand Gen|Paid Search']) / janSpend;
 check('channel mix = prior-year same-month GL share', near(jan.channels['Paid Search'].mix, searchShare));
 check('no gaps flagged when everything is loaded', api.gtmDataFlags().length === 0, api.gtmDataFlags().join(' | '));
+
+ctx.STATE.gtmSpendByChannel = { '2027-01': { 'Paid Search': jan.channels['Paid Search'].spend + 25000 } };
+ctx.STATE.gtmMqlByChannel = { '2027-01': { 'Paid Search': 40 } };
+const moved = api.computeGtmPlan()['2027-01'];
+const movedSum = chans.reduce((s, k) => s + moved.channels[k].spend, 0);
+check('a channel dollar edit keeps the program total', near(moved.spend, jan.spend) && near(movedSum, jan.spend));
+check('the unedited channel absorbs the dollar move', near(moved.channels['Events and Webinars'].spend, jan.channels['Events and Webinars'].spend - 25000));
+check('an MQL edit does not change channel spend', near(moved.channels['Paid Search'].spend, jan.channels['Paid Search'].spend + 25000));
+check('a typed MQL replaces that channel only', moved.channels['Paid Search'].mqls === 40
+  && near(moved.channels['Events and Webinars'].mqls, jan.mqls * (1 - searchShare)));
+check('cost per MQL is channel spend ÷ that channel\'s MQLs', near(moved.channels['Paid Search'].cpl, moved.channels['Paid Search'].spend / 40));
+check('mix is channel spend ÷ the program total', near(moved.channels['Paid Search'].mix, moved.channels['Paid Search'].spend / moved.spend));
+ctx.STATE.gtmSpendByChannel = {};
+ctx.STATE.gtmMqlByChannel = {};
 
 ctx.STATE.pipelineCoverageMult = FY.pipe / FY.won * 1.2;
 ctx.STATE.gtmFyOverrides = { mqlOpp: FY.opps / FY.mqls / 2 };

@@ -115,6 +115,7 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;b
 .bud-tbl.gtm-tbl th.ctx-h,.bud-tbl.gtm-tbl td.ctx-c{min-width:64px;width:64px}
 .bud-tbl.gtm-tbl th.fy-h,.bud-tbl.gtm-tbl td.fy-c{min-width:78px;width:78px}
 .bud-tbl.gtm-tbl input.mix-input{min-width:0;width:100%;max-width:100%;box-sizing:border-box;padding:2px 1px;-moz-appearance:textfield;appearance:textfield}
+.bud-tbl .mix-off{color:var(--amber-ink,#b45309);font-weight:600}
 .bud-tbl.gtm-tbl input.mix-input::-webkit-outer-spin-button,.bud-tbl.gtm-tbl input.mix-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .bud-tbl .k-input{display:inline-flex;align-items:baseline;justify-content:flex-end;gap:0;width:100%}
 .bud-tbl .k-input input{width:100%;min-width:0;max-width:none;flex:1 1 auto;padding-right:0}
@@ -745,11 +746,11 @@ const BUDGET_METRIC_DEFS = [
     formula_id: 'gtm_mqls_required',
     notes: 'At last year\'s ratios this reproduces last year\'s MQLs per NB dollar. Ratios need all 12 prior-year months loaded; gaps are flagged, not filled.' },
   { id: 'marketing_spend', domain: 'GTM', label: 'Marketing program spend', source_type: 'COMPUTED', tab: 'gtm',
-    description: 'Monthly program spend sized from that month\'s MQLs × blended CPL, then split across the loaded GL program types by mix.',
-    formula: 'Spend = MQLs × blended CPL (same month a year earlier: GL program spend ÷ MQLs)\nChannel $ = mix% × total; mix defaults to the same month\'s GL program share a year earlier',
+    description: 'Monthly program total is MQLs required × the prior-year cost per MQL. Channel dollars start from that total by the prior-year mix and can be moved on the GTM tab. The total stays put.',
+    formula: 'Program total = MQLs required × prior-year cost per MQL\nChannel $ starts as mix × total; an edit holds that channel and the other channels absorb the difference\nMix % = channel $ ÷ program total',
     formula_id: 'gtm_spend_mqls_cpl' },
-  { id: 'blended_cpl', domain: 'GTM', label: 'Blended cost per MQL', source_type: 'ASSUMPTION', tab: 'gtm',
-    description: 'Company-level $/MQL used to size program spend: GL program spend ÷ loaded MQLs, same month a year earlier; editable per month.',
+  { id: 'blended_cpl', domain: 'GTM', label: 'Blended cost per MQL', source_type: 'COMPUTED', tab: 'gtm',
+    description: 'Sizes the program total from history: GL program spend ÷ loaded MQLs, same month a year earlier. Channel cost per MQL is channel spend ÷ that channel\'s MQLs.',
     formula: 'Program spend = MQLs required × blended CPL',
     formula_id: 'gtm_blended_cpl' },
   { id: 'gtm_sm_implied', domain: 'GTM', label: 'Implied S&M (from marketing)', source_type: 'COMPUTED', tab: 'gtm',
@@ -1269,6 +1270,10 @@ const STATE = {
   gtmRatesByPeriod: {},
   /** Channel mix weights by period (relative % of total program spend), keyed by GL program type. */
   gtmChannelMixByPeriod: {},
+  /** Planner edits of channel dollars. Blank restores that channel's historical share of the set total. */
+  gtmSpendByChannel: {},
+  /** Planner edits of MQLs by channel. Blank restores that channel's historical share of the month's MQLs. */
+  gtmMqlByChannel: {},
   hcHiresByPeriod: {},
   /** Monthly hires by dept × level (non-sales). */
   hcHiresByLevel: {},
@@ -2426,6 +2431,85 @@ function allocateGtmChannels(totalSpend, period) {
   return { channels, allocated, mixRawSum: rawSum, totalSpend: spendTot };
 }
 
+/**
+ * Channel dollars and MQLs for a budget month. The program total stays the sized plan.
+ * A typed channel dollar is held; the channels that were not typed absorb the difference.
+ * MQLs start as that month's required MQLs times the historical mix. A typed count replaces
+ * that channel only. Mix and cost per MQL are calculated from the resulting dollars and counts.
+ */
+function gtmPostedChannels(totalSpend, period, monthMqls, holdScale) {
+  const seed = allocateGtmChannels(totalSpend, period);
+  const scale = holdScale > 0 ? holdScale : 1;
+  const spendHolds = (STATE.gtmSpendByChannel && STATE.gtmSpendByChannel[period]) || {};
+  const mqlHolds = (STATE.gtmMqlByChannel && STATE.gtmMqlByChannel[period]) || {};
+  const chans = gtmChannels();
+  const total = Math.max(0, Number(totalSpend) || 0);
+  const { weights } = normalizeGtmChannelMix(period);
+  const held = {};
+  let heldSum = 0;
+  for (const ch of chans) {
+    if (spendHolds[ch.key] == null || spendHolds[ch.key] === '') continue;
+    held[ch.key] = Math.max(0, Number(spendHolds[ch.key]) || 0) * scale;
+    heldSum += held[ch.key];
+  }
+  let over = false;
+  if (heldSum > total && heldSum > 0) {
+    over = true;
+    const fit = total / heldSum;
+    for (const key of Object.keys(held)) held[key] *= fit;
+    heldSum = total;
+  }
+  const unheld = chans.filter(ch => held[ch.key] == null);
+  if (unheld.length === 0 && heldSum > 0 && total > 0 && Math.abs(heldSum - total) > 0.5) {
+    over = true;
+    const fit = total / heldSum;
+    for (const key of Object.keys(held)) held[key] *= fit;
+    heldSum = total;
+  }
+  const residual = total - heldSum;
+  let seedUnheld = 0;
+  for (const ch of unheld) seedUnheld += (seed.channels[ch.key] && seed.channels[ch.key].spend) || 0;
+  const channels = {};
+  let mixAdjusted = over;
+  let mqlAdjusted = false;
+  for (const ch of chans) {
+    const seeded = seed.channels[ch.key] || { mix: 0, mixRaw: 0, spend: 0, label: ch.label };
+    let spend;
+    if (held[ch.key] != null) spend = held[ch.key];
+    else if (seedUnheld > 0) spend = residual * ((seeded.spend || 0) / seedUnheld);
+    else if (unheld.length) spend = residual / unheld.length;
+    else spend = 0;
+    const mix = total > 0 ? spend / total : 0;
+    const seedMix = seeded.mix || 0;
+    const moved = Math.abs(mix - seedMix) > 0.005;
+    if (moved) mixAdjusted = true;
+    const seedMqls = monthMqls != null ? monthMqls * (weights[ch.key] || 0) : null;
+    const typedMql = mqlHolds[ch.key];
+    const mqlHeld = typedMql != null && typedMql !== '';
+    const mqls = mqlHeld ? Math.max(0, Math.round(Number(typedMql) || 0)) : seedMqls;
+    if (mqlHeld) mqlAdjusted = true;
+    channels[ch.key] = {
+      key: ch.key,
+      label: ch.label || seeded.label,
+      mix,
+      mixRaw: seeded.mixRaw,
+      seedMix,
+      spend,
+      spendHeld: held[ch.key] != null,
+      mixAdjusted: moved,
+      mqls,
+      mqlHeld,
+      cpl: mqls > 0 ? spend / mqls : null,
+    };
+  }
+  return { channels, totalSpend: total, mixRawSum: seed.mixRawSum, mixAdjusted, mqlAdjusted, over };
+}
+
+function gtmChannelsAdjusted() {
+  const has = (obj) => obj && Object.keys(obj).some(p => obj[p] && Object.keys(obj[p]).some(k => obj[p][k] != null && obj[p][k] !== ''));
+  return has(STATE.gtmSpendByChannel) || has(STATE.gtmMqlByChannel);
+}
+
 function computeGtmPlan() {
   const arrPlan = computeBudgetArr();
   const fy = gtmFyRates();
@@ -2452,32 +2536,26 @@ function computeGtmPlan() {
     const buyMqls = committed && committed[p] != null
       ? Math.max(row.mqls || 0, committed[p])
       : (row.mqls || 0);
-    const totalSpend = row.rates.cpl != null ? buyMqls * row.rates.cpl : 0;
-    const alloc = allocateGtmChannels(totalSpend, p);
+    let totalSpend = row.rates.cpl != null ? buyMqls * row.rates.cpl : 0;
+    // Testing draws only. The live plan leaves this unset, so the program total still follows the funnel.
+    const mktFactor = Number(STATE._testMktFactor);
+    const holdScale = mktFactor > 0 && Math.abs(mktFactor - 1) > 1e-9 ? mktFactor : 1;
+    if (holdScale !== 1) totalSpend *= holdScale;
+    const alloc = gtmPostedChannels(totalSpend, p, row.mqls, holdScale);
     row.channels = alloc.channels;
     row.mixRawSum = alloc.mixRawSum;
+    row.mixAdjusted = alloc.mixAdjusted;
+    row.mqlAdjusted = alloc.mqlAdjusted;
     row.spendSized = alloc.totalSpend;
     // Spend is what posts to the Marketing P&L channel lines, so GTM, the P&L and the IS tie.
-    row.spend = alloc.allocated;
-    // Testing draws only. The live plan leaves this unset, so marketing still follows the funnel.
-    const mktFactor = Number(STATE._testMktFactor);
-    if (mktFactor > 0 && Math.abs(mktFactor - 1) > 1e-9) {
-      row.spend = (row.spend || 0) * mktFactor;
-      row.spendSized = (row.spendSized || 0) * mktFactor;
-      for (const ch of gtmChannels()) {
-        const slot = row.channels[ch.key];
-        if (slot && slot.spend != null) slot.spend *= mktFactor;
-      }
-    }
+    row.spend = alloc.totalSpend;
     let mqlBought = 0;
     let mqlKnown = false;
     for (const ch of gtmChannels()) {
       const slot = row.channels[ch.key];
-      if (!slot) continue;
-      const cpl = gtmChannelCpl(p, ch.key, row.rates.cpl);
-      slot.cpl = cpl;
-      slot.mqls = cpl > 0 && slot.spend != null ? slot.spend / cpl : null;
-      if (slot.mqls != null) { mqlBought += slot.mqls; mqlKnown = true; }
+      if (!slot || slot.mqls == null) continue;
+      mqlBought += slot.mqls;
+      mqlKnown = true;
     }
     row.mqlBought = mqlKnown ? mqlBought : null;
     out[p] = row;
@@ -2499,12 +2577,12 @@ function gtmDataFlags() {
     if (!gaps.length || k === 'avgAcv') flags.push(`No loaded ${prior} ${GTM_RATE_LABELS[k]}.`);
   }
   const noCpl = BUD_P.filter(p => getGtmRates(p).cpl == null);
-  if (noCpl.length && !gaps.length) flags.push(`No loaded ${GTM_RATE_LABELS.cpl} for ${moList(noCpl)} ${prior}; enter one or those ${BUDGET_YEAR} months carry no program spend.`);
+  if (noCpl.length && !gaps.length) flags.push(`No loaded ${GTM_RATE_LABELS.cpl} for ${moList(noCpl)} ${prior}; those ${BUDGET_YEAR} months carry no program spend.`);
   if (!gtmChannels().length) {
     flags.push(`No GL marketing program spend loaded for ${BUDGET_YEAR - 1} — program spend has no channels to post to.`);
   } else {
     const noMix = BUD_P.filter(p => !(normalizeGtmChannelMix(p).rawSum > 0));
-    if (noMix.length) flags.push(`No ${BUDGET_YEAR - 1} GL program mix for ${noMix.map(p => MO[Number(p.slice(5, 7)) - 1]).join(', ')} — enter a channel mix or program spend stays off the Marketing P&L.`);
+    if (noMix.length) flags.push(`No ${BUDGET_YEAR - 1} GL program mix for ${noMix.map(p => MO[Number(p.slice(5, 7)) - 1]).join(', ')} — program spend stays off the Marketing P&L until channel dollars are entered on this tab.`);
   }
   return flags;
 }
@@ -4970,7 +5048,7 @@ function renderSidebar() {
       </div>
       <div class="panel-lbl">Derived cost (→ IS)</div>
       <div style="font-size:11px;color:var(--text2);line-height:1.55">
-        FY marketing spend<br><strong style="font-family:var(--mono);color:var(--text)">${fmtM(fySpend)}</strong><br><span style="font-size:9.5px">MQLs × blended CPL · split by channel mix</span><br><br>
+        FY marketing spend<br><strong style="font-family:var(--mono);color:var(--text)">${fmtM(fySpend)}</strong><br><span style="font-size:9.5px">program total is set from the year's growth; channel dollars move on GTM</span><br><br>
         FY S&amp;M (Income Statement)<br><strong style="font-family:var(--mono);color:var(--teal)">${fmtM(fySm)}</strong><br><span style="font-size:9.5px">${fySm > 0 ? `program is ${fmtPct(fySpend / fySm)} of S&amp;M · rest is the other Sales and Marketing P&amp;L lines` : 'S&amp;M not built'}</span>
       </div>`;
     return;
@@ -5534,22 +5612,40 @@ window.updateGtmRate = function(period, key, val) {
   refresh();
 };
 
-/** Channel cost per MQL in $k; blank restores that month's blended rate. */
-window.updateGtmChannelCpl = function(period, channel, val) {
-  if (!STATE.gtmCplByChannel) STATE.gtmCplByChannel = {};
-  if (!STATE.gtmCplByChannel[period]) STATE.gtmCplByChannel[period] = {};
-  const blank = val === '' || val == null || !(Number(val) > 0);
-  if (blank) delete STATE.gtmCplByChannel[period][channel];
-  else STATE.gtmCplByChannel[period][channel] = Number(val) * 1000;
+/** Channel dollars in $k. Blank restores that channel's historical share of the set program total. */
+window.updateGtmChannelSpend = function(period, channel, val) {
+  if (!STATE.gtmSpendByChannel) STATE.gtmSpendByChannel = {};
+  if (!STATE.gtmSpendByChannel[period]) STATE.gtmSpendByChannel[period] = {};
+  const blank = val === '' || val == null || String(val).trim() === '';
+  if (blank) delete STATE.gtmSpendByChannel[period][channel];
+  else STATE.gtmSpendByChannel[period][channel] = Math.max(0, Number(val) * 1000);
   refresh();
 };
 
-function channelCplInput(period, chKey, dollars) {
+/** Channel MQL count. Blank restores that channel's historical share of the month's MQLs. */
+window.updateGtmChannelMqls = function(period, channel, val) {
+  if (!STATE.gtmMqlByChannel) STATE.gtmMqlByChannel = {};
+  if (!STATE.gtmMqlByChannel[period]) STATE.gtmMqlByChannel[period] = {};
+  const blank = val === '' || val == null || String(val).trim() === '';
+  if (blank) delete STATE.gtmMqlByChannel[period][channel];
+  else STATE.gtmMqlByChannel[period][channel] = Math.max(0, Math.round(Number(val) || 0));
+  refresh();
+};
+
+function channelSpendInput(period, chKey, dollars) {
   const esc = String(period).replace(/'/g, "\\'");
   const key = String(chKey).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-  const display = dollars == null ? '' : (dollars / 1000).toFixed(2);
-  return `<span class="k-input"><input type="number" class="mix-input" step="0.01" min="0" value="${display}"
-    onchange="updateGtmChannelCpl('${esc}','${key}', this.value)"><span class="k-suf">k</span></span>`;
+  const display = dollars == null ? '' : (dollars / 1000).toFixed(1);
+  return `<span class="k-input"><input type="number" class="mix-input" step="1" min="0" value="${display}"
+    onchange="updateGtmChannelSpend('${esc}','${key}', this.value)"><span class="k-suf">k</span></span>`;
+}
+
+function channelMqlInput(period, chKey, count) {
+  const esc = String(period).replace(/'/g, "\\'");
+  const key = String(chKey).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const display = count == null ? '' : Math.round(count);
+  return `<input type="number" class="mix-input" step="1" min="0" value="${display}"
+    onchange="updateGtmChannelMqls('${esc}','${key}', this.value)">`;
 }
 
 window.updateGtmChannelMix = function(period, chKey, pct) {
@@ -5577,6 +5673,8 @@ window.resetMixFromHistory = function() {
 };
 
 window.resetGtmFromHistory = function() {
+  STATE.gtmSpendByChannel = {};
+  STATE.gtmMqlByChannel = {};
   seedGtmFromHistory();
   refresh();
 };
@@ -5949,11 +6047,14 @@ function renderGTM() {
 
   let html = `
     <div class="slide-title">GTM / Pipeline · FY${BUDGET_YEAR} Plan</div>
-    <div class="slide-sub">Funnel sets <strong>MQLs required</strong> from the year's NB ARR at ${fyLbl}'s loaded funnel ratios, phased like ${fyLbl}'s MQLs. Program spend = MQLs × the same month's blended CPL, split across the loaded GL program types and posted to the Marketing P&amp;L.</div>
+    <div class="slide-sub">Funnel sets <strong>MQLs required</strong> from the year's NB ARR at ${fyLbl}'s loaded funnel ratios, phased like ${fyLbl}'s MQLs. The program total is those MQLs × ${fyLbl}'s cost per MQL, and it stays put. Channel dollars and channel MQLs start from that plan. Move them here. Mix % and cost per MQL are calculated and do not change the total. The Marketing P&amp;L still shows the channel dollars.</div>
     ${adjLegend()}
     <div class="ctx-banner">Demand from ${originTag('ARR', 'arr', { title: 'Open ARR' })}. FY program ${fmtM(fySpend)} · MQLs required ${fmtN(fyReqMql)} · pipeline coverage ${cov != null ? cov.toFixed(2) + '×' : 'not loaded'}.</div>`;
   if (flags.length) {
     html += `<div class="ctx-banner" style="border-color:var(--amber);color:var(--amber)"><strong>Data gaps</strong><br>${flags.join('<br>')}</div>`;
+  }
+  if (gtmChannelsAdjusted()) {
+    html += `<div class="ctx-banner">Channel spend or MQLs were moved off the ${fyLbl} trend that seeded them. The program total is unchanged. Mix % and cost per MQL are calculated from the amounts on this tab. A marked mix differs from that historical mix and does not move any dollars.</div>`;
   }
 
   const sections = [
@@ -5964,8 +6065,8 @@ function renderGTM() {
       { k: 'gtm_mql_opp', label: 'MQL → Opportunity %', fyRate: 'mqlOpp', editable: true },
       { k: 'gtm_acv', label: 'Avg new logo ACV ($k)', fyRate: 'avgAcv', editable: true },
     ]},
-    { sec: `Monthly rates (${fyLbl} same month)`, rows: [
-      { k: 'gtm_cpl', label: 'Blended cost per MQL ($k)', rate: 'cpl', editable: true },
+    { sec: `Monthly rates (${fyLbl} same month; they size the program total)`, rows: [
+      { k: 'gtm_cpl', label: 'Blended cost per MQL ($k)', rate: 'cpl' },
       { k: 'gtm_mql_share', label: 'MQL phasing (% of FY MQLs)', rate: 'mqlShare' },
     ], rates: true },
     { sec: 'Demand anchor (from ARR)', rows: [
@@ -5979,20 +6080,20 @@ function renderGTM() {
       { k: 'mqls', label: 'MQLs required', f: r => r.mqls, tot: true },
       { k: 'spend', label: 'Marketing spend total ($)', f: r => r.spend, tot: true },
     ]},
-    { sec: `Channel mix (% of program spend; FY${String(BUDGET_YEAR - 1).slice(2)} GL program share)`, channelMix: true, rows: [
+    { sec: `Channel mix (calculated from channel spend; a marked cell differs from the ${fyLbl} mix and does not move dollars)`, channelMix: true, rows: [
       ...chans.map(ch => ({ k: 'mix_' + ch.slug, label: ch.label, channel: ch.key, channelMix: true })),
-      { k: 'mix_tot', label: 'Mix total (raw)', tot: true, mixTot: true },
+      { k: 'mix_tot', label: 'Mix total', tot: true, mixTot: true },
     ]},
     { sec: 'Channel spend (→ Marketing P&L)', channelSpend: true, rows: [
       ...chans.map(ch => ({ k: 'spend_' + ch.slug, label: ch.label, channel: ch.key, channelSpend: true, f: r => (r.channels[ch.key] ? r.channels[ch.key].spend : null) })),
       { k: 'spend', label: 'Total program spend', f: r => r.spend, tot: true },
     ]},
-    { sec: 'MQLs by channel — channel spend ÷ cost per MQL', rows: [
+    { sec: 'MQLs by channel — start from the historical mix; a typed count replaces that channel only', rows: [
       ...chans.map(ch => ({ k: 'mql_' + ch.slug, label: ch.label, channel: ch.key, channelMql: true })),
       { k: 'mqlBought', label: 'Total MQLs', f: r => r.mqlBought, tot: true },
       { k: 'mqls', label: 'MQLs required', f: r => r.mqls },
     ]},
-    { sec: 'Cost per MQL by channel — starts at that month’s blended rate', rows: [
+    { sec: 'Cost per MQL by channel — channel spend ÷ that channel’s MQLs', rows: [
       ...chans.map(ch => ({ k: 'cpl_' + ch.slug, label: ch.label, channel: ch.key, channelCpl: true })),
     ]},
     { sec: 'S&M tie (→ Income Statement)', rows: [
@@ -6011,7 +6112,7 @@ function renderGTM() {
         : '';
       html += `<tr${rowClassAttr({
         tot: row.tot,
-        adj: !!(row.editable || row.channelMix || row.channelCpl),
+        adj: !!(row.editable || row.channelSpend || row.channelMql),
       })}><td>${row.label}${hint}</td>`;
       for (const q of CTX_QUARTERS) {
         html += `<td class="ctx-c">${quarterGtmCtxCell(q, row)}</td>`;
@@ -6020,21 +6121,26 @@ function renderGTM() {
         const r = plan[p];
         let val = '—';
         if (row.rate === 'cpl') {
-          val = cplInput(p, getGtmRates(p).cpl);
+          val = fmtK(getGtmRates(p).cpl, 2);
         } else if (row.rate === 'mqlShare') {
           val = fmtPct(r.rates.mqlShare);
         } else if (row.fyRate) {
           val = `<span style="color:var(--text3)">${fmtGtmFyRate(row.fyRate, r.rates[row.fyRate])}</span>`;
         } else if (row.channelMix) {
-          val = channelMixInput(p, row.channel, getGtmChannelMix(p)[row.channel]);
+          const slot = r.channels[row.channel];
+          const shown = fmtPct(slot ? slot.mix : 0);
+          val = slot && slot.mixAdjusted ? `<span class="mix-off" title="Differs from the historical mix that seeded this month">${shown}</span>` : shown;
         } else if (row.mixTot) {
-          val = ((r.mixRawSum || 0) * 100).toFixed(1) + '%';
+          val = '100.0%';
         } else if (row.fromArr) {
           val = fmtM(arrPlan[p].nb);
+        } else if (row.channelSpend) {
+          val = channelSpendInput(p, row.channel, r.channels[row.channel] ? r.channels[row.channel].spend : null);
         } else if (row.channelMql) {
-          val = fmtN(r.channels[row.channel] ? r.channels[row.channel].mqls : null);
+          val = channelMqlInput(p, row.channel, r.channels[row.channel] ? r.channels[row.channel].mqls : null);
         } else if (row.channelCpl) {
-          val = channelCplInput(p, row.channel, r.channels[row.channel] ? r.channels[row.channel].cpl : null);
+          const cpl = r.channels[row.channel] ? r.channels[row.channel].cpl : null;
+          val = cpl == null ? '—' : fmtK(cpl, 2);
         } else if (r && row.f) {
           val = gtmCountOrMoney(row, row.f(r, p));
         }
@@ -10070,6 +10176,17 @@ function runHistoryOutlierReview(fy25, fy26, fy27, prior25, prior26, budget, del
       detail: `Mkt YoY ${pp(deltas.mktYoyBudget)} vs ARR YoY ${pp(deltas.arrYoyBudget)}.`,
       citation: 'FY mkt YoY vs Dec ARR YoY',
       lens: 'cross_metric',
+    });
+  }
+
+  if (typeof gtmChannelsAdjusted === 'function' && gtmChannelsAdjusted()) {
+    push({
+      id: 'gtm_channel_adjusted',
+      severity: 'info',
+      title: 'Marketing channel plan moved off the historical mix',
+      detail: 'Channel spend or MQLs on the GTM tab differ from the prior-year trend that seeded them. The program total is still sized from the year\'s growth and the prior-year cost per MQL. Mix % and cost per MQL are calculated and do not move the total.',
+      citation: 'GTM channel spend and MQLs',
+      lens: 'gtm',
     });
   }
 
