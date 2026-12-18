@@ -765,10 +765,18 @@ def render_mdna_workbook(package: dict) -> bytes:
         status_text = f"{stamp['status']} · {approver['by']} · {approver.get('at') or ''}"
     else:
         status_text = stamp["status"]
-    info = [("Package ID", stamp["packageId"]), ("Status", status_text),
+    info = [("Package ID", stamp["packageId"]), ("Status", status_text)]
+    if stamp.get("forecastPlan") or stamp.get("budgetPlan"):
+        info.append((
+            "Plans",
+            f"Forecast — {stamp.get('forecastPlan') or 'Forecast'}. "
+            f"Budget — {stamp.get('budgetPlan') or 'Budget'}. "
+            f"The budget opens on the {stamp.get('forecastPlan') or 'Forecast'} year-end.",
+        ))
+    info.extend([
             ("Data snapshot", stamp["snapshot"]), ("Content hash", stamp["contentHash"]), ("Generated", f"{stamp['generatedAt']} · {stamp['generatedBy']}"),
             ("Tie-outs", None),
-            ("If a comparison is reopened", "SMPL marks this package Replaced and issues a new package ID. Check the ID in SMPL before distributing.")]
+            ("If a comparison is reopened", "SMPL marks this package Replaced and issues a new package ID. Check the ID in SMPL before distributing.")])
     if "dataNote" in stamp:
         if stamp.get("dataNote"):
             info.append(("Data", stamp["dataNote"]))

@@ -443,7 +443,11 @@ def _budget_balance_sheet_and_cash_flow(
     actual_bs: list[dict[str, Any]],
     actual_pl: list[dict[str, Any]],
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
-    """Loaded budget months continue from Actual. A later year continues from Forecast."""
+    """Loaded budget months continue from Actual. A later year continues from the selected Forecast.
+
+    The Forecast rows are the comparison chosen for this read. Budget 2027 therefore
+    opens on that forecast's year-end, not on a different forecast left in the warehouse.
+    """
     budget_bs = fetch_gl_bs_rows(db, organization_id, "Budget")
     budget_pl = fetch_gl_pl_rows(db, organization_id, "Budget")
     if not budget_bs:

@@ -807,6 +807,7 @@
       /* private mode */
     }
     if (typeof global.SMPL_ON_ORG_READY === "function") global.SMPL_ON_ORG_READY();
+    else replayHydrate();
     return true;
   };
 

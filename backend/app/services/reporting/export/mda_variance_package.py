@@ -58,7 +58,8 @@ def export_filename(package: dict) -> str:
     slug = _slug(str(stamp.get("entityName") or stamp.get("entity") or ""))
     draft = "_DRAFT" if stamp.get("status") != "Approved" else ""
     period = stamp.get("periodKey") or "period"
-    return f"{slug + '_' if slug else ''}MDA_Variance_Commentary_{period}{draft}.xlsx"
+    token = stamp.get("planFile") or ""
+    return f"{slug + '_' if slug else ''}MDA_Variance_Commentary_{period}{token}{draft}.xlsx"
 
 
 def _accepted_analysis(analyses: list[dict] | None) -> dict[tuple[str, str], str]:
@@ -88,6 +89,8 @@ def build_mda_package(
     allowed: bool = False,
     allowed_by: str | None = None,
     allowed_at: str | None = None,
+    forecast_plan: str | None = None,
+    budget_plan: str | None = None,
 ) -> dict[str, Any]:
     """One package for every comparison that has books. Forecast is listed, not invented."""
     presented = present_commentary(package, state)
@@ -129,7 +132,17 @@ def build_mda_package(
             approval["status"] = "Approved"
             approval["by"] = reviewer
             approval["at"] = signed_at
-    built["stamp"] = _stamp(built, close, entity_name, when, allowed=allowed, allowed_by=reviewer, allowed_at=signed_at)
+    built["stamp"] = _stamp(
+        built,
+        close,
+        entity_name,
+        when,
+        allowed=allowed,
+        allowed_by=reviewer,
+        allowed_at=signed_at,
+        forecast_plan=forecast_plan,
+        budget_plan=budget_plan,
+    )
     return built
 
 
@@ -794,6 +807,8 @@ def _stamp(
     allowed: bool = False,
     allowed_by: str | None = None,
     allowed_at: str | None = None,
+    forecast_plan: str | None = None,
+    budget_plan: str | None = None,
 ) -> dict:
     parts: list[str] = []
     for comp in package["comparisons"]:
@@ -820,6 +835,8 @@ def _stamp(
         "approver": {"by": allowed_by, "at": allowed_at} if allowed and allowed_by else None,
         "dataNote": None,
         "precision": {"unitLabel": "USD", "divisor": 100, "decimals": 0},
+        "forecastPlan": forecast_plan or "",
+        "budgetPlan": budget_plan or "",
     }
 
 
