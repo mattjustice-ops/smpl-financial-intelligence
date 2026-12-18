@@ -1043,7 +1043,7 @@
         if (versionBadge) {
           versionBadge.textContent = forecastLabel
             ? "Forecast version · " + forecastLabel
-            : "No final forecast";
+            : "Forecast · 6 + 6";
         }
         var label = orgName
           ? "Live · " + orgName + (forecastLabel ? " · " + forecastLabel : "")
