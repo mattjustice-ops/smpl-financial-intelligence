@@ -23,6 +23,7 @@ type BoardPayload = {
     start_period: string;
     end_period: string;
     active_forecast_version_name: string | null;
+    active_budget_version_name: string | null;
   };
   executive: {
     kpis?: Array<{ label: string; value: string | number; delta?: string }>;
@@ -199,9 +200,9 @@ export function BoardPlatformApp() {
           </div>
           <div className="board-sub">
             {payload?.meta.organization_name ?? "—"} · {closeLabel || "Live warehouse"} ·{" "}
-            {payload?.meta.active_forecast_version_name
-              ? `Forecast version · ${payload.meta.active_forecast_version_name}`
-              : "6+6F"}
+            {payload?.meta.active_forecast_version_name || "Forecast"}
+            {" · "}
+            {payload?.meta.active_budget_version_name || "Budget"}
           </div>
         </div>
         <div className="board-actions">

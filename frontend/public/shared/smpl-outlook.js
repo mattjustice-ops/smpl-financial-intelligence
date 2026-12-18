@@ -1035,20 +1035,22 @@
       if (config.onStatus) {
         var orgName = result.data.meta && result.data.meta.organization_name;
         var forecastLabel = result.data.meta && result.data.meta.active_forecast_version_name;
+        var budgetLabel = result.data.meta && result.data.meta.active_budget_version_name;
         var forecastId = result.data.meta && result.data.meta.active_forecast_version_id;
+        var budgetId = result.data.meta && result.data.meta.active_budget_version_id;
         global.SMPL_ACTIVE_FORECAST = forecastId
           ? { id: String(forecastId), name: forecastLabel || "" }
           : null;
-        var shownForecast = forecastLabel || "6+6F";
+        global.SMPL_ACTIVE_BUDGET = budgetId
+          ? { id: String(budgetId), name: budgetLabel || "" }
+          : null;
         var versionBadge = document.getElementById("forecastVersionBadge");
-        if (versionBadge) {
-          versionBadge.textContent = forecastLabel
-            ? "Forecast version · " + forecastLabel
-            : "6+6F";
-        }
-        var label = orgName
-          ? "Live · " + orgName + " · " + shownForecast
-          : "Live warehouse";
+        if (versionBadge) versionBadge.textContent = forecastLabel || "Forecast";
+        var budgetBadge = document.getElementById("budgetVersionBadge");
+        if (budgetBadge) budgetBadge.textContent = budgetLabel || "Budget";
+        var versionNames = [forecastLabel, budgetLabel].filter(Boolean);
+        var label = orgName ? "Live · " + orgName : "Live warehouse";
+        if (versionNames.length) label += " · " + versionNames.join(" · ");
         config.onStatus(label, "ok");
       }
       if (config.onApplied) {
