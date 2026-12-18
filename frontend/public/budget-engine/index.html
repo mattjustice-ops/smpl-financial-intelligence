@@ -474,6 +474,7 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
   <button class="nav-btn" data-tab="defs" onclick="showTab('defs')">Definitions</button>
   <button class="nav-btn" data-tab="promote" onclick="showTab('promote')">Promote</button>
 </nav>
+<div id="budgetScreenNote" class="ctx-banner" hidden style="margin:8px 16px 0"></div>
 <div class="layout">
   <aside class="sidebar" id="sidebar"></aside>
   <main class="main" id="main"><div class="slide-sub" style="padding:24px">Loading Budget Engine…</div></main>
@@ -484,7 +485,7 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
     <span id="assumeFp" style="font-size:10px;color:var(--text3);font-family:var(--mono)" title="Canonical lever fingerprint — should match on localhost and /app after hard refresh"></span>
     <button class="act-btn" id="footerResetBtn" onclick="footerReset()">↺ Reset mix from history</button>
     <button class="act-btn" id="footerResetAllBtn" onclick="resetAllAssumptions()" title="Clear saved edits and restore base plan defaults">↺ Reset all to base</button>
-    <button class="act-btn" onclick="saveBudgetVersion('draft')">💾 Save draft</button>
+    <button class="act-btn" id="footerSaveDraftBtn" onclick="saveBudgetVersion('draft')">💾 Save draft</button>
     <button class="act-btn success" onclick="saveBudgetVersion('final')">✓ Promote to Final</button>
   </div>
 </div>
@@ -1379,6 +1380,7 @@ const BUDGET_PERSIST_SKIP = new Set([
 ]);
 
 function persistBudgetState() {
+  if (_viewingBudgetVersion) return;
   try {
     const out = { _planRev: BUDGET_PLAN_REV };
     for (const k of Object.keys(STATE)) {
@@ -1419,6 +1421,41 @@ function applySavedLevers(saved) {
     STATE._paCaseSel = null;
   }
   return true;
+}
+
+/** Drop the other version's levers before applying the one on screen. */
+function resetBudgetWorkspace() {
+  const fresh = JSON.parse(JSON.stringify(STATE_DEFAULTS));
+  for (const k of Object.keys(fresh)) {
+    if (Object.prototype.hasOwnProperty.call(STATE, k)) STATE[k] = fresh[k];
+  }
+  STATE._salesHireManual = false;
+  STATE.salesHireOverride = {};
+}
+
+function paintBudgetScreenNote(text) {
+  const note = document.getElementById('budgetScreenNote');
+  if (!note) return;
+  syncBudgetVersionButtons();
+  if (!text) { note.hidden = true; note.innerHTML = ''; return; }
+  const esc = String(text).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const open = _viewingBudgetVersion && _viewingBudgetVersion.status === 'draft';
+  const save = open
+    ? '<button type="button" class="act-btn" onclick="saveBudgetVersion(\'draft\', { updateOpen: true })">Save updates to this draft</button> '
+    : '';
+  note.hidden = false;
+  note.innerHTML = '<span>' + esc + '</span> ' + save
+    + '<button type="button" class="act-btn" onclick="showBudgetInUse()">Show the company budget</button>';
+}
+
+function syncBudgetVersionButtons() {
+  const btn = document.getElementById('footerSaveDraftBtn');
+  if (!btn) return;
+  const open = _viewingBudgetVersion && _viewingBudgetVersion.status === 'draft';
+  btn.textContent = open ? 'Save updates to this draft' : '💾 Save draft';
+  btn.onclick = open
+    ? function() { saveBudgetVersion('draft', { updateOpen: true }); }
+    : function() { saveBudgetVersion('draft'); };
 }
 
 function loadBudgetState() {
@@ -4961,7 +4998,9 @@ function renderSidebar() {
         ${finals} final · ${drafts} draft · ${budgetVersions.length} total
       </div>
       <div style="margin-top:14px;display:flex;flex-direction:column;gap:8px">
-        <button class="act-btn" onclick="saveBudgetVersion('draft')">💾 Save draft</button>
+        ${_viewingBudgetVersion && _viewingBudgetVersion.status === 'draft'
+          ? `<button class="act-btn" onclick="saveBudgetVersion('draft', { updateOpen: true })">Save updates to this draft</button>`
+          : `<button class="act-btn" onclick="saveBudgetVersion('draft')">💾 Save draft</button>`}
         <button class="act-btn success" onclick="saveBudgetVersion('final')">✓ Promote to Final</button>
       </div>`;
     return;
@@ -13485,31 +13524,62 @@ function promptUniqueBudgetVersionName(status) {
 
 const isSameYearFinal = v => v.status === 'final' && (v.budget_year == null || v.budget_year === BUDGET_YEAR);
 
-window.saveBudgetVersion = async function(status) {
-  const name = promptUniqueBudgetVersionName(status);
+window.saveBudgetVersion = async function(status, opts) {
+  opts = opts || {};
+  const openDraft = opts.updateOpen && _viewingBudgetVersion && _viewingBudgetVersion.status === 'draft'
+    ? _viewingBudgetVersion : null;
+  if (opts.updateOpen && !openDraft) {
+    alert('Show a draft in the engine before saving updates to it. Save as a new draft still makes a separate copy.');
+    return;
+  }
+  const name = openDraft ? openDraft.name : promptUniqueBudgetVersionName(status);
   if (!name) return;
   if (status === 'final') {
     const gaps = budgetCommissionPromoteGaps();
     if (gaps && !confirm(gaps + '\n\nPromote anyway?')) return;
   }
   const snap = budgetVersionSnapshot();
-  const vid = 'B' + Date.now();
+  const vid = openDraft ? openDraft.id : ('B' + Date.now());
   const priorFinals = budgetVersions.filter(isSameYearFinal);
-  if (status === 'final') {
-    priorFinals.forEach(v => { v.status = 'superseded'; });
+  let entry = null;
+  if (!openDraft) {
+    if (status === 'final') {
+      priorFinals.forEach(v => { v.status = 'superseded'; });
+    }
+    entry = {
+      id: vid, name, status, ts: new Date().toLocaleString(),
+      budget_year: BUDGET_YEAR, ...snap,
+    };
+    budgetVersions.unshift(entry);
+    persistBudgetVersions();
   }
-  const entry = {
-    id: vid, name, status, ts: new Date().toLocaleString(),
-    budget_year: BUDGET_YEAR, ...snap,
-  };
-  budgetVersions.unshift(entry);
-  persistBudgetVersions();
 
   const tables = buildBudgetTableRows(vid);
   let warehouseNote = '';
   try {
-    const wh = await pushBudgetVersionToWarehouse(status, name, tables);
-    if (wh.id) { entry.serverId = wh.id; persistBudgetVersions(); }
+    const wh = await pushBudgetVersionToWarehouse(status, name, tables, openDraft ? openDraft.id : undefined);
+    if (openDraft) {
+      if (!wh.ok) {
+        const detail = wh.detail || wh.reason || 'The draft was not updated.';
+        alert('Could not update "' + name + '". Nothing was saved.\n\n' + detail);
+        paintBudgetScreenNote('Could not update "' + name + '". Nothing was saved. Not loaded into the warehouse.');
+        return;
+      }
+      const local = budgetVersions.find(v => String(v.serverId) === String(openDraft.id));
+      if (local) {
+        Object.assign(local, snap);
+        local.ts = new Date().toLocaleString();
+        persistBudgetVersions();
+      }
+      const updatedLine = 'Updated "' + name + '". This is the same draft. The board still reads the budget already in use.';
+      paintBudgetScreenNote(updatedLine);
+      const statusEl = document.getElementById('statusLine');
+      if (statusEl) statusEl.textContent = updatedLine;
+      alert(updatedLine);
+      refresh();
+      return;
+    }
+    if (wh.id && entry) { entry.serverId = wh.id; persistBudgetVersions(); }
     if (status === 'final' && (wh.reason === 'promote' || wh.reason === 'draft')) {
       entry.status = 'draft';
       priorFinals.forEach(v => { v.status = 'final'; });
@@ -13587,6 +13657,31 @@ async function promoteSavedBudgetVersion(serverId) {
   return { ok: true, promoted: true, id: serverId };
 }
 
+async function showBudgetInUse() {
+  _viewingBudgetVersion = null;
+  resetBudgetWorkspace();
+  let restored = false;
+  try {
+    const plan = await pullCompanyWorkingPlan();
+    if (plan && plan.levers && plan.plan_rev === BUDGET_PLAN_REV) {
+      restored = applySavedLevers(plan.levers);
+      _companyPlanStamp = plan.updated_at;
+    }
+  } catch (e) { restored = false; }
+  if (!restored && window._budgetWorkspaceBeforeScreen) restored = applySavedLevers(window._budgetWorkspaceBeforeScreen);
+  if (!restored) loadBudgetState();
+  window._budgetWorkspaceBeforeScreen = null;
+  reseedPlanFromHistory('show-in-use');
+  seedHcDefaults();
+  seedHcOps();
+  paintBudgetScreenNote('');
+  const el = document.getElementById('statusLine');
+  if (el) el.textContent = 'Showing the company budget. This is the shared working plan, not a saved version.';
+  curTab = 'overview';
+  refresh();
+}
+window.showBudgetInUse = showBudgetInUse;
+
 async function showSavedBudgetVersion(serverId) {
   if (!window.SMPLOutlook || typeof window.SMPLOutlook.resolveOrgId !== 'function') {
     alert('Sign in to open a saved budget.');
@@ -13599,20 +13694,28 @@ async function showSavedBudgetVersion(serverId) {
   const list = await res.json();
   const v = (Array.isArray(list) ? list : []).find(row => String(row.id) === String(serverId));
   if (!v || !v.levers) { alert('This version has no saved plan, so the engine cannot show it.'); return; }
-  _viewingBudgetVersion = { id: v.id, name: v.version_name };
+  if (!_viewingBudgetVersion && !window._budgetWorkspaceBeforeScreen) {
+    window._budgetWorkspaceBeforeScreen = budgetLeversForCompany();
+  }
+  resetBudgetWorkspace();
   const applied = applySavedLevers(v.levers);
   if (!applied) {
-    _viewingBudgetVersion = null;
+    if (window._budgetWorkspaceBeforeScreen) applySavedLevers(window._budgetWorkspaceBeforeScreen);
+    reseedPlanFromHistory('show-version-failed');
     alert('This budget was saved under an older plan and cannot be shown on this screen.');
+    refresh();
     return;
   }
+  _viewingBudgetVersion = { id: v.id, name: v.version_name, status: v.status || 'draft' };
   reseedPlanFromHistory('show-version');
   seedHcDefaults();
   seedHcOps();
   curTab = 'overview';
   refresh();
+  const line = 'Showing "' + v.version_name + '" on this screen only. Not loaded into the warehouse.';
+  paintBudgetScreenNote(line);
   const el = document.getElementById('statusLine');
-  if (el) el.textContent = 'Showing "' + v.version_name + '" on this screen only. Not loaded into the warehouse.';
+  if (el) el.textContent = line;
 }
 window.showSavedBudgetVersion = showSavedBudgetVersion;
 
@@ -13662,7 +13765,7 @@ function renderPromote() {
   const snap = budgetVersionSnapshot();
   return `<div>
     <div class="slide-title">Promote to Final</div>
-    <div class="slide-sub">Draft → Final lifecycle · Promoting writes the FY${BUDGET_YEAR} general ledger the Board reads. The formulas stay in the engine.</div>
+    <div class="slide-sub">Draft → Final lifecycle. Several drafts can stay open. Showing one puts only that draft on the screen. Save updates writes that draft and leaves the others as they were saved. Promoting one writes the FY${BUDGET_YEAR} general ledger the Board reads.</div>
     <div class="ctx-banner">
       <strong>Current plan:</strong>
       Dec ARR ${fmtM(snap.dec_arr)} ·
@@ -13672,7 +13775,11 @@ function renderPromote() {
       FY revenue ${fmtM(snap.fy_rev)}
     </div>
     <div style="display:flex;gap:10px;margin-bottom:16px;align-items:center;flex-wrap:wrap">
-      <button class="act-btn" onclick="saveBudgetVersion('draft')">💾 Save working draft</button>
+      ${_viewingBudgetVersion && _viewingBudgetVersion.status === 'draft'
+        ? `<button class="act-btn" onclick="saveBudgetVersion('draft', { updateOpen: true })">Save updates to this draft</button>
+           <button class="act-btn" onclick="saveBudgetVersion('draft')">Save as a new draft</button>`
+        : `<button class="act-btn" onclick="saveBudgetVersion('draft')">💾 Save working draft</button>`}
+      <button class="act-btn" onclick="showBudgetInUse()">Show the company budget</button>
       <button class="act-btn success" onclick="saveBudgetVersion('final')">✓ Promote to final — warehouse + CSVs</button>
       <span style="font-size:10px;color:var(--text3)">Final versions lock the plan into Neon (budget_* tables) and download Budget_* CSVs</span>
     </div>
