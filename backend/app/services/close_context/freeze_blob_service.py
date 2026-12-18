@@ -173,6 +173,8 @@ def _write_persisted_rebuild(
             }
             if incoming is not None:
                 payload["generation"] = incoming
+            if state.get("backend_pid"):
+                payload["backend_pid"] = int(state["backend_pid"])
             meta[_REBUILD_META_KEY] = payload
         row.metadata_json = meta
         db.add(row)
@@ -718,24 +720,22 @@ def enqueue_freeze_rebuild(
     """Enqueue a background freeze rebuild (or stamp a fresh COMPLETE pack).
 
     A background caller joins a run this process is already building. A user
-    kickoff (supersede_stuck=True) stops that run and starts another. A
-    persisted running flag with no thread here is a dead worker; the kickoff
-    clears it and starts a pack. When force=False, nothing is running, and a
-    COMPLETE pack with an MD&A snapshot exists, returns stamped idle.
+    kickoff does not stop that run. Stop is a separate step, and the pack
+    starts again only when someone asks. A persisted running flag with no
+    thread here is a dead worker; the kickoff clears it and starts a pack.
+    When force=False, nothing is running, and a COMPLETE pack with an MD&A
+    snapshot exists, returns stamped idle.
     """
     period = to_period(as_of_period)
     key = _org_period_key(organization_id, period)
-    old_pid: int | None = None
     with _auto_freeze_lock:
         existing = _auto_freeze_state.get(key)
         in_process = bool(existing and existing.get("status") in ("queued", "running"))
-        if in_process and not supersede_stuck:
-            return _public_rebuild_status(existing, joined=True)
-        if in_process and supersede_stuck:
-            old_pid = existing.get("backend_pid")
+    if in_process:
+        return _public_rebuild_status(existing, joined=True)
 
+    persisted = _read_persisted_rebuild(db, organization_id, period) if db is not None else None
     if db is not None:
-        persisted = _read_persisted_rebuild(db, organization_id, period)
         stuck = (
             persisted
             and persisted.get("status") in ("queued", "running")
@@ -743,7 +743,7 @@ def enqueue_freeze_rebuild(
         )
         if stuck and not supersede_stuck:
             return _public_rebuild_status(persisted, joined=True)
-        if supersede_stuck and (stuck or in_process):
+        if stuck and supersede_stuck:
             _write_persisted_rebuild(db, organization_id, period, None)
             force = True
 
@@ -757,9 +757,10 @@ def enqueue_freeze_rebuild(
         }
 
     started_at = _utcnow().isoformat()
+    persisted_generation = _rebuild_generation(persisted) or 0
     with _auto_freeze_lock:
         prior = _auto_freeze_state.get(key) or {}
-        generation = int(prior.get("generation") or 0) + 1
+        generation = max(int(prior.get("generation") or 0), persisted_generation) + 1
         queued = {
             "status": "queued",
             "started_at": started_at,
@@ -770,8 +771,6 @@ def enqueue_freeze_rebuild(
         }
         _auto_freeze_state[key] = queued
     _write_persisted_rebuild(db, organization_id, period, queued)
-    if old_pid:
-        _terminate_freeze_backend(old_pid)
     threading.Thread(
         target=_run_auto_freeze_job,
         kwargs={
@@ -785,6 +784,53 @@ def enqueue_freeze_rebuild(
         daemon=True,
     ).start()
     return get_freeze_rebuild_status(organization_id, period, db=db)
+
+
+def stop_freeze_rebuild(
+    organization_id: uuid.UUID,
+    *,
+    as_of_period: str,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """End the pack that is building. Do not start another one.
+
+    The last finished pack stays. A later kickoff starts a pack when the
+    books are ready. The stopped generation is kept so the run that was
+    cancelled cannot write the flag back or commit over it.
+    """
+    period = to_period(as_of_period)
+    key = _org_period_key(organization_id, period)
+    persisted = _read_persisted_rebuild(db, organization_id, period) if db is not None else None
+    with _auto_freeze_lock:
+        existing = dict(_auto_freeze_state.get(key) or {})
+    in_process = existing.get("status") in ("queued", "running")
+    stuck = bool(
+        persisted
+        and persisted.get("status") in ("queued", "running")
+        and _persisted_rebuild_is_live(persisted)
+    )
+    if not in_process and not stuck:
+        return get_freeze_rebuild_status(organization_id, period, db=db)
+
+    old_pid = existing.get("backend_pid") or (persisted or {}).get("backend_pid")
+    generation = max(
+        int(existing.get("generation") or 0),
+        int(_rebuild_generation(persisted) or 0),
+    ) + 1
+    stopped = {
+        "status": "idle",
+        "started_at": None,
+        "error": None,
+        "stamped": False,
+        "message": "Stopped. Start the pack again when the books are loaded.",
+        "generation": generation,
+    }
+    with _auto_freeze_lock:
+        _auto_freeze_state[key] = stopped
+    _write_persisted_rebuild(db, organization_id, period, stopped, generation=generation)
+    if old_pid:
+        _terminate_freeze_backend(int(old_pid))
+    return _public_rebuild_status(stopped)
 
 
 def enqueue_close_hydrate(
@@ -888,6 +934,13 @@ def _run_auto_freeze_job(
                 return
             if pid:
                 state["backend_pid"] = int(pid)
+                snapshot = dict(state)
+            else:
+                snapshot = None
+        if snapshot is not None:
+            _persist_rebuild_with_fresh_session(
+                organization_id, as_of_period, snapshot, generation=generation
+            )
 
         def abandon() -> bool:
             return not _freeze_run_is_current(key, generation)
@@ -907,6 +960,7 @@ def _run_auto_freeze_job(
                     "stamped": False,
                     "message": message,
                     "generation": generation,
+                    "backend_pid": state.get("backend_pid"),
                 }
             _persist_rebuild_with_fresh_session(
                 organization_id, as_of_period, snapshot, generation=generation
