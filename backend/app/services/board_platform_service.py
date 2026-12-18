@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.models.organization import Organization
+from app.services.budget_version_service import get_active_budget_version
 from app.services.forecast_version_service import get_active_forecast_version
 from app.services.predictive_planning.board_citation import board_plan_assurance_for_org
 from app.services.organizations import get_organization_or_404
@@ -39,6 +40,8 @@ class BoardPlatformMeta(BaseModel):
     scenario: str = "Combined"
     active_forecast_version_id: str | None = None
     active_forecast_version_name: str | None = None
+    active_budget_version_id: str | None = None
+    active_budget_version_name: str | None = None
 
 
 class BoardPlatformPayload(BaseModel):
@@ -156,6 +159,7 @@ def build_board_platform_payload(
     ensure_org_reporting_defaults(db, org)
     as_of, start_period, end_period = resolve_org_reporting_window(db, org)
     active = get_active_forecast_version(db, org)
+    budget = get_active_budget_version(db, org)
 
     token = bind_as_of_period(as_of)
     try:
@@ -212,6 +216,8 @@ def build_board_platform_payload(
         end_period=end_period,
         active_forecast_version_id=str(active.id) if active else None,
         active_forecast_version_name=active.version_name if active else None,
+        active_budget_version_id=str(budget.id) if budget else None,
+        active_budget_version_name=budget.version_name if budget else None,
     )
 
     try:
