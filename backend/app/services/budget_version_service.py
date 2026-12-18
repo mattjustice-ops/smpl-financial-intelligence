@@ -16,7 +16,7 @@ from app.models.organization import Organization
 from app.services.auth.service import AuthService
 from app.services.budget_promotion_checks import budget_promotion_failures
 from app.services.demo_csv.loader import PROMOTABLE_BUDGET_TABLES, promote_budget_tables
-from app.services.reporting.engine_ledger import post_engine_ledger
+from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger, snapshot_gl_version
 from app.services.organizations import get_organization_or_404
 from app.services.reporting.org_reporting_settings import resolve_org_reporting_window
 
@@ -79,6 +79,30 @@ def get_active_budget_version(db: Session, org: Organization) -> BudgetVersion |
         )
         .limit(1)
     ).first()
+
+
+def budget_compare_choices(db: Session, org: Organization) -> list[dict[str, Any]]:
+    """Versions a screen can compare. The loaded book is first. Drafts are not included."""
+    active = get_active_budget_version(db, org)
+    present = ledger_version_names(db, org.id)
+    choices: list[dict[str, Any]] = []
+    if active is None or "Budget:loaded" in present:
+        choices.append({"id": "loaded", "name": "Budget", "in_use": active is None})
+    rows = db.scalars(
+        select(BudgetVersion)
+        .where(
+            BudgetVersion.organization_id == org.id,
+            BudgetVersion.promoted_at.is_not(None),
+        )
+        .order_by(BudgetVersion.promoted_at.desc())
+    ).all()
+    for row in rows:
+        in_use = bool(active and active.id == row.id)
+        if in_use or f"Budget:{row.id}" in present:
+            choices.append({"id": str(row.id), "name": row.version_name, "in_use": in_use})
+    if not choices:
+        choices.append({"id": "loaded", "name": "Budget", "in_use": True})
+    return choices
 
 
 def save_budget_draft(
@@ -184,6 +208,13 @@ def promote_budget_version(
         prior.status = "superseded"
         db.add(prior)
 
+    outgoing = org.active_budget_version_id
+    present = ledger_version_names(db, organization_id)
+    if outgoing:
+        snapshot_gl_version(db, organization_id, source="Budget", snapshot=f"Budget:{outgoing}")
+    elif "Budget:loaded" not in present:
+        snapshot_gl_version(db, organization_id, source="Budget", snapshot="Budget:loaded")
+
     loaded = promote_budget_tables(
         db,
         organization_id,
@@ -202,6 +233,7 @@ def promote_budget_version(
     )
     if posted:
         loaded["gl_actuals"] = posted
+        snapshot_gl_version(db, organization_id, source="Budget", snapshot=f"Budget:{version.id}")
 
     version.status = "final"
     version.promoted_at = datetime.now(timezone.utc)

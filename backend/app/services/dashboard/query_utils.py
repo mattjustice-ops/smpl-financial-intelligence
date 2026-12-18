@@ -118,6 +118,17 @@ def _forecast_version_predicates(
     if "forecast_version_id" not in columns:
         return clauses, params
 
+    from app.api.deps.request_context import get_compare_forecast_version
+
+    chosen = get_compare_forecast_version()
+    if chosen == "loaded":
+        clauses.append("(forecast_version_id is null or trim(cast(forecast_version_id as text)) = '')")
+        return clauses, params
+    if chosen:
+        params["forecast_version_id"] = chosen
+        clauses.append("cast(forecast_version_id as text) = :forecast_version_id")
+        return clauses, params
+
     from app.services.forecast_version_service import resolve_reporting_forecast_version_id
 
     version_id = resolve_reporting_forecast_version_id(db, organization_id)
@@ -170,13 +181,23 @@ def _forecast_version_predicates(
     return clauses, params
 
 
-def _budget_version_predicates(db: Session, columns: set[str]) -> list[str]:
+def _budget_version_predicates(db: Session, columns: set[str]) -> tuple[list[str], dict[str, Any]]:
     """Report each budget year's current final version; the loaded (unstamped) Budget for years without one.
 
     Promotion keeps every version's rows so versions can be reviewed and compared later.
+    A comparison selection reads only that version.
     """
-    if "budget_version_id" not in columns or "period" not in columns or not table_exists(db, "budget_versions"):
-        return []
+    if "budget_version_id" not in columns:
+        return [], {}
+    from app.api.deps.request_context import get_compare_budget_version
+
+    chosen = get_compare_budget_version()
+    if chosen == "loaded":
+        return ["(budget_version_id is null or trim(cast(budget_version_id as text)) = '')"], {}
+    if chosen:
+        return ["cast(budget_version_id as text) = :budget_version_id"], {"budget_version_id": chosen}
+    if "period" not in columns or not table_exists(db, "budget_versions"):
+        return [], {}
     return [
         """(
             cast(budget_version_id as text) in (
@@ -193,7 +214,7 @@ def _budget_version_predicates(db: Session, columns: set[str]) -> list[str]:
                 )
             )
         )"""
-    ]
+    ], {}
 
 
 def fetch_table_rows(db: Session, table_name: str, organization_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -225,7 +246,9 @@ def _fetch_table_rows(db: Session, table_name: str, organization_id: uuid.UUID) 
                 "or lower(trim(cast(version as text))) = 'forecast')"
             )
     elif table_name.lower().startswith("budget_"):
-        clauses.extend(_budget_version_predicates(db, _table_columns(db, table_name)))
+        budget_clauses, budget_params = _budget_version_predicates(db, _table_columns(db, table_name))
+        clauses.extend(budget_clauses)
+        params.update(budget_params)
 
     where_sql = " and ".join(clauses)
     rows = db.execute(

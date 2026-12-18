@@ -263,7 +263,10 @@ def _cash_flow_month(
 
 
 def fetch_gl_bs_rows(db: Session, organization_id: uuid.UUID, version: str) -> list[dict[str, Any]]:
+    from app.api.deps.request_context import resolve_compare_gl_version
     from app.services.reporting.read_cache import cached_read
+
+    version = resolve_compare_gl_version(version)
 
     def load() -> list[dict[str, Any]]:
         return _fetch_gl_bs_rows(db, organization_id, version)

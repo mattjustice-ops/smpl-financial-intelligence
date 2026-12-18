@@ -756,6 +756,7 @@ def _delete_org_rows(
     *,
     table_name: str,
     replace_budget_version_id: Optional[str] = None,
+    replace_forecast_version_id: Optional[str] = None,
     as_of_period: Optional[str] = None,
 ) -> None:
     """Delete the org's rows; with ``replace_budget_version_id``, only that budget version's rows.
@@ -765,6 +766,15 @@ def _delete_org_rows(
     pack must not wipe FY24–Jun funnel history.
     """
     q_table = _quote_ident(table_name)
+    if replace_forecast_version_id is not None:
+        session.execute(
+            text(
+                f"delete from {q_table} where organization_id = :organization_id "
+                "and cast(forecast_version_id as text) = :forecast_version_id"
+            ),
+            {"organization_id": str(organization_id), "forecast_version_id": replace_forecast_version_id},
+        )
+        return
     if as_of_period and replace_budget_version_id is None:
         column_types = _physical_column_types(session, table_name)
         if "period" in column_types:
@@ -825,6 +835,7 @@ def _load_physical_version_csv(
     headers: list[str],
     rows: list[dict[str, str]],
     replace_budget_version_id: Optional[str] = None,
+    replace_forecast_version_id: Optional[str] = None,
     as_of_period: Optional[str] = None,
 ) -> int:
     columns = _sync_physical_version_table(session, table_name=table_name, headers=headers)
@@ -856,6 +867,7 @@ def _load_physical_version_csv(
         organization_id,
         table_name=table_name,
         replace_budget_version_id=replace_budget_version_id,
+        replace_forecast_version_id=replace_forecast_version_id,
         as_of_period=as_of_period,
     )
     if not rows:
@@ -1322,6 +1334,7 @@ def load_physical_table_rows(
     rows: list[dict[str, str]],
     filename: str | None = None,
     replace_budget_version_id: str | None = None,
+    replace_forecast_version_id: str | None = None,
 ) -> int:
     """Replace org-scoped rows (only that budget version's rows when given) in a versioned physical table."""
     if not rows:
@@ -1336,6 +1349,7 @@ def load_physical_table_rows(
         headers=headers,
         rows=rows,
         replace_budget_version_id=replace_budget_version_id,
+        replace_forecast_version_id=replace_forecast_version_id,
     )
 
 
@@ -1373,6 +1387,7 @@ def promote_forecast_tables(
                 organization_id,
                 table_name=table_name,
                 rows=rows,
+                replace_forecast_version_id=version_key,
             )
     return loaded
 

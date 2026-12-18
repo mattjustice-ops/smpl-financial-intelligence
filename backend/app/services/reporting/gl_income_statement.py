@@ -292,7 +292,10 @@ def build_marketing_program_rows(rows: Iterable[dict[str, Any]]) -> dict[str, di
 
 
 def fetch_gl_pl_rows(db: Session, organization_id: uuid.UUID, version: str) -> list[dict[str, Any]]:
+    from app.api.deps.request_context import resolve_compare_gl_version
     from app.services.reporting.read_cache import cached_read
+
+    version = resolve_compare_gl_version(version)
 
     def load() -> list[dict[str, Any]]:
         return _fetch_gl_pl_rows(db, organization_id, version)
