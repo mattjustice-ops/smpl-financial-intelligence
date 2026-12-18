@@ -239,6 +239,50 @@ def test_cash_cell_reads_that_month_from_the_ledger() -> None:
     assert [line.vendor_name for line in august] == ["South"]
 
 
+def test_cash_counts_read_each_month_once_and_name_it(monkeypatch) -> None:
+    import uuid
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.services.dashboard import cash_flow_gl_drilldown_service as svc
+
+    calls: list[tuple[str, str]] = []
+
+    def rows(session, table, organization_id, period, fields):
+        del session, organization_id, fields
+        calls.append((table, period))
+        return []
+
+    monkeypatch.setattr(svc, "_rows_for_month", rows)
+    monkeypatch.setattr(
+        svc,
+        "table_exists",
+        lambda session, table: table in {"gl_actuals", "actual_invoices"},
+    )
+    notes: list[str] = []
+    token = svc.bind_cash_count_note(notes.append)
+    try:
+        svc.cash_flow_gl_detail_counts(
+            Session(create_engine("sqlite://")),
+            uuid.UUID(ORG),
+            scenario="Actual",
+            start_period="2026-08",
+            end_period="2026-09",
+        )
+    finally:
+        svc.reset_cash_count_note(token)
+
+    assert calls.count(("gl_actuals", "2026-08")) == 1
+    assert calls.count(("gl_actuals", "2026-09")) == 1
+    assert calls.count(("actual_invoices", "2026-08")) == 1
+    assert calls.count(("actual_invoices", "2026-09")) == 1
+    assert notes == [
+        "Counting Actual cash for August 2026.",
+        "Counting Actual cash for September 2026.",
+    ]
+
+
 def test_gl_entry_matches_revenue_collections() -> None:
     entry = _entry(
         account_number="4000",

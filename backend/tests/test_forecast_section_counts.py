@@ -19,16 +19,14 @@ from app.services.reporting.as_of_period import bind_as_of_period, reset_as_of_p
 def test_cash_counts_use_the_close_month_not_the_request_context(monkeypatch):
     seen: list[str] = []
 
-    def fake_lines(session, organization_id, *, period, source_scenario, waterfall_type):
+    def fake_month(session, organization_id, *, period, source_scenario):
         del session, organization_id, period
         seen.append(source_scenario)
-        if waterfall_type == "payroll_cash_out":
-            return [object()]
-        return []
+        return {"payroll_cash_out": [object()]}
 
     monkeypatch.setattr(
-        "app.services.dashboard.cash_flow_gl_drilldown_service.cash_flow_drilldown_lines",
-        fake_lines,
+        "app.services.dashboard.cash_flow_gl_drilldown_service.cash_lines_for_month",
+        fake_month,
     )
     token = bind_as_of_period("2026-12")
     try:
