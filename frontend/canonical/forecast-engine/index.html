@@ -240,10 +240,12 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 .hz-tab{font-size:11px;padding:5px 7px;border:none;background:transparent;border-radius:0;cursor:pointer;color:var(--text2);font-family:inherit;transition:all .15s}
 .hz-tab.on{background:var(--accent);color:var(--bg);font-weight:600;box-shadow:none}
 /* version list */
-.ver-row{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-bottom:0.5px solid var(--border)}
+.ver-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:0.5px solid var(--border)}
 .ver-row:last-child{border-bottom:none}
 .ver-row.is-showing{background:rgba(184,144,96,.14);border-radius:8px;padding:8px}
-.fc-screen-note{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 16px;border-bottom:0.5px solid var(--border);background:rgba(184,144,96,.18);color:var(--text);font-size:13px;font-weight:500}
+.ver-actions{display:flex;flex-direction:row;flex-wrap:wrap;gap:6px;align-items:center}
+.versions-slide{max-width:880px}
+.fc-screen-note{display:flex;align-items:center;justify-content:flex-start;gap:12px;flex-wrap:wrap;padding:10px 16px;border-bottom:0.5px solid var(--border);background:rgba(184,144,96,.18);color:var(--text);font-size:13px;font-weight:500}
 .fc-screen-note[hidden]{display:none !important}
 .ver-name{font-size:12px;font-weight:500;color:var(--text)}
 .ver-meta{font-size:10px;color:var(--text3);margin-top:2px}
@@ -10411,7 +10413,7 @@ async function fcLoadVersionList(){
       </div>
       <div class="ver-meta">Saved ${esc(when(v.updated_at||v.created_at))}${v.promoted_at?' · loaded '+esc(when(v.promoted_at)):''} · NB ${pct(lv.nb)} · Churn ${pct(lv.churn)} · Exp ${pct(lv.exp)}</div>
     </div>
-    <div style="display:flex;flex-direction:column;gap:4px;margin-left:8px">
+    <div class="ver-actions">
       <button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" data-fc-show="${v.id}" onclick="fcShowForecastVersion('${v.id}')">${showing?'Showing':'Show in engine'}</button>
       <button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcExportForecastVersion('${v.id}')">Export</button>
       ${load}
