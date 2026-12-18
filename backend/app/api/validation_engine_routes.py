@@ -311,7 +311,8 @@ def validation_refreeze(
     """Stamp a fresh pack, or enqueue hydrate and poll GET /status for freeze_rebuild.
 
     After load/compile the pack is usually already hydrating. Update dataset stamps
-    when COMPLETE+fresh; otherwise waits on the running job (202).
+    when COMPLETE+fresh. A kickoff clears a running flag left by a dead worker and
+    starts a new pack (202). A thread already running in this process is joined.
     """
     from app.services.close_context.freeze_blob_service import enqueue_freeze_rebuild
     from app.services.reporting.org_reporting_settings import review_reporting_window
@@ -334,6 +335,7 @@ def validation_refreeze(
             end_period=end_period,
             force=force,
             db=db,
+            supersede_stuck=True,
         )
     except Exception as exc:
         raise HTTPException(

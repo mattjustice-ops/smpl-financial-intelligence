@@ -667,12 +667,16 @@ def enqueue_freeze_rebuild(
     end_period: str,
     force: bool = False,
     db: Session | None = None,
+    supersede_stuck: bool = False,
 ) -> dict[str, Any]:
     """Enqueue a background freeze rebuild (or stamp a fresh COMPLETE pack).
 
-    Idempotent for the same (org, period): if already queued/running, returns
-    the existing status. When force=False and a COMPLETE pack with MD&A
-    snapshot exists, returns stamped idle without starting a thread.
+    Idempotent for the same (org, period): if this process is already
+    queued/running, returns that status. A persisted running flag with no
+    thread in this process is a dead worker. A user kickoff
+    (supersede_stuck=True) clears that flag and starts a new pack instead of
+    joining it. When force=False and a COMPLETE pack with an MD&A snapshot
+    exists, returns stamped idle without starting a thread.
     """
     period = to_period(as_of_period)
     key = _org_period_key(organization_id, period)
@@ -681,14 +685,19 @@ def enqueue_freeze_rebuild(
         if existing and existing.get("status") in ("queued", "running"):
             return _public_rebuild_status(existing, joined=True)
 
-    # Another worker may already be hydrating — join that job instead of racing.
+    # A flag left behind after the worker died still says running. Joining it
+    # keeps the close step on Updating and never writes a new pack.
     if db is not None:
         persisted = _read_persisted_rebuild(db, organization_id, period)
-        if (
+        stuck = (
             persisted
             and persisted.get("status") in ("queued", "running")
             and _persisted_rebuild_is_live(persisted)
-        ):
+        )
+        if stuck and supersede_stuck:
+            _write_persisted_rebuild(db, organization_id, period, None)
+            force = True
+        elif stuck:
             return _public_rebuild_status(persisted, joined=True)
 
     if not force and db is not None and _complete_freeze_is_fresh(db, organization_id, period):

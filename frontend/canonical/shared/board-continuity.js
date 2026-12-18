@@ -2197,16 +2197,6 @@
       if (hydrateBtn) {
         hydrateBtn.onclick = function () {
           if (st.hydrateBusy || st.importBusy) return;
-          var already = freezePackState(st);
-          if (already.rebuildBusy) {
-            st.hydrateNote = {
-              ok: "wait",
-              text: "Freeze pack is already building — joined that run. Step 5 shows progress.",
-            };
-            paintValidationPanel(area);
-            watchFreezeRebuild(area);
-            return;
-          }
           st.hydrateBusy = true;
           st.hydrateNote = {
             ok: "wait",
@@ -2825,13 +2815,6 @@
       if (refreezeBtn) {
         refreezeBtn.onclick = function () {
           if (st.freezeBusy) return;
-          var rebuild = st.status && st.status.freeze_rebuild;
-          if (rebuild && (rebuild.status === "queued" || rebuild.status === "running")) {
-            st.freezeNote = "Build already running — joined the in-progress hydrate.";
-            paintValidationPanel(area);
-            watchFreezeRebuild(area);
-            return;
-          }
           st.freezeBusy = true;
           st.freezeNote = "Starting dataset update…";
           paintValidationPanel(area);
