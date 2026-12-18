@@ -81,8 +81,8 @@ def resolve_package_plans(
     """Name the two plans and decide which sides leave the in-use ledger."""
     forecast_selected = parse_compare_version_id(forecast_version_id)
     budget_selected = parse_compare_version_id(budget_version_id)
-    active_forecast = get_active_forecast_version(db, org.id)
-    active_budget = get_active_budget_version(db, org.id)
+    active_forecast = get_active_forecast_version(db, org)
+    active_budget = get_active_budget_version(db, org)
     forecast_override = compare_token(
         forecast_selected,
         str(active_forecast.id) if active_forecast is not None else None,
