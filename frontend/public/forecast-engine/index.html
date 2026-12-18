@@ -242,6 +242,9 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 /* version list */
 .ver-row{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-bottom:0.5px solid var(--border)}
 .ver-row:last-child{border-bottom:none}
+.ver-row.is-showing{background:rgba(184,144,96,.14);border-radius:8px;padding:8px}
+.fc-screen-note{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 16px;border-bottom:0.5px solid var(--border);background:rgba(184,144,96,.18);color:var(--text);font-size:13px;font-weight:500}
+.fc-screen-note[hidden]{display:none !important}
 .ver-name{font-size:12px;font-weight:500;color:var(--text)}
 .ver-meta{font-size:10px;color:var(--text3);margin-top:2px}
 .ver-stats{font-size:11px;font-family:var(--mono);color:var(--text2);text-align:right;white-space:nowrap}
@@ -478,6 +481,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
   <button class="nav-btn" onclick="showTab('sensitivity',this)">Sensitivity</button>
   <button class="nav-btn" onclick="showTab('versions',this)">Versions</button>
 </nav>
+<div id="fcScreenNote" class="fc-screen-note" hidden></div>
 
 <div class="engine-content">
 <div id="leverSidebar" class="lever-sidebar" style="display:none" aria-hidden="true" data-tab=""></div>
@@ -549,6 +553,8 @@ function getWarehouseARR(p){
 
 /** ARR from pipeline model: Jan–Jun actuals, Jul–Dec from opp_pipeline + renewals. */
 function getForecastARR(p){
+  var savedArr=fcScreenStmt(p,'arr');
+  if(savedArr) return savedArr;
   if(p<=getCloseMonth()){
     var a=SRC.actuals[p];
     if(a && a.arr_eop!=null) return {
@@ -949,6 +955,8 @@ function fcApplyPlanOverlayIS(is,p){
  * open months. An open month with no loaded forecast row is missing (null), never estimated.
  */
 function getDisplayIS(p){
+  var savedIs=fcScreenStmt(p,'is');
+  if(savedIs) return enrichForecastIS(savedIs);
   var cfs=getDisplayCFS(p);
   var wh=getOutlookIS(p);
   var base=wh?enrichForecastIS(fcApplyPlanOverlayIS(wh,p)):null;
@@ -957,6 +965,8 @@ function getDisplayIS(p){
 }
 
 function getDisplayBS(p){
+  var savedBs=fcScreenStmt(p,'bs');
+  if(savedBs) return savedBs;
   // Cash = displayed CFS ending cash (same spine as the Cash Flow tab).
   var cfs=getDisplayCFS(p);
   var wh=getOutlookBS(p);
@@ -998,6 +1008,8 @@ function getCfsChain(){
 }
 
 function getDisplayCFS(p){
+  var savedCfs=fcScreenStmt(p,'cfs');
+  if(savedCfs) return savedCfs;
   var chain=getCfsChain();
   if(chain[p]) return chain[p];
   if(isForecastPeriod(p)) return null;
@@ -10338,8 +10350,9 @@ window.importForecastExport = async function(input) {
 function renderVersions(area){
   area.innerHTML=`<div class="slide">
     <div class="slide-title">Version Management</div>
-    <div class="slide-sub">Save a draft to keep a named copy. Show in engine puts that copy on this screen. It does not load the warehouse. Export downloads the zip. Load into warehouse is what the board and reporting then read.</div>
+    <div class="slide-sub">Save a draft to keep a named copy. Show in engine opens that copy on this screen and names it. It does not load the warehouse. Show the forecast in use returns to the book already loaded. Export downloads the zip. Load into warehouse is what the board and reporting then read.</div>
     <div style="display:flex;gap:10px;margin-bottom:16px;align-items:center;flex-wrap:wrap">
+      <button type="button" class="act-btn outline" onclick="fcShowLoadedForecast()">Show the forecast in use</button>
       <button class="act-btn outline" onclick="saveVersion('draft')">Save working draft</button>
       <button class="act-btn success" onclick="saveVersion('final')">\u2713 Load current plan into warehouse</button>
       <button class="act-btn" onclick="document.getElementById('fcImportFile').click()">Import an export</button>
@@ -10372,67 +10385,262 @@ async function fcLoadVersionList(){
   show(list.map(v=>{
     const lv=v.levers||{};
     const inUse=active&&String(active)===String(v.id);
+    const showing=window._fcScreenVersion&&String(window._fcScreenVersion.id)===String(v.id);
     const badge=inUse?'badge-final':v.status==='final'?'badge-final':v.status==='superseded'?'badge-super':'badge-draft';
     const label=inUse?'In use':v.status==='final'?'\u2713 Final':v.status==='superseded'?'Superseded':'Draft';
-    const load=inUse?'':`<button class="act-btn success" style="font-size:10px;padding:4px 10px" onclick="fcLoadForecastVersion('${v.id}')">Load into warehouse</button>`;
-    return `<div class="ver-row"><div style="flex:1;min-width:0">
+    const load=inUse?'':`<button type="button" class="act-btn success" style="font-size:10px;padding:4px 10px" onclick="fcLoadForecastVersion('${v.id}')">Load into warehouse</button>`;
+    const remove=inUse?'':`<button type="button" class="act-btn" style="font-size:10px;padding:4px 10px;color:var(--red)" onclick="fcDeleteForecastVersion('${v.id}')">Delete</button>`;
+    return `<div class="ver-row${showing?' is-showing':''}"><div style="flex:1;min-width:0">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="ver-name">${esc(v.version_name)}</span><span class="badge ${badge}">${label}</span>
+        ${showing?'<span class="badge badge-draft">Showing</span>':''}
         <span style="font-size:9.5px;color:var(--text3)">as of ${esc(v.as_of_period)}</span>
       </div>
       <div class="ver-meta">Saved ${esc(when(v.updated_at||v.created_at))}${v.promoted_at?' · loaded '+esc(when(v.promoted_at)):''} · NB ${pct(lv.nb)} · Churn ${pct(lv.churn)} · Exp ${pct(lv.exp)}</div>
     </div>
     <div style="display:flex;flex-direction:column;gap:4px;margin-left:8px">
-      <button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcShowForecastVersion('${v.id}')">Show in engine</button>
-      <button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcExportForecastVersion('${v.id}')">Export</button>
+      <button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" data-fc-show="${v.id}" onclick="fcShowForecastVersion('${v.id}')">${showing?'Showing':'Show in engine'}</button>
+      <button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcExportForecastVersion('${v.id}')">Export</button>
       ${load}
+      ${remove}
     </div></div>`;
   }).join(''));
 }
 
-function fcShowForecastVersion(id){
-  const list = window._fcSavedVersions || [];
-  const v = list.find(row => String(row.id) === String(id));
-  if (!v) { alert('Open Versions again, then show that draft.'); return; }
-  if (!v.levers) { alert('This version has no saved levers, so the engine cannot show it.'); return; }
-  if (typeof _scenarioDirty !== 'undefined' && _scenarioDirty) {
-    if (!confirm('This screen has unsaved edits. Show "' + v.version_name + '" instead? Nothing is loaded into the warehouse.')) return;
+function fcNum(v){
+  if (v == null || v === '') return null;
+  const x = Number(v);
+  return isNaN(x) ? null : x;
+}
+function fcPeriodKey(v){
+  const s = String(v == null ? '' : v).slice(0, 7);
+  return /^\d{4}-\d{2}$/.test(s) ? s : '';
+}
+function fcRowHasNumber(row){
+  if (!row || typeof row !== 'object') return false;
+  return Object.keys(row).some(function(k){ return typeof row[k] === 'number' && !isNaN(row[k]); });
+}
+function fcScreenStmt(p, kind){
+  const screen = window._fcScreenVersion;
+  if (!screen || !screen.byPeriod || !screen.statements) return null;
+  if (typeof isForecastPeriod === 'function' && !isForecastPeriod(p)) return null;
+  const row = screen.byPeriod[p];
+  if (!row || !fcRowHasNumber(row[kind])) return null;
+  return row[kind];
+}
+function fcIndexSavedForecast(tables){
+  const byPeriod = {};
+  function put(period, kind, row){
+    const p = fcPeriodKey(period);
+    if (!p || !row) return;
+    if (!byPeriod[p]) byPeriod[p] = {};
+    byPeriod[p][kind] = row;
   }
-  const lv = v.levers;
-  const asPct = n => Math.round(Number(n) * 100);
-  if (lv.nb != null) fcArrState.nb = asPct(lv.nb);
-  if (lv.exp != null) fcArrState.exp = asPct(lv.exp);
-  if (lv.churn != null) fcArrState.churn = asPct(lv.churn);
-  if (lv.ren_adj != null) fcArrState.ren = asPct(lv.ren_adj);
-  ['cogs','sm','rd','ga'].forEach(function(k){
-    if (lv[k] != null) fcCostState[k] = Math.round(Number(lv[k]) * 1000) / 10;
+  (tables.forecast_income_statement || []).forEach(function(r){
+    put(r.period, 'is', {
+      revenue: fcNum(r.revenue), cogs: fcNum(r.cost_of_revenue), gross_profit: fcNum(r.gross_profit),
+      sm: fcNum(r.sales_and_marketing), rd: fcNum(r.research_and_development), ga: fcNum(r.general_and_administrative),
+      ebitda: fcNum(r.ebitda), da: fcNum(r.depreciation_and_amortization), interest: fcNum(r.interest_expense),
+      tax: fcNum(r.tax_expense), net_income: fcNum(r.net_income), ni: fcNum(r.net_income),
+    });
   });
-  if (lv.dso != null) fcWcState.dso = Number(lv.dso);
-  if (lv.dpo != null) fcWcState.dpo = Number(lv.dpo);
-  if (lv.capexPct != null) fcWcState.capexPct = Math.round(Number(lv.capexPct) * 1000) / 10;
+  (tables.forecast_cash_flow_statement || []).forEach(function(r){
+    put(r.period, 'cfs', {
+      beg_cash: fcNum(r.beginning_cash), ni: fcNum(r.net_income), da: fcNum(r.depreciation_and_amortization),
+      sbc: fcNum(r.stock_based_compensation), chg_ar: fcNum(r.change_in_accounts_receivable),
+      chg_dr: fcNum(r.change_in_deferred_revenue), chg_ap: fcNum(r.change_in_accounts_payable),
+      chg_pre: fcNum(r.change_in_prepaids), cfo: fcNum(r.net_cash_from_operating_activities),
+      capex: fcNum(r.capital_expenditures), cfi: fcNum(r.net_cash_from_investing_activities),
+      cff: fcNum(r.net_cash_from_financing_activities), net_change: fcNum(r.net_change_in_cash),
+      end_cash: fcNum(r.ending_cash), is_actual: false, _src: 'saved_version',
+    });
+  });
+  (tables.forecast_balance_sheet || []).forEach(function(r){
+    const dr = fcNum(r.deferred_revenue);
+    const liab = fcNum(r.total_liabilities);
+    put(r.period, 'bs', {
+      cash: fcNum(r.cash), ar: fcNum(r.accounts_receivable), ppe: fcNum(r.ppe_net),
+      prepaids: fcNum(r.prepaids_and_other_current), total_assets: fcNum(r.total_assets),
+      ap: fcNum(r.accounts_payable), dr: dr, deferred_rev: dr, debt: fcNum(r.debt),
+      other_liab: fcNum(r.other_liabilities), total_liab: liab, total_liabilities: liab,
+      equity: fcNum(r.equity), total_le: fcNum(r.total_liabilities_and_equity),
+    });
+  });
+  (tables.forecast_mrr_waterfall || []).forEach(function(r){
+    const churn = fcNum(r.churn_arr);
+    put(r.period, 'arr', {
+      arr_bop: fcNum(r.beginning_arr), arr_nb: fcNum(r.new_business_arr), arr_exp: fcNum(r.expansion_arr),
+      arr_react: fcNum(r.reactivation_arr), arr_cont: fcNum(r.contraction_arr), arr_churn: churn, arr_nr_churn: churn,
+      arr_ren: fcNum(r.renewal_arr), arr_nn: fcNum(r.net_new_arr), arr_eop: fcNum(r.ending_arr),
+      grr: fcNum(r.gross_retention_rate), nrr: fcNum(r.net_dollar_retention_rate), is_actual: false,
+    });
+  });
+  return byPeriod;
+}
+function fcSavedStatementCount(byPeriod){
+  let n = 0;
+  Object.keys(byPeriod).forEach(function(p){
+    const row = byPeriod[p];
+    if (!row) return;
+    ['is','cfs','bs','arr'].forEach(function(k){ if (fcRowHasNumber(row[k])) n += 1; });
+  });
+  return n;
+}
+function fcApplyForecastLevers(lv){
+  if (!lv || typeof lv !== 'object') return false;
+  const asPct = function(n){ return Math.round(Number(n) * 100); };
+  let applied = false;
+  if (lv.nb != null) { fcArrState.nb = asPct(lv.nb); applied = true; }
+  if (lv.exp != null) { fcArrState.exp = asPct(lv.exp); applied = true; }
+  if (lv.churn != null) { fcArrState.churn = asPct(lv.churn); applied = true; }
+  if (lv.ren_adj != null) { fcArrState.ren = asPct(lv.ren_adj); applied = true; }
+  ['cogs','sm','rd','ga'].forEach(function(k){
+    if (lv[k] != null) { fcCostState[k] = Math.round(Number(lv[k]) * 1000) / 10; applied = true; }
+  });
+  if (lv.dso != null) { fcWcState.dso = Number(lv.dso); applied = true; }
+  if (lv.dpo != null) { fcWcState.dpo = Number(lv.dpo); applied = true; }
+  if (lv.capexPct != null) { fcWcState.capexPct = Math.round(Number(lv.capexPct) * 1000) / 10; applied = true; }
   if (Array.isArray(lv.financingRounds)) {
+    if (!window._fcRoundsBeforeScreen) {
+      window._fcRoundsBeforeScreen = (fcFinRounds || []).map(function(r){ return Object.assign({}, r); });
+    }
     fcFinRounds = lv.financingRounds.map(function(r){ return Object.assign({}, r); });
-    if (window.SMPLFinancing) SMPLFinancing.saveRounds(fcFinRounds);
+    applied = true;
   }
-  if (v.req_active && typeof v.req_active === 'object') reqActive = Object.assign({}, v.req_active);
-  window._fcShowingVersion = { id: v.id, name: v.version_name, status: v.status };
+  return applied;
+}
+function fcHorizonName(key){
+  if (key === '3p9') return '3 + 9';
+  if (key === '6p6') return '6 + 6';
+  if (key === '9p3') return '9 + 3';
+  return '';
+}
+function fcScreenPeriodSentence(savedKey){
+  const key = savedKey && HORIZON[savedKey] ? savedKey : hz;
+  const name = fcHorizonName(key) || 'the open period';
+  const label = HORIZON[key] && HORIZON[key].label ? HORIZON[key].label : '';
+  const detail = label ? ' (' + label + ')' : '';
+  if (savedKey && HORIZON[savedKey]) {
+    return 'The screen is on ' + name + detail + ', the period saved with this version.';
+  }
+  return 'This copy has no saved period, so the screen stayed on ' + name + detail + '.';
+}
+function fcPaintScreenNote(text){
+  const note = document.getElementById('fcScreenNote');
+  if (!note) return;
+  if (!text) { note.hidden = true; note.innerHTML = ''; return; }
+  const esc = function(t){ return String(t).replace(/[&<>]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c]; }); };
+  note.hidden = false;
+  note.innerHTML = '<span>' + esc(text) + '</span><button type="button" class="act-btn" onclick="fcShowLoadedForecast()">Show the forecast in use</button>';
+}
+function fcShowLoadedForecast(){
+  window._fcScreenVersion = null;
+  fcArrState.nb = 100;
+  fcArrState.exp = 100;
+  fcArrState.churn = 100;
+  fcArrState.ren = 0;
+  if (window._fcRoundsBeforeScreen) {
+    fcFinRounds = window._fcRoundsBeforeScreen.map(function(r){ return Object.assign({}, r); });
+  }
+  fcSeedLevers();
   markScenarioDirty();
-  const status = document.getElementById('warehouseStatus');
-  if (status) {
-    status.textContent = 'Showing "' + v.version_name + '" on this screen only. Not loaded into the warehouse.';
-    status.style.color = 'var(--amber)';
-  }
-  if (v.horizon && HORIZON[v.horizon]) {
-    hz = v.horizon;
-    document.querySelectorAll('.hz-tab').forEach(function(b){ b.classList.remove('on'); });
-    const btn = document.querySelector('.hz-tab[onclick*="' + v.horizon + '"]');
-    if (btn) btn.classList.add('on');
-    const lbl = document.getElementById('hzLabel');
-    if (lbl) lbl.textContent = HORIZON[v.horizon].label;
-  }
+  const active = window.SMPL_ACTIVE_FORECAST;
+  const name = active && active.name ? active.name : 'the loaded forecast';
+  fcPaintScreenNote('Showing the forecast in use: ' + name + '. This is the book already loaded. Nothing new was written to the warehouse.');
   showTab('overview');
 }
+async function fcShowForecastVersion(id){
+  if (window._fcShowBusy) return;
+  window._fcShowBusy = true;
+  const list = window._fcSavedVersions || [];
+  const known = list.find(function(row){ return String(row.id) === String(id); });
+  const name = known && known.version_name ? known.version_name : 'this version';
+  fcPaintScreenNote('Opening "' + name + '"…');
+  document.querySelectorAll('[data-fc-show]').forEach(function(btn){
+    if (btn.getAttribute('data-fc-show') === String(id)) btn.textContent = 'Opening…';
+  });
+  try {
+    let orgId = null;
+    try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
+    if (!orgId) throw new Error('Sign in, then try Show in engine again.');
+    const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + '/export?organization_id=' + encodeURIComponent(orgId), { credentials: 'include' });
+    if (!res.ok) throw new Error('The saved plan did not load (HTTP ' + res.status + ').');
+    const packet = await res.json();
+    const tables = packet && packet.tables && typeof packet.tables === 'object' ? packet.tables : {};
+    const byPeriod = fcIndexSavedForecast(tables);
+    const statements = fcSavedStatementCount(byPeriod);
+    const levers = known && known.levers ? known.levers : null;
+    const levered = fcApplyForecastLevers(levers);
+    if (known && known.req_active && typeof known.req_active === 'object') reqActive = Object.assign({}, known.req_active);
+    const label = packet && packet.version_name ? packet.version_name : name;
+    if (!statements && !levered) {
+      window._fcScreenVersion = null;
+      fcPaintScreenNote('"' + label + '" has no saved plan. It was saved before the statements were stored. Save a new draft from the forecast you want to keep. Nothing was loaded into the warehouse.');
+      return;
+    }
+    window._fcScreenVersion = {
+      id: String(id),
+      name: label,
+      status: packet && packet.status,
+      levers: levers,
+      byPeriod: statements ? byPeriod : {},
+      statements: statements > 0,
+    };
+    if (packet && packet.horizon && HORIZON[packet.horizon]) {
+      hz = packet.horizon;
+      document.querySelectorAll('.hz-tab').forEach(function(b){ b.classList.remove('on'); });
+      const hzBtn = Array.prototype.find.call(document.querySelectorAll('.hz-tab'), function(b){
+        return (b.getAttribute('onclick') || '').indexOf(packet.horizon) >= 0;
+      });
+      if (hzBtn) hzBtn.classList.add('on');
+      const lbl = document.getElementById('hzLabel');
+      if (lbl) lbl.textContent = HORIZON[packet.horizon].label;
+    }
+    markScenarioDirty();
+    const periodNote = fcScreenPeriodSentence(packet && packet.horizon);
+    if (statements) {
+      fcPaintScreenNote('Showing "' + label + '". ' + periodNote + ' These are the saved statements. They are not loaded into the warehouse.');
+    } else {
+      fcPaintScreenNote('Showing "' + label + '". ' + periodNote + ' This draft has no saved statements, so the statements are the loaded forecast with its saved levers. Nothing was loaded into the warehouse.');
+    }
+    showTab('overview');
+  } catch (err) {
+    fcPaintScreenNote('Could not show "' + name + '". ' + (err && err.message ? err.message : 'Try again.') + ' Nothing was loaded into the warehouse.');
+  } finally {
+    window._fcShowBusy = false;
+  }
+}
+async function fcDeleteForecastVersion(id){
+  const list = window._fcSavedVersions || [];
+  const known = list.find(function(row){ return String(row.id) === String(id); });
+  const name = known && known.version_name ? known.version_name : 'this version';
+  if (!confirm('Delete "' + name + '"? This removes the saved copy. The forecast loaded in the warehouse stays.')) return;
+  fcPaintScreenNote('Deleting "' + name + '"…');
+  try {
+    let orgId = null;
+    try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
+    if (!orgId) throw new Error('Sign in, then try Delete again.');
+    const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + '?organization_id=' + encodeURIComponent(orgId), { method: 'DELETE', credentials: 'include' });
+    if (!res.ok) {
+      let detail = 'Could not delete that version.';
+      try {
+        const body = await res.json();
+        if (body && typeof body.detail === 'string') detail = body.detail;
+      } catch (e) { /* the response is already text */ }
+      throw new Error(detail);
+    }
+    if (window._fcScreenVersion && String(window._fcScreenVersion.id) === String(id)) {
+      window._fcScreenVersion = null;
+    }
+    fcPaintScreenNote('Deleted "' + name + '". The forecast loaded in the warehouse is unchanged.');
+    showTab('versions');
+  } catch (err) {
+    fcPaintScreenNote('Could not delete "' + name + '". ' + (err && err.message ? err.message : 'Try again.'));
+  }
+}
 window.fcShowForecastVersion = fcShowForecastVersion;
+window.fcShowLoadedForecast = fcShowLoadedForecast;
+window.fcDeleteForecastVersion = fcDeleteForecastVersion;
 
 // \u2500\u2500 INIT \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
 if(getCloseMonth()) updLabels();
@@ -10487,6 +10695,13 @@ if(getCloseMonth()) updLabels();
         if (typeof fcHcState === 'object' && fcHcState) fcHcState.hires = null;
         fcApplyCloseMonth(data && data.meta && data.meta.close_month);
         fcSeedLevers();
+        if (window._fcDropScreenOnHydrate) {
+          window._fcDropScreenOnHydrate = false;
+          window._fcScreenVersion = null;
+          if (typeof fcPaintScreenNote === 'function') fcPaintScreenNote('');
+        } else if (window._fcScreenVersion && typeof fcApplyForecastLevers === 'function') {
+          fcApplyForecastLevers(window._fcScreenVersion.levers);
+        }
         var paint = function () {
           markScenarioDirty();
           refresh({ skipDirty: true });
@@ -10603,7 +10818,10 @@ if(getCloseMonth()) updLabels();
     }
     if(typeof showTab==='function') showTab('versions',null);
   };
-  window.SMPL_ON_ORG_READY=function(){void smplHydrate();};
+  window.SMPL_ON_ORG_READY=function(){
+    window._fcDropScreenOnHydrate = true;
+    void smplHydrate();
+  };
   window.addEventListener('load',()=>{void smplHydrate();});
 
   /**

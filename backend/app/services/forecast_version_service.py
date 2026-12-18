@@ -231,6 +231,26 @@ def promote_forecast_version(
     return version
 
 
+def delete_forecast_version(
+    db: Session,
+    organization_id: uuid.UUID,
+    version_id: uuid.UUID,
+) -> str:
+    """Remove a saved forecast copy. The loaded warehouse book is left in place."""
+    org, _user_id = require_org_promoter(db, organization_id)
+    version = get_forecast_version(db, organization_id, version_id)
+    active = get_active_forecast_version(db, org)
+    if active is not None and active.id == version.id:
+        raise HTTPException(
+            status_code=409,
+            detail="This forecast is in use. The warehouse still reads it, so it stays until a different forecast is loaded.",
+        )
+    name = version.version_name
+    db.delete(version)
+    db.commit()
+    return name
+
+
 def stored_forecast_tables(version: ForecastVersion) -> dict[str, list[dict[str, Any]]]:
     """Tables saved on a version, ready to export or load back into the warehouse."""
     results = version.results or {}
