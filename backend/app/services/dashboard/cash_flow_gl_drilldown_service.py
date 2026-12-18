@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import date
 from decimal import Decimal
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.services.dashboard.query_utils import fetch_table_rows, table_exists, value_any
+from app.services.dashboard.query_utils import _table_columns, table_exists, value_any
 from app.services.dashboard.schemas import CashFlowDrilldownLine, CashFlowDrilldownResponse
 from app.services.management_pl.gl_hierarchy import GlEntry, classify_raw_gl_row, resolve_section_and_group
-from app.services.management_pl.service import _gl_version_label, _load_gl_raw
+from app.services.management_pl.service import _gl_version_label
 from app.services.reporting.period_utils import combined_scenario_for_period, to_period
 from app.services.reporting.validation_service import ValidationCheck, compare_values
 from app.services.workforce import integration
@@ -122,6 +124,44 @@ def _signed_line_amount(waterfall_type: str, amount: Decimal) -> Decimal:
     return -abs(amount)
 
 
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _month_predicate(columns: set[str], fields: tuple[str, ...]) -> str | None:
+    """SQL for the first non-empty date among fields, compared as YYYY-MM."""
+    present = [field for field in fields if field in columns and _IDENT.match(field)]
+    if not present:
+        return None
+    expr = "''"
+    for field in reversed(present):
+        cast = f"cast({field} as text)"
+        expr = (
+            f"case when {field} is not null and trim({cast}) <> '' "
+            f"then substr({cast}, 1, 7) else {expr} end"
+        )
+    return f"({expr}) = :period"
+
+
+def _rows_for_month(
+    session: Session,
+    table: str,
+    organization_id: uuid.UUID,
+    period: str,
+    fields: tuple[str, ...],
+) -> list[dict]:
+    """Rows for one month. A later cell reads the table again, so a new load is visible."""
+    if not _IDENT.match(table) or not table_exists(session, table):
+        return []
+    predicate = _month_predicate(_table_columns(session, table), fields)
+    if predicate is None:
+        return []
+    rows = session.execute(
+        text(f'select * from "{table}" where organization_id = :oid and {predicate}'),
+        {"oid": str(organization_id), "period": to_period(period)},
+    ).mappings()
+    return [dict(row) for row in rows]
+
+
 def _load_gl_entries_for_cell(
     session: Session,
     organization_id: uuid.UUID,
@@ -130,12 +170,9 @@ def _load_gl_entries_for_cell(
     source_scenario: str,
 ) -> list[tuple[GlEntry, dict]]:
     matched: list[tuple[GlEntry, dict]] = []
-    for raw in _load_gl_raw(session, organization_id):
+    for raw in _rows_for_month(session, "gl_actuals", organization_id, period, ("period",)):
         version = _gl_version_label(raw, default=source_scenario)
         if version.lower() != source_scenario.lower():
-            continue
-        period_key = to_period(str(raw.get("period") or ""))
-        if period_key != period:
             continue
         entry = classify_raw_gl_row({**dict(raw), "version": version})
         if entry:
@@ -152,10 +189,9 @@ def _invoice_collection_lines(
     if not table_exists(session, "actual_invoices"):
         return []
     lines: list[CashFlowDrilldownLine] = []
-    for raw in fetch_table_rows(session, "actual_invoices", organization_id):
-        invoice_period = to_period(str(raw.get("invoice_period") or raw.get("period") or ""))
-        if invoice_period != period:
-            continue
+    for raw in _rows_for_month(
+        session, "actual_invoices", organization_id, period, ("invoice_period", "period")
+    ):
         if str(raw.get("payment_status") or "").lower() != "paid":
             continue
         amount = value_any(raw, "invoice_amount", "amount")
@@ -199,9 +235,7 @@ def _commission_cash_lines(
         table = f"{prefix}{suffix}"
         if not table_exists(session, table):
             continue
-        for raw in fetch_table_rows(session, table, organization_id):
-            if to_period(str(raw.get("period") or "")) != period:
-                continue
+        for raw in _rows_for_month(session, table, organization_id, period, ("period",)):
             amount = value_any(raw, "commission_amount")
             if amount == 0:
                 continue
@@ -223,9 +257,7 @@ def _commission_cash_lines(
             )
     schedule = f"{prefix}{COMMISSION_SCHEDULE_SUFFIX}"
     if table_exists(session, schedule):
-        for raw in fetch_table_rows(session, schedule, organization_id):
-            if to_period(str(raw.get("period") or "")) != period:
-                continue
+        for raw in _rows_for_month(session, schedule, organization_id, period, ("period",)):
             plan = str(raw.get("plan_id") or "").strip()
             amount = value_any(raw, "commission_payout")
             if amount == 0 or plan in covered:
@@ -262,10 +294,9 @@ def _vendor_payment_lines(
     if not table_exists(session, table):
         return []
     lines: list[CashFlowDrilldownLine] = []
-    for raw in fetch_table_rows(session, table, organization_id):
-        paid = str(raw.get("payment_date") or raw.get("period") or "")
-        if not paid or to_period(paid) != period:
-            continue
+    for raw in _rows_for_month(
+        session, table, organization_id, period, ("payment_date", "period")
+    ):
         amount = value_any(raw, "amount")
         if amount == 0:
             continue

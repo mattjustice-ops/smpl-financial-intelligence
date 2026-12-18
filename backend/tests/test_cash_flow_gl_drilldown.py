@@ -190,6 +190,55 @@ def test_vendor_cash_without_payments_falls_back_to_gl_and_says_so(monkeypatch) 
     assert res.message == svc.VENDOR_EXPENSE_NOTE
 
 
+def test_cash_cell_reads_that_month_from_the_ledger() -> None:
+    import uuid
+
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+
+    from app.services.dashboard import cash_flow_gl_drilldown_service as svc
+
+    session = Session(create_engine("sqlite://"))
+    session.execute(text(
+        "create table gl_actuals (organization_id text, period text, version text, amount text, "
+        "account_name text, account_number text, account_group text, department text, "
+        "expense_type text, statement text)"
+    ))
+    session.execute(text(
+        "create table actual_invoices (organization_id text, invoice_period text, period text, "
+        "payment_status text, invoice_amount text, customer_name text)"
+    ))
+
+    def gl(period: str, version: str) -> None:
+        session.execute(
+            text(
+                "insert into gl_actuals values (:o, :p, :v, '10', 'Cloud Infrastructure', "
+                "'6410', 'Hosting', 'G&A', 'Vendor', 'Income')"
+            ),
+            {"o": ORG, "p": period, "v": version},
+        )
+
+    gl("2026-09-01", "Actual")
+    gl("2026-08-01", "Actual")
+    gl("2026-09-01", "Budget")
+    session.execute(
+        text("insert into actual_invoices values (:o, '2026-09', '2026-08', 'paid', '40', 'North')"),
+        {"o": ORG},
+    )
+    session.execute(
+        text("insert into actual_invoices values (:o, '', '2026-08', 'paid', '15', 'South')"),
+        {"o": ORG},
+    )
+    session.commit()
+    org = uuid.UUID(ORG)
+    entries = svc._load_gl_entries_for_cell(session, org, period="2026-09", source_scenario="Actual")
+    assert [entry.period for entry, _raw in entries] == ["2026-09"]
+    september = svc._invoice_collection_lines(session, org, period="2026-09")
+    august = svc._invoice_collection_lines(session, org, period="2026-08")
+    assert [line.vendor_name for line in september] == ["North"]
+    assert [line.vendor_name for line in august] == ["South"]
+
+
 def test_gl_entry_matches_revenue_collections() -> None:
     entry = _entry(
         account_number="4000",
