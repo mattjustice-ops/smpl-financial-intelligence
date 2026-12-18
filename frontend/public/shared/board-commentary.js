@@ -6577,12 +6577,20 @@
       return;
     }
     var base = (global.SMPL_API_BASE || "/api/v1").replace(/\/$/, "");
+    var planQuery = "";
+    try {
+      var forecastPlan = sessionStorage.getItem("smpl.forecastCompare");
+      var budgetPlan = sessionStorage.getItem("smpl.budgetCompare");
+      if (forecastPlan) planQuery += "&forecast_version_id=" + encodeURIComponent(forecastPlan);
+      if (budgetPlan) planQuery += "&budget_version_id=" + encodeURIComponent(budgetPlan);
+    } catch (planErr) { /* private mode */ }
     var url =
       base +
       "/validation-engine/commentary.xlsx?organization_id=" +
       encodeURIComponent(org) +
       "&as_of_period=" +
-      encodeURIComponent(global.CLOSE_MONTH);
+      encodeURIComponent(global.CLOSE_MONTH) +
+      planQuery;
     workbookProgress("preparing");
     workbookProgress("writing");
     fetch(url, {

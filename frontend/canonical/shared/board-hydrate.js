@@ -1739,6 +1739,12 @@
       block_on_failure: "false",
       package_mode: "full_board",
     });
+    try {
+      var forecastPlan = sessionStorage.getItem("smpl.forecastCompare");
+      var budgetPlan = sessionStorage.getItem("smpl.budgetCompare");
+      if (forecastPlan) params.set("forecast_version_id", forecastPlan);
+      if (budgetPlan) params.set("budget_version_id", budgetPlan);
+    } catch (planErr) { /* private mode */ }
 
     var exportTimeoutMs = 900000;
 

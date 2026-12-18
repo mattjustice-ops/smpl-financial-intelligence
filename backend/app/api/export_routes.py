@@ -66,6 +66,44 @@ def _export_params(
     return params
 
 
+def _with_selected_plans(params: dict, forecast_version_id: str | None, budget_version_id: str | None) -> dict:
+    """Keep the screen's forecast and budget choice on the export."""
+    if forecast_version_id:
+        params["forecast_version_id"] = forecast_version_id
+    if budget_version_id:
+        params["budget_version_id"] = budget_version_id
+    return params
+
+
+def _plans_for(db: Session, organization_id: uuid.UUID, params: dict):
+    from app.models.organization import Organization
+    from app.services.reporting.package_plan import resolve_package_plans
+
+    org = db.get(Organization, organization_id)
+    if org is None:
+        get_organization_or_404(db, organization_id)
+    return resolve_package_plans(
+        db,
+        org,
+        params.get("forecast_version_id"),
+        params.get("budget_version_id"),
+    )
+
+
+def _plan_text(plans, text: str | None) -> str:
+    body = (text or "").strip()
+    return plans.line() if not body else f"{plans.line()}\n\n{body}"
+
+
+def _plan_headers(plans, **extra: str) -> dict[str, str]:
+    headers = {
+        "X-Forecast-Plan": plans.forecast_name,
+        "X-Budget-Plan": plans.budget_name,
+    }
+    headers.update(extra)
+    return headers
+
+
 def _org_for_board_export(
     db: Session,
     organization_id: uuid.UUID,
@@ -616,55 +654,69 @@ def export_mda_package(
     region: str | None = Query(None),
     segment: str | None = Query(None),
     owner: str | None = Query(None),
+    forecast_version_id: str | None = Query(None),
+    budget_version_id: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> Response:
     """SMPL MD&A Excel package — Prompt 2 template refresh + Claude commentary."""
     from app.services.reporting.export.board_export_service import build_mda_package_xlsx_bytes
+    from app.services.reporting.package_plan import use_package_plans
 
     _org_for_board_export(db, organization_id, include_ai_commentary=include_ai_commentary)
     as_of = reporting_period or as_of_period
-    params = _export_params(
-        scenario,
-        start_period,
-        end_period,
-        period,
-        quarter,
-        fiscal_year,
-        as_of,
-        waterfall_type,
-        marketing_channel,
-        region,
-        segment,
-        owner,
+    params = _with_selected_plans(
+        _export_params(
+            scenario,
+            start_period,
+            end_period,
+            period,
+            quarter,
+            fiscal_year,
+            as_of,
+            waterfall_type,
+            marketing_channel,
+            region,
+            segment,
+            owner,
+        ),
+        forecast_version_id,
+        budget_version_id,
     )
+    plans = _plans_for(db, organization_id, params)
     try:
-        bundle = collect_bundle(
-            db,
-            organization_id,
-            include_ai_commentary=False,
-            **params,
-        )
+        with use_package_plans(plans):
+            bundle = collect_bundle(
+                db,
+                organization_id,
+                include_ai_commentary=False,
+                **params,
+            )
+            _check_validation(bundle, block_on_failure)
+            ts_data, cash_bridge_data = _load_board_export_enrichment(db, organization_id, bundle)
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("MD&A package bundle collection failed")
         raise HTTPException(
             status_code=500,
             detail=f"Export bundle failed: {type(exc).__name__}: {exc}",
         ) from exc
-    _check_validation(bundle, block_on_failure)
-    ts_data, cash_bridge_data = _load_board_export_enrichment(db, organization_id, bundle)
     freeze_kwargs: dict = {}
-    context_source = "live"
-    from app.services.close_context.freeze_blob_service import get_servable_freeze
+    context_source = "selected_plan" if plans.differs else "live"
+    if not plans.differs:
+        from app.services.close_context.freeze_blob_service import get_servable_freeze
 
-    freeze = get_servable_freeze(db, organization_id, bundle.as_of_period)
-    if freeze is not None:
-        context_source = "freeze"
-        freeze_kwargs = {
-            "freeze_context_text": freeze.context_text,
-            "freeze_context_as_of": freeze.context_as_of_iso,
-            "freeze_status": freeze.status,
-            "freeze_stale": freeze.stale,
-        }
+        freeze = get_servable_freeze(db, organization_id, bundle.as_of_period)
+        if freeze is not None:
+            context_source = "freeze"
+            freeze_kwargs = {
+                "freeze_context_text": _plan_text(plans, freeze.context_text),
+                "freeze_context_as_of": freeze.context_as_of_iso,
+                "freeze_status": freeze.status,
+                "freeze_stale": freeze.stale,
+            }
+    if not freeze_kwargs:
+        freeze_kwargs = {"freeze_context_text": plans.line()}
     try:
         content, package_source = build_mda_package_xlsx_bytes(
             bundle,
@@ -683,19 +735,22 @@ def export_mda_package(
     if not content:
         raise HTTPException(status_code=500, detail="MD&A package export returned empty content.")
     period_label = bundle.as_of_period.replace("-", "_")
-    filename = f"SMPL_MDA_Package_{period_label}.xlsx"
+    filename = f"SMPL_MDA_Package_{period_label}{plans.file_token()}.xlsx"
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "X-Export-Validation": bundle.validation.status if bundle.validation else "unknown",
-            "X-MDA-Package-Source": package_source,
-            "X-MDA-Package-Engine": "claude_prompt2",
-            "X-MDA-AI-Commentary": "true" if include_ai_commentary else "false",
-            "X-As-Of-Period": bundle.as_of_period,
-            "X-Context-Source": context_source,
-        },
+        headers=_plan_headers(
+            plans,
+            **{
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Export-Validation": bundle.validation.status if bundle.validation else "unknown",
+                "X-MDA-Package-Source": package_source,
+                "X-MDA-Package-Engine": "claude_prompt2",
+                "X-MDA-AI-Commentary": "true" if include_ai_commentary else "false",
+                "X-As-Of-Period": bundle.as_of_period,
+                "X-Context-Source": context_source,
+            },
+        ),
     )
 
 
@@ -718,26 +773,14 @@ def _run_mda_package_job(
     db = SessionLocal()
     try:
         get_organization_or_404(db, organization_id)
-
-        update_export_job_message(job_id, "Using frozen close…")
-        from app.services.close_context.freeze_blob_service import load_mda_export_artifacts
-
-        as_of = str(bundle_params.get("as_of_period") or "")
-        try:
-            bundle, ts_data, cash_bridge_data, freeze = load_mda_export_artifacts(
-                db, organization_id, as_of
-            )
-        except ValueError as exc:
-            raise RuntimeError(str(exc)) from exc
+        plans, bundle, ts_data, cash_bridge_data, freeze_kwargs, context_source, _labor = _job_books(
+            db,
+            organization_id,
+            bundle_params,
+            job_id,
+        )
         if block_on_failure:
             _check_validation(bundle, True)
-        context_source = "freeze"
-        freeze_kwargs = {
-            "freeze_context_text": freeze.context_text,
-            "freeze_context_as_of": freeze.context_as_of_iso,
-            "freeze_status": freeze.status,
-            "freeze_stale": freeze.stale,
-        }
     finally:
         db.close()
 
@@ -756,14 +799,17 @@ def _run_mda_package_job(
             job_id,
             content,
             message="MD&A package ready",
-            headers_extra={
-                "X-Export-Validation": bundle.validation.status if bundle.validation else "unknown",
-                "X-MDA-Package-Source": package_source,
-                "X-MDA-Package-Engine": "claude_prompt2",
-                "X-MDA-AI-Commentary": "true" if include_ai_commentary else "false",
-                "X-As-Of-Period": bundle.as_of_period,
-                "X-Context-Source": context_source,
-            },
+            headers_extra=_plan_headers(
+                plans,
+                **{
+                    "X-Export-Validation": bundle.validation.status if bundle.validation else "unknown",
+                    "X-MDA-Package-Source": package_source,
+                    "X-MDA-Package-Engine": "claude_prompt2",
+                    "X-MDA-AI-Commentary": "true" if include_ai_commentary else "false",
+                    "X-As-Of-Period": bundle.as_of_period,
+                    "X-Context-Source": context_source,
+                },
+            ),
         )
         try:
             from app.services.reporting.export.evidence_pack import build_evidence_pack
@@ -788,6 +834,48 @@ def _run_mda_package_job(
             logger.exception("Failed to attach Evidence Pack metadata to package job %s", job_id)
     finally:
         reset_usage_context(tokens)
+
+
+def _job_books(db, organization_id, bundle_params: dict, job_id: str, *, labor: bool = False):
+    """Books for one package. A different plan is read live so a later budget year opens on that forecast."""
+    from app.services.reporting.export.export_jobs import update_export_job_message
+    from app.services.reporting.package_plan import collect_selected_mda, use_package_plans
+
+    plans = _plans_for(db, organization_id, bundle_params)
+    as_of = str(bundle_params.get("as_of_period") or "")
+    update_export_job_message(job_id, "Reading the selected plans…" if plans.differs else "Using frozen close…")
+    with use_package_plans(plans):
+        if plans.differs:
+            bundle, ts_data, cash_bridge_data, context = collect_selected_mda(
+                db,
+                organization_id,
+                as_of_period=as_of,
+                start_period=str(bundle_params.get("start_period") or as_of),
+                end_period=str(bundle_params.get("end_period") or as_of),
+            )
+            freeze_kwargs = {
+                "freeze_context_text": _plan_text(plans, context),
+                "freeze_context_as_of": None,
+                "freeze_status": "COMPLETE",
+                "freeze_stale": False,
+            }
+            context_source = "selected_plan"
+        else:
+            from app.services.close_context.freeze_blob_service import load_mda_export_artifacts
+
+            try:
+                bundle, ts_data, cash_bridge_data, freeze = load_mda_export_artifacts(db, organization_id, as_of)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from exc
+            freeze_kwargs = {
+                "freeze_context_text": _plan_text(plans, freeze.context_text),
+                "freeze_context_as_of": freeze.context_as_of_iso,
+                "freeze_status": freeze.status,
+                "freeze_stale": freeze.stale,
+            }
+            context_source = "freeze"
+        labor_mix = _labor_mix(db, organization_id, bundle.as_of_period) if labor else None
+    return plans, bundle, ts_data, cash_bridge_data, freeze_kwargs, context_source, labor_mix
 
 
 def _labor_mix(db, organization_id, as_of: str):
@@ -832,23 +920,18 @@ def _run_mda_deck_job(
         if db.get_bind().dialect.name == "postgresql":
             db.execute(text("SET statement_timeout = '120s'"))
         get_organization_or_404(db, organization_id)
-
-        update_export_job_message(job_id, "Using frozen close…")
-        from app.services.close_context.freeze_blob_service import load_mda_export_artifacts
-
-        as_of = str(bundle_params.get("as_of_period") or "")
-        try:
-            bundle, ts_data, cash_bridge_data, freeze = load_mda_export_artifacts(
-                db, organization_id, as_of
-            )
-        except ValueError as exc:
-            raise RuntimeError(str(exc)) from exc
+        plans, bundle, ts_data, cash_bridge_data, freeze_kwargs, context_source, labor_mix = _job_books(
+            db,
+            organization_id,
+            bundle_params,
+            job_id,
+            labor=True,
+        )
         finalized = _close_finalized(db, organization_id, bundle.as_of_period)
-        labor_mix = _labor_mix(db, organization_id, bundle.as_of_period)
-        freeze_status = freeze.status
-        freeze_as_of = freeze.context_as_of_iso
-        freeze_stale = freeze.stale
-        freeze_context_text = freeze.context_text
+        freeze_status = freeze_kwargs.get("freeze_status")
+        freeze_as_of = freeze_kwargs.get("freeze_context_as_of")
+        freeze_stale = bool(freeze_kwargs.get("freeze_stale"))
+        freeze_context_text = freeze_kwargs.get("freeze_context_text")
     finally:
         db.close()
 
@@ -875,18 +958,21 @@ def _run_mda_deck_job(
             job_id,
             content,
             message="MD&A deck ready",
-            headers_extra={
-                "X-Export-Validation": "not_run",
-                "X-Board-Package-Engine": "smpl-board-v2",
-                "X-Board-PPTX-Source": pptx_source,
-                "X-Board-AI-Commentary": "true" if include_ai_commentary else "false",
-                "X-Board-Deck-Kind": "mda",
-                "X-As-Of-Period": bundle.as_of_period,
-                "X-Context-Source": "freeze",
-                "X-Freeze-Status": freeze_status,
-                "X-Context-As-Of": freeze_as_of,
-                "X-Freeze-Stale": "true" if freeze_stale else "false",
-            },
+            headers_extra=_plan_headers(
+                plans,
+                **{
+                    "X-Export-Validation": "not_run",
+                    "X-Board-Package-Engine": "smpl-board-v2",
+                    "X-Board-PPTX-Source": pptx_source,
+                    "X-Board-AI-Commentary": "true" if include_ai_commentary else "false",
+                    "X-Board-Deck-Kind": "mda",
+                    "X-As-Of-Period": bundle.as_of_period,
+                    "X-Context-Source": context_source,
+                    "X-Freeze-Status": str(freeze_status or ""),
+                    "X-Context-As-Of": str(freeze_as_of or ""),
+                    "X-Freeze-Stale": "true" if freeze_stale else "false",
+                },
+            ),
         )
         try:
             from app.services.reporting.export.export_jobs import update_export_job_metadata
@@ -927,6 +1013,8 @@ def start_mda_package_job(
     region: str | None = Query(None),
     segment: str | None = Query(None),
     owner: str | None = Query(None),
+    forecast_version_id: str | None = Query(None),
+    budget_version_id: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> dict:
     """Start background MD&A package job (avoids Railway 5-minute idle timeout)."""
@@ -938,20 +1026,25 @@ def start_mda_package_job(
 
     _org_for_board_export(db, organization_id, include_ai_commentary=include_ai_commentary)
     as_of = reporting_period or as_of_period
-    bundle_params = _export_params(
-        scenario,
-        start_period,
-        end_period,
-        period,
-        quarter,
-        fiscal_year,
-        as_of,
-        waterfall_type,
-        marketing_channel,
-        region,
-        segment,
-        owner,
+    bundle_params = _with_selected_plans(
+        _export_params(
+            scenario,
+            start_period,
+            end_period,
+            period,
+            quarter,
+            fiscal_year,
+            as_of,
+            waterfall_type,
+            marketing_channel,
+            region,
+            segment,
+            owner,
+        ),
+        forecast_version_id,
+        budget_version_id,
     )
+    plans = _plans_for(db, organization_id, bundle_params)
     pack_period = as_of or bundle_params["as_of_period"]
     _require_servable_freeze_for_mda(db, organization_id, pack_period)
     period_label = pack_period.replace("-", "_")
@@ -965,7 +1058,7 @@ def start_mda_package_job(
                 include_ai_commentary=include_ai_commentary,
                 block_on_failure=block_on_failure,
             ),
-            filename=f"SMPL_MDA_Package_{period_label}.xlsx",
+            filename=f"SMPL_MDA_Package_{period_label}{plans.file_token()}.xlsx",
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             organization_id=organization_id,
             as_of_period=bundle_params.get("as_of_period") or as_of,
@@ -1008,6 +1101,8 @@ def start_mda_deck_job(
     region: str | None = Query(None),
     segment: str | None = Query(None),
     owner: str | None = Query(None),
+    forecast_version_id: str | None = Query(None),
+    budget_version_id: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> dict:
     """Start background MD&A deck job (avoids Railway 5-minute idle timeout)."""
@@ -1019,20 +1114,25 @@ def start_mda_deck_job(
 
     org = _org_for_board_export(db, organization_id, include_ai_commentary=include_ai_commentary)
     as_of = reporting_period or as_of_period
-    bundle_params = _export_params(
-        scenario,
-        start_period,
-        end_period,
-        period,
-        quarter,
-        fiscal_year,
-        as_of,
-        waterfall_type,
-        marketing_channel,
-        region,
-        segment,
-        owner,
+    bundle_params = _with_selected_plans(
+        _export_params(
+            scenario,
+            start_period,
+            end_period,
+            period,
+            quarter,
+            fiscal_year,
+            as_of,
+            waterfall_type,
+            marketing_channel,
+            region,
+            segment,
+            owner,
+        ),
+        forecast_version_id,
+        budget_version_id,
     )
+    plans = _plans_for(db, organization_id, bundle_params)
     deck_period = as_of or bundle_params["as_of_period"]
     assert_prompt5_regen_cap(db, org, deck_period)
     freeze = _require_servable_freeze_for_mda(db, organization_id, deck_period)
@@ -1051,7 +1151,7 @@ def start_mda_deck_job(
                 scenario_mode=scenario_mode,
                 package_mode=package_mode,
             ),
-            filename=f"mda_deck_{deck_period}.pptx",
+            filename=f"mda_deck_{deck_period}{plans.file_token()}.pptx",
             content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
             organization_id=organization_id,
             as_of_period=bundle_params.get("as_of_period") or as_of,
@@ -1194,36 +1294,46 @@ def export_variance_commentary(
     region: str | None = Query(None),
     segment: str | None = Query(None),
     owner: str | None = Query(None),
+    forecast_version_id: str | None = Query(None),
+    budget_version_id: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> Response:
+    from app.services.reporting.package_plan import use_package_plans
+
     get_organization_or_404(db, organization_id)
-    params = _export_params(
-        scenario,
-        start_period,
-        end_period,
-        period,
-        quarter,
-        fiscal_year,
-        as_of_period,
-        waterfall_type,
-        marketing_channel,
-        region,
-        segment,
-        owner,
+    params = _with_selected_plans(
+        _export_params(
+            scenario,
+            start_period,
+            end_period,
+            period,
+            quarter,
+            fiscal_year,
+            as_of_period,
+            waterfall_type,
+            marketing_channel,
+            region,
+            segment,
+            owner,
+        ),
+        forecast_version_id,
+        budget_version_id,
     )
+    plans = _plans_for(db, organization_id, params)
     try:
-        bundle = collect_bundle(db, organization_id, include_ai_commentary=include_ai_commentary, **params)
+        with use_package_plans(plans):
+            bundle = collect_bundle(db, organization_id, include_ai_commentary=include_ai_commentary, **params)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Export bundle failed: {exc}") from exc
     try:
         content = build_excel_variance_commentary(bundle)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Excel export failed: {exc}") from exc
-    filename = f"variance_commentary_{bundle.as_of_period}.xlsx"
+    filename = f"variance_commentary_{bundle.as_of_period}{plans.file_token()}.xlsx"
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=_plan_headers(plans, **{"Content-Disposition": f'attachment; filename="{filename}"'}),
     )
 
 
@@ -1545,48 +1655,61 @@ def export_mda_deck(
     region: str | None = Query(None),
     segment: str | None = Query(None),
     owner: str | None = Query(None),
+    forecast_version_id: str | None = Query(None),
+    budget_version_id: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> Response:
     """MD&A operating review deck — Claude Prompt 5 full fresh build from data source."""
+    from app.services.reporting.package_plan import use_package_plans
+
     _org_for_board_export(db, organization_id, include_ai_commentary=include_ai_commentary)
     as_of = reporting_period or as_of_period
-    params = _export_params(
-        scenario,
-        start_period,
-        end_period,
-        period,
-        quarter,
-        fiscal_year,
-        as_of,
-        waterfall_type,
-        marketing_channel,
-        region,
-        segment,
-        owner,
+    params = _with_selected_plans(
+        _export_params(
+            scenario,
+            start_period,
+            end_period,
+            period,
+            quarter,
+            fiscal_year,
+            as_of,
+            waterfall_type,
+            marketing_channel,
+            region,
+            segment,
+            owner,
+        ),
+        forecast_version_id,
+        budget_version_id,
     )
+    plans = _plans_for(db, organization_id, params)
     freeze = _require_servable_freeze_for_mda(db, organization_id, params["as_of_period"])
     _ = include_validation
     try:
-        bundle = collect_bundle(
-            db,
-            organization_id,
-            include_ai_commentary=False,
-            include_validation=False,
-            **params,
-        )
-        from app.services.reporting.export.board_review.from_bundle import attach_prior_year
+        with use_package_plans(plans):
+            bundle = collect_bundle(
+                db,
+                organization_id,
+                include_ai_commentary=False,
+                include_validation=False,
+                **params,
+            )
+            from app.services.reporting.export.board_review.from_bundle import attach_prior_year
 
-        attach_prior_year(db, organization_id, bundle)
+            attach_prior_year(db, organization_id, bundle)
+            ts_data, cash_bridge_data = _load_board_export_enrichment(db, organization_id, bundle)
+            labor_mix = _labor_mix(db, organization_id, bundle.as_of_period)
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("MD&A deck bundle collection failed")
         raise HTTPException(
             status_code=500,
             detail=f"Export bundle failed: {type(exc).__name__}: {exc}",
         ) from exc
-    ts_data, cash_bridge_data = _load_board_export_enrichment(db, organization_id, bundle)
     finalized = _close_finalized(db, organization_id, bundle.as_of_period)
-    labor_mix = _labor_mix(db, organization_id, bundle.as_of_period)
-    return _board_pptx_response(
+    context = freeze.context_text if not plans.differs else None
+    response = _board_pptx_response(
         bundle,
         include_commentary=include_commentary,
         include_validation_appendix=include_appendix,
@@ -1596,11 +1719,14 @@ def export_mda_deck(
         deck_kind="mda",
         ts_data=ts_data,
         cash_bridge_data=cash_bridge_data,
-        freeze_context_text=freeze.context_text,
-        freeze_context_as_of=freeze.context_as_of_iso,
+        freeze_context_text=_plan_text(plans, context),
+        freeze_context_as_of=None if plans.differs else freeze.context_as_of_iso,
         freeze_status=freeze.status,
-        freeze_stale=freeze.stale,
+        freeze_stale=False if plans.differs else freeze.stale,
         fail_closed=block_on_failure,
         finalized=finalized,
         labor_mix=labor_mix,
     )
+    response.headers["X-Forecast-Plan"] = plans.forecast_name
+    response.headers["X-Budget-Plan"] = plans.budget_name
+    return response

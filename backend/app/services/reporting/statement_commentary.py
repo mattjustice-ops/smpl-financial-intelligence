@@ -1215,6 +1215,9 @@ def commentary_export(
     history: dict | None = None,
     entity_name: str,
     analyses: list[dict] | None = None,
+    forecast_plan: str | None = None,
+    budget_plan: str | None = None,
+    plan_file: str = "",
 ) -> tuple[bytes, str]:
     """Workbook bytes and the download name. Draft until the close is finalized."""
     from app.services.reporting.export.mda_variance_package import build_mda_package, export_filename
@@ -1230,5 +1233,9 @@ def commentary_export(
         allowed=allowed,
         allowed_by=allowed_by,
         allowed_at=allowed_at,
+        forecast_plan=forecast_plan,
+        budget_plan=budget_plan,
     )
+    if plan_file:
+        built["stamp"]["planFile"] = plan_file
     return render_mdna_workbook(built), export_filename(built)
