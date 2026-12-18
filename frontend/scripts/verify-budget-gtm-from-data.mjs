@@ -191,6 +191,9 @@ check('showing a budget version clears the previous one first',
 check('save updates writes only the open budget draft',
   be.includes('openDraft ? openDraft.id : undefined')
   && be.includes("saveBudgetVersion('draft', { updateOpen: true })"));
+check('showing a budget draft restores the mix and funnel rates saved on that draft',
+  be.includes('function restoreSavedBudgetAssumptions(')
+  && /reseedPlanFromHistory\('show-version'\);\r?\n  restoreSavedBudgetAssumptions\(v\.levers\);/.test(be));
 const versionBox = {
   STATE: {
     gtmSpendByChannel: { '2027-01': { 'Paid Search': 9 } },
