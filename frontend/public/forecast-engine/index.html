@@ -557,6 +557,8 @@ function getWarehouseARR(p){
 function getForecastARR(p){
   var savedArr=fcScreenStmt(p,'arr');
   if(savedArr) return savedArr;
+  var draftArr=fcOpenDraftRow(p,'arr');
+  if(draftArr && fcArrLeversMatchOpenDraft()) return draftArr;
   if(p<=getCloseMonth()){
     var a=SRC.actuals[p];
     if(a && a.arr_eop!=null) return {
@@ -578,12 +580,16 @@ function getForecastARR(p){
 }
 
 function getOutlookIS(p){
+  var draft=fcOpenDraftRow(p,'is');
+  if(draft) return draft;
   if(!window.SMPLOutlook) return null;
   var row=window.SMPLOutlook.getWarehouseIS(p,ALL_P,getCloseMonth());
   return outlookRowHasValues(row)?row:null;
 }
 
 function getOutlookCFS(p){
+  var draft=fcOpenDraftRow(p,'cfs');
+  if(draft) return draft;
   if(!window.SMPLOutlook) return null;
   var row=window.SMPLOutlook.getWarehouseCFS(p,ALL_P,getCloseMonth());
   return outlookRowHasValues(row)?row:null;
@@ -603,6 +609,8 @@ function cfsFromWarehouse(p){
 }
 
 function getOutlookBS(p){
+  var draft=fcOpenDraftRow(p,'bs');
+  if(draft) return draft;
   if(!window.SMPLOutlook) return null;
   var row=window.SMPLOutlook.getWarehouseBS(p,ALL_P,getCloseMonth());
   return outlookRowHasValues(row)?row:null;
@@ -610,6 +618,28 @@ function getOutlookBS(p){
 
 function isForecastPeriod(p){
   return p>getCloseMonth();
+}
+
+/** The open draft's own row for a forecast month. Actual months stay on the warehouse. */
+function fcOpenDraftRow(p, kind){
+  var screen=window._fcScreenVersion;
+  if(!screen || screen.status!=='draft' || !screen.byPeriod || !isForecastPeriod(p)) return null;
+  var row=screen.byPeriod[p];
+  if(!row || !fcRowHasNumber(row[kind])) return null;
+  return row[kind];
+}
+
+/** True when the ARR levers are still the ones saved on the open draft. */
+function fcArrLeversMatchOpenDraft(){
+  var screen=window._fcScreenVersion;
+  if(!screen || screen.status!=='draft' || !screen.levers) return false;
+  var lv=screen.levers;
+  var asPct=function(n){ return Math.round(Number(n)*100); };
+  if(lv.nb!=null && fcArrState.nb!==asPct(lv.nb)) return false;
+  if(lv.exp!=null && fcArrState.exp!==asPct(lv.exp)) return false;
+  if(lv.churn!=null && fcArrState.churn!==asPct(lv.churn)) return false;
+  if(lv.ren_adj!=null && fcArrState.ren!==asPct(lv.ren_adj)) return false;
+  return true;
 }
 
 function enrichForecastIS(is){
@@ -783,8 +813,9 @@ function fcPlanOverlay(p){
   if(!w) return null;
   var lv=getLevers(), seed=fcLeverSeed();
   var wRev=Number(w.revenue)||0;
-  var bridge=fcRevenueBridge()[p];
-  var dSub=bridge&&bridge.sub!=null?bridge.sub-fcRowSub(w):fcArrLeverSubDelta(p);
+  var keepDraftRevenue=fcArrLeversMatchOpenDraft();
+  var bridge=keepDraftRevenue?null:fcRevenueBridge()[p];
+  var dSub=keepDraftRevenue?0:(bridge&&bridge.sub!=null?bridge.sub-fcRowSub(w):fcArrLeverSubDelta(p));
   if(Math.abs(dSub)<0.5) dSub=0;
   var dDr=0;
   if(bridge&&bridge.chg_dr!=null){
@@ -797,6 +828,7 @@ function fcPlanOverlay(p){
   var dImpl=fcImplRevenue(p)-fcRowImpl(w);
   if(Math.abs(dRsvc)<0.5) dRsvc=0;
   if(Math.abs(dImpl)<0.5) dImpl=0;
+  if(keepDraftRevenue){ dRsvc=0; dImpl=0; dDr=0; }
   var dRev=dSub+dRsvc+dImpl;
   var rev=wRev+dRev;
   // Cost levers move each ratio away from its loaded value; added revenue carries the COGS ratio.
@@ -957,6 +989,12 @@ function fcApplyPlanOverlayIS(is,p){
  * open months. An open month with no loaded forecast row is missing (null), never estimated.
  */
 function getDisplayIS(p){
+  var draftIs=fcOpenDraftRow(p,'is');
+  if(draftIs){
+    var draftCfs=getDisplayCFS(p);
+    var draftBase=enrichForecastIS(fcApplyPlanOverlayIS(draftIs,p));
+    return tieIsNiToCfs(fcApplyFinancingIS(draftBase,p),draftCfs);
+  }
   var savedIs=fcScreenStmt(p,'is');
   if(savedIs) return enrichForecastIS(savedIs);
   var cfs=getDisplayCFS(p);
@@ -967,6 +1005,28 @@ function getDisplayIS(p){
 }
 
 function getDisplayBS(p){
+  var draftBs=fcOpenDraftRow(p,'bs');
+  if(draftBs){
+    var draftCfs=getDisplayCFS(p);
+    var row=Object.assign({},draftBs);
+    var dov=draftCfs&&draftCfs._ov;
+    if(dov){
+      var dadd=function(k,d){ if(d&&row[k]!=null) row[k]=Number(row[k])+d; };
+      dadd('ar',dov.ar);
+      dadd('ap',dov.ap);
+      dadd('dr',dov.dr);
+      dadd('cash',dov.cash);
+      dadd('ppe',dov.ppe);
+      dadd('property_and_equipment_net',dov.ppe);
+      dadd('total_assets',dov.ar+dov.ppe+dov.cash);
+      dadd('total_liab',dov.ap+(dov.dr||0)+(dov.debt||0));
+      dadd('total_liabilities',dov.ap+(dov.dr||0)+(dov.debt||0));
+      dadd('equity',dov.eq);
+      dadd('total_le',dov.ap+(dov.dr||0)+(dov.debt||0)+dov.eq);
+      if(dov.debt) row.debt=(Number(row.debt)||0)+dov.debt;
+    }
+    return tieBsCashToCfs(enrichForecastBS(row,draftCfs),draftCfs);
+  }
   var savedBs=fcScreenStmt(p,'bs');
   if(savedBs) return savedBs;
   // Cash = displayed CFS ending cash (same spine as the Cash Flow tab).
@@ -1002,11 +1062,8 @@ var _scenarioDirty=false;
 function invalidateCfsChain(){_cfsChainCache=null;}
 var _fcPlCache=null;
 function markScenarioDirty(){
-  if (!window._fcSnapshotLock && window._fcScreenVersion && window._fcScreenVersion.statements) {
-    window._fcScreenVersion.statements = false;
-    if (window._fcScreenVersion.status === 'draft' && typeof fcPaintScreenNote === 'function') {
-      fcPaintScreenNote('Editing "' + window._fcScreenVersion.name + '". Save updates to this draft to keep them. Not loaded into the warehouse.');
-    }
+  if (!window._fcSnapshotLock && window._fcScreenVersion && window._fcScreenVersion.status === 'draft' && typeof fcPaintScreenNote === 'function') {
+    fcPaintScreenNote('Editing "' + window._fcScreenVersion.name + '". Save updates to this draft to keep them. Not loaded into the warehouse.');
   }
   _scenarioDirty=true;_resultsCache=null;_fcPlCache=null;_fcRevBridge=null;_fcFinFx=null;invalidateCfsChain();
 }
@@ -1018,6 +1075,10 @@ function getCfsChain(){
 }
 
 function getDisplayCFS(p){
+  if(fcOpenDraftRow(p,'cfs')){
+    var draftChain=getCfsChain();
+    if(draftChain[p]) return draftChain[p];
+  }
   var savedCfs=fcScreenStmt(p,'cfs');
   if(savedCfs) return savedCfs;
   var chain=getCfsChain();
@@ -10145,6 +10206,15 @@ async function loadForecastExportBook(orgId, asOf) {
   return (body && body.tables) || {};
 }
 
+/** Statement tables follow this draft's assumptions. Every other table stays the one saved on this draft. */
+function fcDraftSaveTables(own, engine) {
+  const tables = Object.assign({}, own || {});
+  ['forecast_mrr_waterfall', 'forecast_income_statement', 'forecast_cash_flow_statement', 'forecast_balance_sheet', 'forecast_bookings_summary', 'forecast_cash_flow_bridge'].forEach(function(key) {
+    if (engine && engine[key] && engine[key].length) tables[key] = engine[key];
+  });
+  return tables;
+}
+
 function applyForecastExportBook(engineTables, book) {
   const save = Object.assign({}, engineTables || {});
   const download = Object.assign({}, engineTables || {});
@@ -10549,6 +10619,18 @@ function fcApplyForecastLevers(lv){
   }
   return applied;
 }
+function fcPinLeverSeedTo(lv){
+  if (!lv) return;
+  const asPct = function(n){ return n == null ? null : Math.round(Number(n) * 1000) / 10; };
+  _fcLeverSeed = {
+    cogs: asPct(lv.cogs), sm: asPct(lv.sm), rd: asPct(lv.rd), ga: asPct(lv.ga),
+    dso: lv.dso != null ? Number(lv.dso) : null,
+    dpo: lv.dpo != null ? Number(lv.dpo) : null,
+    capexPct: asPct(lv.capexPct),
+  };
+  _fcDefaultArr = null;
+  _fcRevBridge = null;
+}
 function fcHorizonName(key){
   if (key === '3p9') return '3 + 9';
   if (key === '6p6') return '6 + 6';
@@ -10577,6 +10659,10 @@ function fcPaintScreenNote(text){
 }
 function fcShowLoadedForecast(){
   window._fcScreenVersion = null;
+  if (window._fcReqBeforeScreen) {
+    reqActive = window._fcReqBeforeScreen;
+    window._fcReqBeforeScreen = null;
+  }
   fcArrState.nb = 100;
   fcArrState.exp = 100;
   fcArrState.churn = 100;
@@ -10613,18 +10699,21 @@ async function fcShowForecastVersion(id){
     const statements = fcSavedStatementCount(byPeriod);
     const levers = known && known.levers ? known.levers : null;
     const levered = fcApplyForecastLevers(levers);
-    if (known && known.req_active && typeof known.req_active === 'object') reqActive = Object.assign({}, known.req_active);
     const label = packet && packet.version_name ? packet.version_name : name;
     if (!statements && !levered) {
       window._fcScreenVersion = null;
       fcPaintScreenNote('"' + label + '" has no saved plan. It was saved before the statements were stored. Save a new draft from the forecast you want to keep. Nothing was loaded into the warehouse.');
       return;
     }
+    if (levers) fcPinLeverSeedTo(levers);
+    if (!window._fcReqBeforeScreen) window._fcReqBeforeScreen = Object.assign({}, reqActive);
+    if (known && known.req_active && typeof known.req_active === 'object') reqActive = Object.assign({}, known.req_active);
     window._fcScreenVersion = {
       id: String(id),
       name: label,
       status: packet && packet.status,
       levers: levers,
+      tables: tables,
       byPeriod: statements ? byPeriod : {},
       statements: statements > 0,
     };
@@ -10738,16 +10827,21 @@ if(getCloseMonth()) updLabels();
         // bust the compute cache or Overview keeps the demo-seed Dec ARR ($91.1M).
         if (typeof fcHcState === 'object' && fcHcState) fcHcState.hires = null;
         fcApplyCloseMonth(data && data.meta && data.meta.close_month);
-        fcSeedLevers();
         if (window._fcDropScreenOnHydrate) {
           window._fcDropScreenOnHydrate = false;
           window._fcScreenVersion = null;
           if (typeof fcPaintScreenNote === 'function') fcPaintScreenNote('');
-        } else if (window._fcScreenVersion && typeof fcApplyForecastLevers === 'function') {
-          fcApplyForecastLevers(window._fcScreenVersion.levers);
+        }
+        if (window._fcScreenVersion && window._fcScreenVersion.status === 'draft') {
+          if (typeof fcApplyForecastLevers === 'function') fcApplyForecastLevers(window._fcScreenVersion.levers);
+          if (typeof fcPinLeverSeedTo === 'function') fcPinLeverSeedTo(window._fcScreenVersion.levers);
+        } else {
+          fcSeedLevers();
         }
         var paint = function () {
+          if (window._fcScreenVersion && window._fcScreenVersion.status === 'draft') window._fcSnapshotLock = true;
           markScenarioDirty();
+          window._fcSnapshotLock = false;
           refresh({ skipDirty: true });
           if (window.SMPLProvenance) {
             try {
@@ -10812,16 +10906,21 @@ if(getCloseMonth()) updLabels();
     const savedPacket=typeof window.buildForecastAssurancePacket==='function'?window.buildForecastAssurancePacket():null;
     const engineTables=typeof buildForecastTableRows==='function'?buildForecastTableRows(res,lv,vid,orgId,asOf):{};
     if (openDraft) fcPaintScreenNote('Saving updates to "' + name + '"…');
-    let book;
-    try {
-      book = await loadForecastExportBook(orgId, asOf);
-    } catch (e) {
-      alert('The forecast export book did not load. Nothing was saved, so the current forecast files stay as they are.\n\n' + (e && e.message ? e.message : e));
-      if (openDraft) fcPaintScreenNote('Could not update "' + name + '". Nothing was saved. Not loaded into the warehouse.');
-      return;
+    const ownTables = window._fcScreenVersion && window._fcScreenVersion.status === 'draft' ? window._fcScreenVersion.tables : null;
+    let tables;
+    if (ownTables) {
+      tables = fcDraftSaveTables(ownTables, engineTables);
+    } else {
+      let book;
+      try {
+        book = await loadForecastExportBook(orgId, asOf);
+      } catch (e) {
+        alert('The forecast export book did not load. Nothing was saved, so the current forecast files stay as they are.\n\n' + (e && e.message ? e.message : e));
+        if (openDraft) fcPaintScreenNote('Could not update "' + name + '". Nothing was saved. Not loaded into the warehouse.');
+        return;
+      }
+      tables = applyForecastExportBook(engineTables, book).save;
     }
-    const packed = applyForecastExportBook(engineTables, book);
-    const tables = packed.save;
     const body={
       version_name:name,
       as_of_period:asOf,
@@ -10843,14 +10942,17 @@ if(getCloseMonth()) updLabels();
     const draft=await draftRes.json();
     if (savedPacket) fcSavePaBinding(draft.id, savedPacket, orgId);
     if (openDraft) {
+      const savedByPeriod = fcIndexSavedForecast(tables);
       window._fcScreenVersion = {
         id: String(draft.id),
         name: draft.version_name || name,
         status: 'draft',
         levers: lv,
-        byPeriod: {},
-        statements: false,
+        tables: tables,
+        byPeriod: savedByPeriod,
+        statements: fcSavedStatementCount(savedByPeriod) > 0,
       };
+      fcPinLeverSeedTo(lv);
       const updatedLine = 'Updated "' + (draft.version_name || name) + '". This is the same draft. The board still reads the forecast already in use.';
       fcPaintScreenNote(updatedLine);
       alert(updatedLine);
@@ -10889,8 +10991,9 @@ if(getCloseMonth()) updLabels();
       await smplHydrate();
       if(typeof showTab==='function') showTab('versions',null);
     } else if (openDraft) {
-      markScenarioDirty();
+      window._fcSnapshotLock = true;
       refresh({ skipDirty: true });
+      window._fcSnapshotLock = false;
     } else {
       alert('Draft saved. The board still reads the current forecast. Export is on this version in the list.'+fileNote+paNote);
       if(typeof showTab==='function') showTab('versions',null);

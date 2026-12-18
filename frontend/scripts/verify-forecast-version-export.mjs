@@ -111,6 +111,10 @@ check("save loads the export book before it writes the version",
   html.includes("async function loadForecastExportBook(") &&
   html.includes("function applyForecastExportBook(") &&
   html.includes("book = await loadForecastExportBook(orgId, asOf)"));
+check("an open draft saves its own file and does not drop its statements",
+  html.includes("function fcDraftSaveTables(") &&
+  html.includes("tables = fcDraftSaveTables(ownTables, engineTables)") &&
+  !html.includes("_fcScreenVersion.statements = false"));
 const applySrc = extract(html, "applyForecastExportBook");
 vm.runInContext(`
 const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_marketing_pipeline', 'forecast_pipeline_waterfall'];
@@ -129,6 +133,24 @@ check("save keeps the engine statements and the loaded opportunity grain",
   packed.save.forecast_income_statement[0].revenue === 1 &&
   packed.save.forecast_opportunities[0].id === "a" &&
   packed.save.forecast_other == null);
+const draftSave = extract(html, "fcDraftSaveTables");
+vm.runInContext(`${draftSave}\nthis.fcDraftSaveTables = fcDraftSaveTables;`, sandbox);
+const kept = sandbox.fcDraftSaveTables(
+  {
+    forecast_income_statement: [{ revenue: 10 }],
+    forecast_opportunities: [{ id: "draft-a" }],
+    forecast_headcount_plan_upload: [{ name: "kept" }],
+  },
+  {
+    forecast_income_statement: [{ revenue: 22 }],
+    forecast_opportunities: [{ id: "live" }],
+    forecast_headcount_plan_upload: [{ name: "live" }],
+  },
+);
+check("a draft save keeps that draft's opportunities and headcount",
+  kept.forecast_income_statement[0].revenue === 22 &&
+  kept.forecast_opportunities[0].id === "draft-a" &&
+  kept.forecast_headcount_plan_upload[0].name === "kept");
 check("zip has the income statement and the registry",
   Object.keys(unpacked).some(n => n.includes("income_statement")) &&
   Object.keys(unpacked).some(n => n.endsWith("forecast_versions_registry.csv")));

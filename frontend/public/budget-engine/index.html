@@ -1423,6 +1423,20 @@ function applySavedLevers(saved) {
   return true;
 }
 
+/** Put back the mix, funnel rates, and hire overrides saved on this draft. History rows stay freshly loaded. */
+function restoreSavedBudgetAssumptions(levers) {
+  if (!levers || typeof levers !== 'object') return;
+  ['mixByPeriod', 'gtmRatesByPeriod', 'gtmChannelMixByPeriod', 'salesHireOverride'].forEach(function(key) {
+    const saved = levers[key];
+    if (saved && typeof saved === 'object' && Object.keys(saved).length) {
+      STATE[key] = JSON.parse(JSON.stringify(saved));
+    }
+  });
+  if (levers._salesHireManual && STATE.salesHireOverride && Object.keys(STATE.salesHireOverride).length) {
+    STATE._salesHireManual = true;
+  }
+}
+
 /** Drop the other version's levers before applying the one on screen. */
 function resetBudgetWorkspace() {
   const fresh = JSON.parse(JSON.stringify(STATE_DEFAULTS));
@@ -13708,6 +13722,7 @@ async function showSavedBudgetVersion(serverId) {
   }
   _viewingBudgetVersion = { id: v.id, name: v.version_name, status: v.status || 'draft' };
   reseedPlanFromHistory('show-version');
+  restoreSavedBudgetAssumptions(v.levers);
   seedHcDefaults();
   seedHcOps();
   curTab = 'overview';
