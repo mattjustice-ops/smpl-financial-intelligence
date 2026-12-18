@@ -1617,6 +1617,7 @@ function getLevers(){
     dpo:      fcWcState.dpo,
     capexPct: pct(fcWcState.capexPct),
     financingRounds: fcFinRounds.map(function(r){ return Object.assign({}, r); }),
+    edits: fcScreenEdits(),
   };
 }
 
@@ -10390,7 +10391,7 @@ function renderVersions(area){
     : `<button type="button" class="act-btn outline" onclick="saveVersion('draft')">Save working draft</button>`;
   area.innerHTML=`<div class="slide">
     <div class="slide-title">Version Management</div>
-    <div class="slide-sub">Save a draft to keep a named copy. Show in engine opens that copy on this screen and names it. It does not load the warehouse. Save updates to this draft writes over the draft you are showing. Save as a new draft keeps a separate copy. Show the forecast in use returns to the book already loaded.</div>
+    <div class="slide-sub">Save a draft to keep a named copy. Show in engine opens that copy on this screen and names it. It does not load the warehouse. Save updates to this draft writes over the draft you are showing, and the other versions stay as they were saved. Save as a new draft keeps a separate copy. Show the forecast in use returns to the book already loaded.</div>
     <div style="display:flex;gap:10px;margin-bottom:16px;align-items:center;flex-wrap:wrap">
       <button type="button" class="act-btn outline" onclick="fcShowLoadedForecast()">Show the forecast in use</button>
       ${saveButtons}
@@ -10526,6 +10527,126 @@ function fcSavedStatementCount(byPeriod){
   });
   return n;
 }
+var FC_HC_SAVED_FIELDS = ['hires','hiresByLevel','rifs','attritionPct','freeze','notes','transfers','holidayRows','holidays','meritPct','payrollTaxPct','healthPerHeadMonthly','k401Pct'];
+function fcCloneJson(v){
+  return v == null ? null : JSON.parse(JSON.stringify(v));
+}
+function fcScreenEdits(){
+  var hc = {};
+  FC_HC_SAVED_FIELDS.forEach(function(k){ hc[k] = fcHcState ? fcHcState[k] : null; });
+  return {
+    plSpend: fcCloneJson(fcPlSpend || {}),
+    gtmMqls: fcCloneJson((fcGtmState && fcGtmState.mqls) || {}),
+    recSvc: fcCloneJson(fcRecSvcPctEdits || {}),
+    implFee: fcCloneJson(fcImplFeeEdits || {}),
+    hc: fcCloneJson(hc),
+    salesReqs: fcCloneJson(fcSalesReqState),
+    otherReqs: fcCloneJson(fcHcOtherReqState),
+  };
+}
+function fcReqNet(list, group, period, deptField){
+  return (list || []).filter(function(r){
+    var g = deptField ? (typeof fcHcMapDept === 'function' ? fcHcMapDept(r.dept) : r.dept) : r.group;
+    return g === group && r.period === period;
+  }).reduce(function(s, r){ return s + (Number(r.heads) || 0); }, 0);
+}
+/** Put the screen back on the loaded forecast before a version's own edits are applied. */
+function fcResetVersionWorkspace(){
+  fcArrState.nb = 100;
+  fcArrState.exp = 100;
+  fcArrState.churn = 100;
+  fcArrState.ren = 0;
+  if (!window._fcRoundsBeforeScreen) {
+    window._fcRoundsBeforeScreen = (fcFinRounds || []).map(function(r){ return Object.assign({}, r); });
+  } else {
+    fcFinRounds = window._fcRoundsBeforeScreen.map(function(r){ return Object.assign({}, r); });
+  }
+  fcSeedLevers();
+  fcPlSpend = {};
+  if (fcGtmState) fcGtmState.mqls = {};
+  fcRecSvcPctEdits = {};
+  fcImplFeeEdits = {};
+  fcSalesReqState = null;
+  fcSalesHireBase = null;
+  fcHcOtherReqState = null;
+  fcHcOtherHireBase = null;
+  fcHcOtherReqDelta = null;
+  if (fcHcState) {
+    fcHcState.hires = null;
+    fcHcState.hiresByLevel = null;
+    fcHcState.rifs = [];
+    fcHcState.attritionPct = null;
+    fcHcState.freeze = { marketing: false, rd: false, ga: false };
+    fcHcState.notes = {};
+    fcHcState.transfers = [];
+    fcHcState.holidayRows = [];
+    fcHcState.holidays = [];
+    fcHcState.meritPct = null;
+    fcHcState.payrollTaxPct = null;
+    fcHcState.healthPerHeadMonthly = null;
+    fcHcState.k401Pct = null;
+  }
+  if (typeof seedFcHcFromData === 'function') seedFcHcFromData(true);
+}
+function fcApplyScreenEdits(edits){
+  if (!edits || typeof edits !== 'object') return false;
+  fcPlSpend = fcCloneJson(edits.plSpend) || {};
+  if (fcGtmState) fcGtmState.mqls = fcCloneJson(edits.gtmMqls) || {};
+  fcRecSvcPctEdits = fcCloneJson(edits.recSvc) || {};
+  fcImplFeeEdits = fcCloneJson(edits.implFee) || {};
+  if (edits.hc && fcHcState) {
+    FC_HC_SAVED_FIELDS.forEach(function(k){
+      if (edits.hc[k] !== undefined) fcHcState[k] = fcCloneJson(edits.hc[k]);
+    });
+  }
+  if (Array.isArray(edits.salesReqs)) {
+    fcSalesReqState = fcCloneJson(edits.salesReqs);
+    if (edits.hc && edits.hc.hires && typeof fcSalesLoadedReqs === 'function') {
+      var loaded = fcSalesLoadedReqs();
+      fcSalesHireBase = {};
+      (typeof FC_P !== 'undefined' ? FC_P : []).forEach(function(p){
+        var row = edits.hc.hires[p] || {};
+        fcSalesHireBase[p] = {
+          sales: (Number(row.sales) || 0) - fcReqNet(edits.salesReqs, 'sales', p) + fcReqNet(loaded, 'sales', p),
+          cs: (Number(row.cs) || 0) - fcReqNet(edits.salesReqs, 'cs', p) + fcReqNet(loaded, 'cs', p),
+        };
+      });
+    }
+  }
+  if (Array.isArray(edits.otherReqs)) {
+    fcHcOtherReqState = fcCloneJson(edits.otherReqs);
+    if (typeof fcHcOtherLoadedReqs === 'function') {
+      var loadedOther = fcHcOtherLoadedReqs();
+      fcHcOtherHireBase = {};
+      fcHcOtherReqDelta = {};
+      (typeof FC_P !== 'undefined' ? FC_P : []).forEach(function(p){
+        fcHcOtherHireBase[p] = {};
+        (typeof FC_HC_EDITABLE !== 'undefined' ? FC_HC_EDITABLE : []).forEach(function(d){
+          var saved = edits.hc && edits.hc.hires && edits.hc.hires[p] ? Number(edits.hc.hires[p][d.key]) || 0 : 0;
+          var delta = fcReqNet(edits.otherReqs, d.key, p, true) - fcReqNet(loadedOther, d.key, p, true);
+          fcHcOtherHireBase[p][d.key] = saved - delta;
+          fcHcOtherReqDelta[p + '|' + d.key] = delta;
+        });
+      });
+    }
+  }
+  return true;
+}
+/** One version's levers and edits replace the screen. The previous version's edits do not stay. */
+function fcApplyVersionWorkspace(lv, reqs){
+  fcResetVersionWorkspace();
+  var levered = fcApplyForecastLevers(lv);
+  var edited = fcApplyScreenEdits(lv && lv.edits);
+  if (reqs && typeof reqs === 'object') reqActive = fcCloneJson(reqs) || {};
+  return !!(levered || edited);
+}
+function fcRememberSavedVersion(id, levers, reqs){
+  var list = window._fcSavedVersions || [];
+  var row = list.find(function(v){ return String(v.id) === String(id); });
+  if (!row) return;
+  row.levers = fcCloneJson(levers);
+  row.req_active = fcCloneJson(reqs);
+}
 function fcApplyForecastLevers(lv){
   if (!lv || typeof lv !== 'object') return false;
   const asPct = function(n){ return Math.round(Number(n) * 100); };
@@ -10577,14 +10698,7 @@ function fcPaintScreenNote(text){
 }
 function fcShowLoadedForecast(){
   window._fcScreenVersion = null;
-  fcArrState.nb = 100;
-  fcArrState.exp = 100;
-  fcArrState.churn = 100;
-  fcArrState.ren = 0;
-  if (window._fcRoundsBeforeScreen) {
-    fcFinRounds = window._fcRoundsBeforeScreen.map(function(r){ return Object.assign({}, r); });
-  }
-  fcSeedLevers();
+  fcResetVersionWorkspace();
   markScenarioDirty();
   const active = window.SMPL_ACTIVE_FORECAST;
   const name = active && active.name ? active.name : 'the loaded forecast';
@@ -10612,8 +10726,7 @@ async function fcShowForecastVersion(id){
     const byPeriod = fcIndexSavedForecast(tables);
     const statements = fcSavedStatementCount(byPeriod);
     const levers = known && known.levers ? known.levers : null;
-    const levered = fcApplyForecastLevers(levers);
-    if (known && known.req_active && typeof known.req_active === 'object') reqActive = Object.assign({}, known.req_active);
+    const levered = fcApplyVersionWorkspace(levers, known && known.req_active);
     const label = packet && packet.version_name ? packet.version_name : name;
     if (!statements && !levered) {
       window._fcScreenVersion = null;
@@ -10625,6 +10738,7 @@ async function fcShowForecastVersion(id){
       name: label,
       status: packet && packet.status,
       levers: levers,
+      reqActive: known && known.req_active ? known.req_active : null,
       byPeriod: statements ? byPeriod : {},
       statements: statements > 0,
     };
@@ -10736,18 +10850,21 @@ if(getCloseMonth()) updLabels();
         }
         // Warehouse actuals (e.g. June ARR) land in SRC after first paint — must
         // bust the compute cache or Overview keeps the demo-seed Dec ARR ($91.1M).
-        if (typeof fcHcState === 'object' && fcHcState) fcHcState.hires = null;
         fcApplyCloseMonth(data && data.meta && data.meta.close_month);
-        fcSeedLevers();
         if (window._fcDropScreenOnHydrate) {
           window._fcDropScreenOnHydrate = false;
           window._fcScreenVersion = null;
+          fcResetVersionWorkspace();
           if (typeof fcPaintScreenNote === 'function') fcPaintScreenNote('');
-        } else if (window._fcScreenVersion && typeof fcApplyForecastLevers === 'function') {
-          fcApplyForecastLevers(window._fcScreenVersion.levers);
+        } else if (window._fcScreenVersion && typeof fcApplyVersionWorkspace === 'function') {
+          fcApplyVersionWorkspace(window._fcScreenVersion.levers, window._fcScreenVersion.reqActive);
+        } else {
+          fcResetVersionWorkspace();
         }
         var paint = function () {
+          if (window._fcScreenVersion && window._fcScreenVersion.statements) window._fcSnapshotLock = true;
           markScenarioDirty();
+          window._fcSnapshotLock = false;
           refresh({ skipDirty: true });
           if (window.SMPLProvenance) {
             try {
@@ -10841,6 +10958,7 @@ if(getCloseMonth()) updLabels();
       return;
     }
     const draft=await draftRes.json();
+    fcRememberSavedVersion(draft.id, lv, reqActive);
     if (savedPacket) fcSavePaBinding(draft.id, savedPacket, orgId);
     if (openDraft) {
       window._fcScreenVersion = {
@@ -10848,6 +10966,7 @@ if(getCloseMonth()) updLabels();
         name: draft.version_name || name,
         status: 'draft',
         levers: lv,
+        reqActive: reqActive,
         byPeriod: {},
         statements: false,
       };
