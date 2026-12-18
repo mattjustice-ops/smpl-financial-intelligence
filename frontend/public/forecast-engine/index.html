@@ -10132,6 +10132,31 @@ function downloadForecastCSVs(tables, vid, name) {
   return Object.keys(csvs).length;
 }
 
+/** Loaded detail the engine does not recalculate. These three are also saved, so promote does not replace them with a thinner summary. */
+const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_marketing_pipeline', 'forecast_pipeline_waterfall'];
+
+async function loadForecastExportBook(orgId, asOf) {
+  const res = await fetch(
+    '/api/v1/forecast/versions/export-book?organization_id=' + encodeURIComponent(orgId) + '&as_of=' + encodeURIComponent(asOf),
+    { credentials: 'include' }
+  );
+  if (!res.ok) throw new Error(await res.text());
+  const body = await res.json();
+  return (body && body.tables) || {};
+}
+
+function applyForecastExportBook(engineTables, book) {
+  const save = Object.assign({}, engineTables || {});
+  const download = Object.assign({}, engineTables || {});
+  Object.keys(book || {}).forEach(name => {
+    const rows = book[name];
+    if (!rows || !rows.length) return;
+    download[name] = rows;
+    if (FC_EXPORT_CARRY.indexOf(name) >= 0) save[name] = rows;
+  });
+  return { save, download };
+}
+
 /** One zip. A browser drops the rest when many CSV downloads start together. */
 function downloadForecastZip(tables, vid, name, meta) {
   const encoder = new TextEncoder();
