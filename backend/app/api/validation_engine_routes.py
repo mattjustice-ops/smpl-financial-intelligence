@@ -362,12 +362,17 @@ def _commentary_workbook_response(
     organization_id: uuid.UUID,
     as_of_period: str,
     analyses: list[dict] | None = None,
+    forecast_version_id: str | None = None,
+    budget_version_id: str | None = None,
 ) -> Response:
+    from app.services.reporting.package_plan import resolve_package_plans, use_package_plans
     from app.services.reporting.three_statement_payload import build_outlook_api_payload
     from app.services.reporting.statement_commentary import commentary_export
 
     org = get_organization_or_404(db, organization_id)
-    payload = build_outlook_api_payload(db, organization_id)
+    plans = resolve_package_plans(db, org, forecast_version_id, budget_version_id)
+    with use_package_plans(plans):
+        payload = build_outlook_api_payload(db, organization_id)
     package = payload.get("COMMENTARY")
     if not isinstance(package, dict):
         raise HTTPException(status_code=404, detail="commentary_unavailable")
@@ -385,6 +390,9 @@ def _commentary_workbook_response(
         ts=payload.get("TS_DATA") if isinstance(payload.get("TS_DATA"), dict) else None,
         entity_name=str(entity_name),
         analyses=analyses,
+        forecast_plan=plans.forecast_name,
+        budget_plan=plans.budget_name,
+        plan_file=plans.file_token(),
     )
     return Response(
         content=data,
@@ -397,10 +405,18 @@ def _commentary_workbook_response(
 def validation_commentary_workbook(
     organization_id: uuid.UUID = Query(...),
     as_of_period: str = Query(..., min_length=7, max_length=7),
+    forecast_version_id: str | None = Query(None),
+    budget_version_id: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> Response:
     """Snapshot of the statement commentary. Blank sections stay blank."""
-    return _commentary_workbook_response(db, organization_id, as_of_period)
+    return _commentary_workbook_response(
+        db,
+        organization_id,
+        as_of_period,
+        forecast_version_id=forecast_version_id,
+        budget_version_id=budget_version_id,
+    )
 
 
 @validation_engine_router.post("/commentary.xlsx")
@@ -408,6 +424,8 @@ def validation_commentary_workbook_with_analysis(
     body: CommentaryWorkbookRequest,
     organization_id: uuid.UUID = Query(...),
     as_of_period: str = Query(..., min_length=7, max_length=7),
+    forecast_version_id: str | None = Query(None),
+    budget_version_id: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> Response:
     """The same workbook, with accepted analysis paragraphs written on their sections."""
@@ -416,4 +434,6 @@ def validation_commentary_workbook_with_analysis(
         organization_id,
         as_of_period,
         [item.model_dump() for item in body.analyses],
+        forecast_version_id=forecast_version_id,
+        budget_version_id=budget_version_id,
     )
