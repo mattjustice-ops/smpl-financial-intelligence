@@ -119,13 +119,27 @@ def _read_persisted_rebuild(
     return raw if isinstance(raw, dict) else None
 
 
+def _rebuild_generation(state: dict[str, Any] | None) -> int | None:
+    if not isinstance(state, dict) or state.get("generation") is None:
+        return None
+    try:
+        return int(state["generation"])
+    except (TypeError, ValueError):
+        return None
+
+
 def _write_persisted_rebuild(
     db: Session | None,
     organization_id: uuid.UUID,
     as_of_period: str,
     state: dict[str, Any] | None,
+    *,
+    generation: int | None = None,
 ) -> None:
-    """Best-effort durable rebuild flag for hard-refresh / other workers."""
+    """Best-effort durable rebuild flag for hard-refresh / other workers.
+
+    A newer run's generation wins. An older run cannot clear or replace it.
+    """
     if db is None:
         return
     try:
@@ -139,16 +153,25 @@ def _write_persisted_rebuild(
         if row is None:
             return
         meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        incoming = generation if generation is not None else _rebuild_generation(state)
+        stored = _rebuild_generation(meta.get(_REBUILD_META_KEY) if isinstance(meta.get(_REBUILD_META_KEY), dict) else None)
+        if incoming is not None and stored is not None and stored > incoming:
+            return
         if state is None:
+            if incoming is not None and stored not in (None, incoming):
+                return
             meta.pop(_REBUILD_META_KEY, None)
         else:
-            meta[_REBUILD_META_KEY] = {
+            payload: dict[str, Any] = {
                 "status": state.get("status") or "idle",
                 "started_at": state.get("started_at"),
                 "error": state.get("error"),
                 "stamped": bool(state.get("stamped")),
                 "message": state.get("message"),
             }
+            if incoming is not None:
+                payload["generation"] = incoming
+            meta[_REBUILD_META_KEY] = payload
         row.metadata_json = meta
         db.add(row)
         db.commit()
@@ -168,14 +191,26 @@ def _persist_rebuild_with_fresh_session(
     organization_id: uuid.UUID,
     as_of_period: str,
     state: dict[str, Any] | None,
+    *,
+    generation: int | None = None,
 ) -> None:
     from app.db.session import SessionLocal
 
     db = SessionLocal()
     try:
-        _write_persisted_rebuild(db, organization_id, as_of_period, state)
+        _write_persisted_rebuild(
+            db,
+            organization_id,
+            as_of_period,
+            state,
+            generation=generation,
+        )
     finally:
         db.close()
+
+
+class FreezeRebuildSuperseded(Exception):
+    """The user started another freeze pack before this run could store one."""
 
 
 @dataclass
@@ -280,6 +315,7 @@ def build_and_store_freeze_blob(
     as_of_period: str,
     start_period: str,
     end_period: str,
+    abandon: Any = None,
 ) -> FreezeContext:
     """Collect live warehouse context and upsert a COMPLETE freeze pack.
 
@@ -464,6 +500,10 @@ def build_and_store_freeze_blob(
         row.metadata_json = metadata
     except Exception:
         logger.debug("Close session stamp on freeze skipped", exc_info=True)
+
+    if callable(abandon) and abandon():
+        db.rollback()
+        raise FreezeRebuildSuperseded()
 
     db.commit()
     db.refresh(row)
@@ -671,22 +711,23 @@ def enqueue_freeze_rebuild(
 ) -> dict[str, Any]:
     """Enqueue a background freeze rebuild (or stamp a fresh COMPLETE pack).
 
-    Idempotent for the same (org, period): if this process is already
-    queued/running, returns that status. A persisted running flag with no
-    thread in this process is a dead worker. A user kickoff
-    (supersede_stuck=True) clears that flag and starts a new pack instead of
-    joining it. When force=False and a COMPLETE pack with an MD&A snapshot
-    exists, returns stamped idle without starting a thread.
+    A background caller joins a run this process is already building. A user
+    kickoff (supersede_stuck=True) stops that run and starts another. A
+    persisted running flag with no thread here is a dead worker; the kickoff
+    clears it and starts a pack. When force=False, nothing is running, and a
+    COMPLETE pack with an MD&A snapshot exists, returns stamped idle.
     """
     period = to_period(as_of_period)
     key = _org_period_key(organization_id, period)
+    old_pid: int | None = None
     with _auto_freeze_lock:
         existing = _auto_freeze_state.get(key)
-        if existing and existing.get("status") in ("queued", "running"):
+        in_process = bool(existing and existing.get("status") in ("queued", "running"))
+        if in_process and not supersede_stuck:
             return _public_rebuild_status(existing, joined=True)
+        if in_process and supersede_stuck:
+            old_pid = existing.get("backend_pid")
 
-    # A flag left behind after the worker died still says running. Joining it
-    # keeps the close step on Updating and never writes a new pack.
     if db is not None:
         persisted = _read_persisted_rebuild(db, organization_id, period)
         stuck = (
@@ -694,11 +735,11 @@ def enqueue_freeze_rebuild(
             and persisted.get("status") in ("queued", "running")
             and _persisted_rebuild_is_live(persisted)
         )
-        if stuck and supersede_stuck:
+        if stuck and not supersede_stuck:
+            return _public_rebuild_status(persisted, joined=True)
+        if supersede_stuck and (stuck or in_process):
             _write_persisted_rebuild(db, organization_id, period, None)
             force = True
-        elif stuck:
-            return _public_rebuild_status(persisted, joined=True)
 
     if not force and db is not None and _complete_freeze_is_fresh(db, organization_id, period):
         return {
@@ -710,20 +751,21 @@ def enqueue_freeze_rebuild(
         }
 
     started_at = _utcnow().isoformat()
-    queued = {
-        "status": "queued",
-        "started_at": started_at,
-        "error": None,
-        "stamped": False,
-        "message": "Queued close hydrate…",
-    }
     with _auto_freeze_lock:
-        # Re-check under lock to avoid a double start.
-        existing = _auto_freeze_state.get(key)
-        if existing and existing.get("status") in ("queued", "running"):
-            return _public_rebuild_status(existing, joined=True)
+        prior = _auto_freeze_state.get(key) or {}
+        generation = int(prior.get("generation") or 0) + 1
+        queued = {
+            "status": "queued",
+            "started_at": started_at,
+            "error": None,
+            "stamped": False,
+            "message": "Queued close hydrate…",
+            "generation": generation,
+        }
         _auto_freeze_state[key] = queued
     _write_persisted_rebuild(db, organization_id, period, queued)
+    if old_pid:
+        _terminate_freeze_backend(old_pid)
     threading.Thread(
         target=_run_auto_freeze_job,
         kwargs={
@@ -731,6 +773,7 @@ def enqueue_freeze_rebuild(
             "as_of_period": period,
             "start_period": start_period,
             "end_period": end_period,
+            "generation": generation,
         },
         name=f"freeze-rebuild-{period}",
         daemon=True,
@@ -767,63 +810,132 @@ def enqueue_close_hydrate(
         return None
 
 
+def _freeze_run_is_current(key: str, generation: int) -> bool:
+    with _auto_freeze_lock:
+        state = _auto_freeze_state.get(key) or {}
+        return state.get("generation") == generation
+
+
+def _terminate_freeze_backend(pid: int | None) -> None:
+    """Drop the database connection a freeze run is waiting on."""
+    if not pid:
+        return
+    from sqlalchemy import text
+
+    from app.db.session import SessionLocal
+
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": int(pid)})
+        db.commit()
+    except Exception:
+        logger.info("Could not stop the previous freeze connection", exc_info=True)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+    finally:
+        db.close()
+
+
 def _run_auto_freeze_job(
     organization_id: uuid.UUID,
     *,
     as_of_period: str,
     start_period: str,
     end_period: str,
+    generation: int,
 ) -> None:
+    from sqlalchemy import text
+
     from app.db.session import SessionLocal
     from app.services.reporting.as_of_period import bind_as_of_period, reset_as_of_period
 
     key = _org_period_key(organization_id, as_of_period)
+    if not _freeze_run_is_current(key, generation):
+        return
     with _auto_freeze_lock:
-        prior = _auto_freeze_state.get(key) or {}
+        prior = dict(_auto_freeze_state.get(key) or {})
+        if prior.get("generation") != generation:
+            return
         running = {
             "status": "running",
             "started_at": prior.get("started_at") or _utcnow().isoformat(),
             "error": None,
             "stamped": False,
             "message": "Hydrating close pack…",
+            "generation": generation,
         }
         _auto_freeze_state[key] = running
-    _persist_rebuild_with_fresh_session(organization_id, as_of_period, running)
+    _persist_rebuild_with_fresh_session(
+        organization_id, as_of_period, running, generation=generation
+    )
+    if not _freeze_run_is_current(key, generation):
+        return
     db = SessionLocal()
     token = bind_as_of_period(as_of_period)
     try:
+        pid = db.execute(text("SELECT pg_backend_pid()")).scalar()
+        with _auto_freeze_lock:
+            state = _auto_freeze_state.get(key)
+            if not state or state.get("generation") != generation:
+                return
+            if pid:
+                state["backend_pid"] = int(pid)
+
+        def abandon() -> bool:
+            return not _freeze_run_is_current(key, generation)
+
         build_and_store_freeze_blob(
             db,
             organization_id,
             as_of_period=as_of_period,
             start_period=start_period,
             end_period=end_period,
+            abandon=abandon,
         )
+        if abandon():
+            return
         logger.info(
             "Freeze rebuild COMPLETE for org=%s period=%s",
             organization_id,
             as_of_period,
         )
         with _auto_freeze_lock:
+            state = _auto_freeze_state.get(key)
+            if not state or state.get("generation") != generation:
+                return
             _auto_freeze_state.pop(key, None)
-        _persist_rebuild_with_fresh_session(organization_id, as_of_period, None)
+        _persist_rebuild_with_fresh_session(
+            organization_id, as_of_period, None, generation=generation
+        )
+    except FreezeRebuildSuperseded:
+        return
     except Exception as exc:
+        if not _freeze_run_is_current(key, generation):
+            return
         logger.exception(
             "Freeze rebuild failed for org=%s period=%s",
             organization_id,
             as_of_period,
         )
         with _auto_freeze_lock:
-            prior = _auto_freeze_state.get(key) or {}
+            state = _auto_freeze_state.get(key)
+            if not state or state.get("generation") != generation:
+                return
+            prior = state
             failed = {
                 "status": "failed",
                 "started_at": prior.get("started_at"),
                 "error": f"{type(exc).__name__}: {exc}",
                 "stamped": False,
                 "message": "Hydrate failed",
+                "generation": generation,
             }
             _auto_freeze_state[key] = failed
-        _persist_rebuild_with_fresh_session(organization_id, as_of_period, failed)
+        _persist_rebuild_with_fresh_session(
+            organization_id, as_of_period, failed, generation=generation
+        )
     finally:
         reset_as_of_period(token)
         db.close()

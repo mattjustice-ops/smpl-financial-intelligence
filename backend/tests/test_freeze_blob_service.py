@@ -291,6 +291,110 @@ def test_user_kickoff_clears_a_stuck_flag_and_starts(monkeypatch) -> None:
         fbs._auto_freeze_state.pop(key, None)
 
 
+def test_ready_pack_still_stamps_when_nothing_is_running(monkeypatch) -> None:
+    import uuid
+
+    from app.services.close_context import freeze_blob_service as fbs
+
+    org_id = uuid.uuid4()
+    key = fbs._org_period_key(org_id, "2026-09")
+    with fbs._auto_freeze_lock:
+        fbs._auto_freeze_state.pop(key, None)
+    monkeypatch.setattr(fbs, "_complete_freeze_is_fresh", lambda *_a, **_k: True)
+    monkeypatch.setattr(fbs, "_read_persisted_rebuild", lambda *_a, **_k: None)
+
+    def _boom(*_a, **_k):  # noqa: ANN001
+        raise AssertionError("a ready pack must not start a thread")
+
+    monkeypatch.setattr(fbs.threading, "Thread", _boom)
+    out = fbs.enqueue_freeze_rebuild(
+        org_id,
+        as_of_period="2026-09",
+        start_period="2026-01",
+        end_period="2026-12",
+        force=False,
+        db=MagicMock(),
+        supersede_stuck=True,
+    )
+    assert out["stamped"] is True
+    assert out["status"] == "idle"
+
+
+def test_user_kickoff_stops_the_run_in_this_process(monkeypatch) -> None:
+    import uuid
+    from datetime import datetime, timezone
+
+    from app.services.close_context import freeze_blob_service as fbs
+
+    org_id = uuid.uuid4()
+    key = fbs._org_period_key(org_id, "2026-09")
+    stopped: list[int] = []
+    started: list[str] = []
+    with fbs._auto_freeze_lock:
+        fbs._auto_freeze_state[key] = {
+            "status": "running",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "generation": 4,
+            "backend_pid": 99,
+            "message": "Hydrating close pack…",
+        }
+    monkeypatch.setattr(fbs, "_terminate_freeze_backend", lambda pid: stopped.append(pid))
+    monkeypatch.setattr(fbs, "_read_persisted_rebuild", lambda *_a, **_k: None)
+    monkeypatch.setattr(fbs, "_write_persisted_rebuild", lambda *_a, **_k: None)
+    monkeypatch.setattr(fbs, "_complete_freeze_is_fresh", lambda *_a, **_k: True)
+
+    def _fake_thread(*, target, kwargs, name, daemon):  # noqa: ANN001
+        started.append(name)
+        assert kwargs["generation"] == 5
+        return SimpleNamespace(start=lambda: None)
+
+    monkeypatch.setattr(fbs.threading, "Thread", _fake_thread)
+    out = fbs.enqueue_freeze_rebuild(
+        org_id,
+        as_of_period="2026-09",
+        start_period="2026-01",
+        end_period="2026-12",
+        force=False,
+        db=MagicMock(),
+        supersede_stuck=True,
+    )
+    assert stopped == [99]
+    assert started == ["freeze-rebuild-2026-09"]
+    assert out["status"] == "queued"
+    assert out.get("joined") is not True
+    with fbs._auto_freeze_lock:
+        assert fbs._auto_freeze_state[key]["generation"] == 5
+        fbs._auto_freeze_state.pop(key, None)
+
+
+def test_older_freeze_run_cannot_replace_a_newer_flag() -> None:
+    import uuid
+
+    from app.services.close_context import freeze_blob_service as fbs
+
+    org_id = uuid.uuid4()
+    row = SimpleNamespace(
+        metadata_json={
+            "freeze_rebuild": {
+                "status": "running",
+                "generation": 6,
+                "message": "Hydrating close pack…",
+            }
+        }
+    )
+    db = MagicMock()
+    db.scalars.return_value.first.return_value = row
+    fbs._write_persisted_rebuild(
+        db,
+        org_id,
+        "2026-09",
+        None,
+        generation=5,
+    )
+    assert row.metadata_json["freeze_rebuild"]["generation"] == 6
+    db.commit.assert_not_called()
+
+
 def test_refreeze_keeps_wording_and_clears_reviews() -> None:
     sections: dict = {"kpis": True}
     keep_owner_sections(
