@@ -12,9 +12,11 @@ from app.db.session import get_db
 from app.schemas.forecast_version import ForecastDraftCreate, ForecastPromoteResponse, ForecastVersionOut
 from app.services.forecast_export_book import load_forecast_export_book
 from app.services.forecast_version_service import (
+    get_forecast_version,
     list_forecast_versions,
     promote_forecast_version,
     save_forecast_draft,
+    stored_forecast_tables,
 )
 
 forecast_versions_router = APIRouter(prefix="/forecast/versions", tags=["forecast-versions"])
@@ -61,6 +63,24 @@ def create_or_update_forecast_draft(
         version_id=body.version_id,
     )
     return ForecastVersionOut.model_validate(version)
+
+
+@forecast_versions_router.get("/{version_id}/export")
+def export_version(
+    organization_id: uuid.UUID,
+    version_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> dict:
+    """The tables stored on a saved version, so they can be downloaded or loaded again."""
+    version = get_forecast_version(db, organization_id, version_id)
+    return {
+        "id": str(version.id),
+        "version_name": version.version_name,
+        "status": version.status,
+        "as_of_period": version.as_of_period,
+        "horizon": version.horizon,
+        "tables": stored_forecast_tables(version),
+    }
 
 
 @forecast_versions_router.post("/{version_id}/promote", response_model=ForecastPromoteResponse)

@@ -440,6 +440,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
   <div class="logo">SMPL <span style="color:var(--text3);font-weight:300;font-size:13px">· We make finance simple</span></div>
   <div class="topbar-right">
     <span class="period-badge" id="warehouseStatus">Loading warehouse…</span>
+    <span class="period-badge" id="forecastVersionBadge">Forecast version</span>
     <div class="hz-tabs" id="hzTabs" title="Jan–Jun Actual · Jul–Dec Forecast">
       <button class="hz-tab" onclick="setHz('3p9',this)">3 + 9</button>
       <button class="hz-tab on" onclick="setHz('6p6',this)">6 + 6</button>
@@ -486,13 +487,13 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
   <div class="footer-note">SMPL · Rolling Forecast Engine</div>
   <div style="display:flex;gap:8px">
     <button class="act-btn outline" onclick="saveVersion('draft')">💾 Save Draft</button>
-    <button class="act-btn success" onclick="saveVersion('final')">✓ Promote to Final</button>
+    <button class="act-btn success" onclick="saveVersion('final')">✓ Load into warehouse</button>
   </div>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
-<script src="/shared/smpl-outlook.js?v=41"></script>
+<script src="/shared/smpl-outlook.js?v=42"></script>
 <script src="/shared/source-trace.js?v=3"></script>
 <script src="/shared/smpl-provenance.js?v=7"></script>
 <script src="/shared/smpl-pipeline.js?v=5"></script>
@@ -10108,42 +10109,8 @@ function downloadForecastCSVs(tables, vid, name) {
   return Object.keys(csvs).length;
 }
 
-/** Loaded detail the engine does not recalculate. These three are also saved, so promote does not replace them with a thinner summary. */
-const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_marketing_pipeline', 'forecast_pipeline_waterfall'];
-
-async function loadForecastExportBook(orgId, asOf) {
-  const res = await fetch(
-    '/api/v1/forecast/versions/export-book?organization_id=' + encodeURIComponent(orgId) + '&as_of=' + encodeURIComponent(asOf),
-    { credentials: 'include' }
-  );
-  if (!res.ok) throw new Error(await res.text());
-  const body = await res.json();
-  return (body && body.tables) || {};
-}
-
-function applyForecastExportBook(engineTables, book) {
-  const save = Object.assign({}, engineTables || {});
-  const download = Object.assign({}, engineTables || {});
-  Object.keys(book || {}).forEach(name => {
-    const rows = book[name];
-    if (!rows || !rows.length) return;
-    download[name] = rows;
-    if (FC_EXPORT_CARRY.indexOf(name) >= 0) save[name] = rows;
-  });
-  return { save, download };
-}
-
-function crc32Bytes(bytes) {
-  let c = 0xFFFFFFFF;
-  for (let i = 0; i < bytes.length; i++) {
-    c ^= bytes[i];
-    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
-  }
-  return (~c) >>> 0;
-}
-
-/** One zip, so a full forecast book is not dropped by the browser's download limit. */
-function downloadForecastZip(tables, vid, name) {
+/** One zip. A browser drops the rest when many CSV downloads start together. */
+function downloadForecastZip(tables, vid, name, meta) {
   const encoder = new TextEncoder();
   const files = [];
   Object.entries(tables || {}).forEach(([table, rows]) => {
@@ -10151,11 +10118,16 @@ function downloadForecastZip(tables, vid, name) {
     const stem = String(table).replace(/^forecast_/, '');
     files.push({ name: 'Forecast_' + stem + '_' + vid + '.csv', bytes: encoder.encode(forecastRowsToCSV(rows)) });
   });
-  const label = HORIZON[hz] && HORIZON[hz].label ? HORIZON[hz].label : hz;
+  const info = meta || {};
+  const label = info.horizon || (HORIZON[hz] && HORIZON[hz].label ? HORIZON[hz].label : hz);
   files.push({
     name: 'forecast_versions_registry.csv',
     bytes: encoder.encode(forecastRowsToCSV([{
-      version_id: vid, version_name: name, status: 'final', as_of_period: getCloseMonth(), horizon: label,
+      version_id: info.id || vid,
+      version_name: name,
+      status: info.status || 'draft',
+      as_of_period: info.as_of_period || getCloseMonth(),
+      horizon: label,
     }])),
   });
   const parts = [];
@@ -10209,14 +10181,168 @@ function downloadForecastZip(tables, vid, name) {
   return files.length;
 }
 
+function crc32Bytes(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) {
+    c ^= bytes[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+  }
+  return (~c) >>> 0;
+}
+
+function readStoredZip(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder();
+  const files = {};
+  let offset = 0;
+  while (offset + 30 <= bytes.length) {
+    if (view.getUint32(offset, true) !== 0x04034b50) break;
+    const method = view.getUint16(offset + 8, true);
+    const size = view.getUint32(offset + 18, true);
+    const nameLen = view.getUint16(offset + 26, true);
+    const extraLen = view.getUint16(offset + 28, true);
+    const nameStart = offset + 30;
+    const name = decoder.decode(bytes.subarray(nameStart, nameStart + nameLen));
+    const dataStart = nameStart + nameLen + extraLen;
+    if (method !== 0) throw new Error(name + ' is compressed. Export the forecast again.');
+    files[name] = decoder.decode(bytes.subarray(dataStart, dataStart + size));
+    offset = dataStart + size;
+  }
+  if (!Object.keys(files).length) throw new Error('No files in the zip.');
+  return files;
+}
+
+function parseForecastCsv(text) {
+  const rows = [];
+  let row = [];
+  let cur = '';
+  let inQ = false;
+  const push = () => { row.push(cur); cur = ''; };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQ) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { cur += '"'; i++; }
+        else inQ = false;
+      } else cur += c;
+    } else if (c === '"') inQ = true;
+    else if (c === ',') push();
+    else if (c === '\n') { push(); rows.push(row); row = []; }
+    else if (c !== '\r') cur += c;
+  }
+  if (cur.length || row.length) { push(); rows.push(row); }
+  const header = rows.shift() || [];
+  return rows.filter(r => r.some(cell => cell !== '')).map(r => {
+    const obj = {};
+    header.forEach((key, i) => { if (key) obj[key] = r[i] == null ? '' : r[i]; });
+    return obj;
+  });
+}
+
+function forecastTableFromFilename(name) {
+  const base = String(name || '').split('/').pop();
+  const stamped = base.match(/^Forecast_(.+)_V\d+\.csv$/i);
+  if (stamped) return 'forecast_' + stamped[1];
+  const plain = base.match(/^(forecast_[a-z0-9_]+)\.csv$/i);
+  return plain ? plain[1] : null;
+}
+
+function forecastPromoteErrorText(text) {
+  const raw = String(text || '');
+  if (raw.indexOf('FUNCTION_INVOCATION_TIMEOUT') >= 0) return 'The warehouse load took too long and did not finish. Try Load into warehouse again.';
+  try {
+    const body = JSON.parse(raw);
+    const detail = body && body.detail;
+    if (detail && detail.message) return detail.message;
+    if (typeof detail === 'string') return detail;
+  } catch (e) { /* already text */ }
+  return raw.length > 400 ? raw.slice(0, 400) : raw;
+}
+
+async function fcForecastOrgId() {
+  if (!window.SMPLOutlook || typeof window.SMPLOutlook.resolveOrgId !== 'function') return null;
+  try { return await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); }
+  catch (e) { return null; }
+}
+
+window.fcExportForecastVersion = async function(id) {
+  const orgId = await fcForecastOrgId();
+  if (!orgId) { alert('Sign in to export a forecast version.'); return; }
+  const res = await fetch('/api/v1/forecast/versions/' + id + '/export?organization_id=' + encodeURIComponent(orgId), { credentials: 'include' });
+  if (!res.ok) { alert('Export failed: ' + forecastPromoteErrorText(await res.text())); return; }
+  const body = await res.json();
+  const tables = body.tables || {};
+  if (!Object.keys(tables).some(name => (tables[name] || []).length)) {
+    alert('This version has no forecast files saved on it.');
+    return;
+  }
+  const n = downloadForecastZip(tables, 'V' + Date.now(), body.version_name, body);
+  alert('The forecast export is downloading (' + n + ' files). Import that zip when you want it back in the warehouse.');
+};
+
+window.fcLoadForecastVersion = async function(id, opts) {
+  opts = opts || {};
+  if (!opts.confirmed && !confirm('Load this saved forecast into the warehouse? The board, reporting, and this screen will read it.')) return;
+  const orgId = await fcForecastOrgId();
+  if (!orgId) { alert('Sign in to load a forecast into the warehouse.'); return; }
+  const res = await fetch('/api/v1/forecast/versions/' + id + '/promote?organization_id=' + encodeURIComponent(orgId), {
+    method: 'POST', credentials: 'include',
+  });
+  if (!res.ok) {
+    alert('Saved, but the warehouse load did not finish. Export still works from this version.\n\n' + forecastPromoteErrorText(await res.text()));
+    if (typeof showTab === 'function') showTab('versions', null);
+    return;
+  }
+  alert('Loaded. This is the forecast the board, reporting, and this screen read.');
+  if (typeof window.SMPL_ON_ORG_READY === 'function') window.SMPL_ON_ORG_READY();
+  else if (typeof showTab === 'function') showTab('versions', null);
+};
+
+window.importForecastExport = async function(input) {
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  let packed;
+  try { packed = readStoredZip(new Uint8Array(await file.arrayBuffer())); }
+  catch (e) { alert('That file could not be read. Use a zip from Export.\n\n' + (e && e.message ? e.message : e)); return; }
+  const tables = {};
+  let registry = null;
+  Object.keys(packed).forEach(name => {
+    const base = name.split('/').pop();
+    if (base === 'forecast_versions_registry.csv') { registry = parseForecastCsv(packed[name])[0] || null; return; }
+    const table = forecastTableFromFilename(name);
+    if (table) tables[table] = parseForecastCsv(packed[name]);
+  });
+  if (!Object.keys(tables).length) { alert('The zip has no forecast tables.'); return; }
+  const orgId = await fcForecastOrgId();
+  if (!orgId) { alert('Sign in to import a forecast.'); return; }
+  const sourceName = (registry && registry.version_name) || file.name.replace(/\.zip$/i, '');
+  const body = {
+    version_name: sourceName,
+    as_of_period: (registry && registry.as_of_period) || getCloseMonth(),
+    horizon: registry && registry.horizon ? registry.horizon : hz,
+    tables: tables,
+  };
+  const draftRes = await fetch('/api/v1/forecast/versions/draft?organization_id=' + encodeURIComponent(orgId), {
+    method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!draftRes.ok) { alert('Import did not save.\n\n' + forecastPromoteErrorText(await draftRes.text())); return; }
+  const draft = await draftRes.json();
+  const loadNow = confirm('Imported "' + draft.version_name + '" as a draft. Load it into the warehouse now? The board and reporting will read it.');
+  if (!loadNow) { if (typeof showTab === 'function') showTab('versions', null); return; }
+  await window.fcLoadForecastVersion(draft.id, { confirmed: true });
+};
+
 /** Saved versions come from the server (GET /forecast/versions); save / promote is window.saveVersion. */
 function renderVersions(area){
   area.innerHTML=`<div class="slide">
     <div class="slide-title">Version Management</div>
-    <div class="slide-sub">Save working draft stores a named copy. The board keeps reading the current final. Promote to final makes this version the one the board reads and downloads the files.</div>
+    <div class="slide-sub">Save a draft to keep a named copy. Export downloads that copy as one zip. Import reads the zip back. Load into warehouse is what the board, reporting, and this screen then read.</div>
     <div style="display:flex;gap:10px;margin-bottom:16px;align-items:center;flex-wrap:wrap">
       <button class="act-btn outline" onclick="saveVersion('draft')">Save working draft</button>
-      <button class="act-btn success" onclick="saveVersion('final')">\u2713 Promote to final</button>
+      <button class="act-btn success" onclick="saveVersion('final')">\u2713 Load current plan into warehouse</button>
+      <button class="act-btn" onclick="document.getElementById('fcImportFile').click()">Import an export</button>
+      <input id="fcImportFile" type="file" accept=".zip,application/zip" style="display:none" onchange="importForecastExport(this)">
     </div>
     <div id="fcVersionList" style="padding:30px;text-align:center;color:var(--text3);font-size:13px">Loading saved versions\u2026</div>
   </div>`;
@@ -10236,20 +10362,27 @@ async function fcLoadVersionList(){
     if(!r.ok) throw new Error(r.status);
     list=await r.json();
   }catch(e){ show(msg('Could not load saved versions.')); return; }
-  if(!Array.isArray(list)||!list.length){ show(msg('No versions saved yet.<br>Save a draft to iterate, or promote to final when you\u2019re ready to report.')); return; }
+  if(!Array.isArray(list)||!list.length){ show(msg('No versions saved yet.<br>Save a draft, or import a zip from Export.')); return; }
   const esc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const when=t=>t?new Date(t).toLocaleString():'';
   const pct=v=>v==null?'—':Math.round(v*100)+'%';
+  const active=window.SMPL_ACTIVE_FORECAST&&window.SMPL_ACTIVE_FORECAST.id;
   show(list.map(v=>{
     const lv=v.levers||{};
-    const badge=v.status==='final'?'badge-final':v.status==='superseded'?'badge-super':'badge-draft';
-    const label=v.status==='final'?'\u2713 Final':v.status==='superseded'?'Superseded':'Draft';
+    const inUse=active&&String(active)===String(v.id);
+    const badge=inUse?'badge-final':v.status==='final'?'badge-final':v.status==='superseded'?'badge-super':'badge-draft';
+    const label=inUse?'In use':v.status==='final'?'\u2713 Final':v.status==='superseded'?'Superseded':'Draft';
+    const load=inUse?'':`<button class="act-btn success" style="font-size:10px;padding:4px 10px" onclick="fcLoadForecastVersion('${v.id}')">Load into warehouse</button>`;
     return `<div class="ver-row"><div style="flex:1;min-width:0">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="ver-name">${esc(v.version_name)}</span><span class="badge ${badge}">${label}</span>
         <span style="font-size:9.5px;color:var(--text3)">as of ${esc(v.as_of_period)}</span>
       </div>
-      <div class="ver-meta">Saved ${esc(when(v.updated_at||v.created_at))}${v.promoted_at?' · promoted '+esc(when(v.promoted_at)):''} · NB ${pct(lv.nb)} · Churn ${pct(lv.churn)} · Exp ${pct(lv.exp)}</div>
+      <div class="ver-meta">Saved ${esc(when(v.updated_at||v.created_at))}${v.promoted_at?' · loaded '+esc(when(v.promoted_at)):''} · NB ${pct(lv.nb)} · Churn ${pct(lv.churn)} · Exp ${pct(lv.exp)}</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:4px;margin-left:8px">
+      <button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcExportForecastVersion('${v.id}')">Export</button>
+      ${load}
     </div></div>`;
   }).join(''));
 }
@@ -10388,13 +10521,17 @@ if(getCloseMonth()) updLabels();
     if (savedPacket) fcSavePaBinding(draft.id, savedPacket, orgId);
     let fileNote = '';
     if(status==='final'){
+      if (typeof downloadForecastZip === 'function') {
+        const n = downloadForecastZip(tables, vid, name, { id: draft.id, status: 'draft', as_of_period: asOf, horizon: hz });
+        fileNote = '\n\nForecast_' + vid + '.zip is downloading (' + n + ' files).';
+      }
       const promoteRes=await fetch('/api/v1/forecast/versions/'+draft.id+'/promote?organization_id='+encodeURIComponent(orgId),{
         method:'POST',credentials:'include'
       });
-      if(!promoteRes.ok){alert('Promote failed: '+forecastPromoteError(await promoteRes.text()));return;}
-      if (typeof downloadForecastCSVs === 'function') {
-        const n = downloadForecastZip(packed.download, vid, name);
-        fileNote = '\n\nForecast_' + vid + '.zip is downloading (' + n + ' files).';
+      if(!promoteRes.ok){
+        alert('Saved as a draft named "'+name+'". The warehouse load did not finish, so the board is still on the previous forecast.\n\n'+forecastPromoteError(await promoteRes.text())+fileNote+'\n\nOpen Versions to export it again or load it into the warehouse.');
+        if(typeof showTab==='function') showTab('versions',null);
+        return;
       }
     }
     // Assess the forecast exactly as saved, before hydrate reloads warehouse data.
@@ -10412,10 +10549,10 @@ if(getCloseMonth()) updLabels();
       } catch (e) { console.warn('[forecast-assurance] version assessment', e); }
     }
     if(status==='final'){
-      alert('Promoted to final. The board will read this version.'+fileNote+paNote);
+      alert('Loaded into the warehouse. The board, reporting, and this screen read "'+name+'".'+fileNote+paNote);
       await smplHydrate();
     } else {
-      alert('Draft saved. The board still reads the current final.'+paNote);
+      alert('Draft saved. The board still reads the current forecast. Export is on this version in the list.'+fileNote+paNote);
     }
     if(typeof showTab==='function') showTab('versions',null);
   };
