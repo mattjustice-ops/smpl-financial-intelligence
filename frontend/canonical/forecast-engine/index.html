@@ -4218,9 +4218,31 @@ function fcYoyPct(curr, prior) {
   return (curr - prior) / Math.abs(prior);
 }
 
+/** Calendar halves. Six months each — not closed months vs open months. */
+function fcCalendarHalfSums(series) {
+  const vals = series || [];
+  return {
+    h1: fcSumSeries(vals.slice(0, 6)),
+    h2: fcSumSeries(vals.slice(6, 12)),
+  };
+}
+
+/** Which months inside a calendar half are locked actuals, and which are still forecast. */
+function fcHalfMixLabel(fromIdx, toIdx) {
+  const months = ALL_P.slice(fromIdx, toIdx);
+  const close = getCloseMonth();
+  const act = months.filter(p => p <= close).length;
+  const open = months.length - act;
+  const range = fromIdx === 0 ? 'Jan–Jun' : 'Jul–Dec';
+  if (!open) return `${range} · actuals`;
+  if (!act) return `${range} · forecast`;
+  const closeLbl = typeof getCloseMoLabel === 'function' ? getCloseMoLabel() : CLOSE_MO_LABEL;
+  return `${range} · actuals through ${closeLbl}, then forecast`;
+}
+
 /**
- * Outlier review: actuals-through-close vs open-month forecast pace + Dec vs base plan.
- * Forecast-surface framing — not Budget prior-year vs plan.
+ * Outlier review: calendar H1 (Jan–Jun) vs calendar H2 (Jul–Dec), six months each,
+ * plus Dec vs base plan. Months through the close are actuals; later months are forecast.
  */
 function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
   const findings = [];
@@ -4244,18 +4266,18 @@ function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
       push({
         id: `pace_${m.id}`,
         severity: abs >= m.highPp + 15 ? 'high' : 'medium',
-        title: `${m.label}: H2 forecast pace ${stepPp > 0 ? 'accelerates' : 'decelerates'} vs H1 actuals`,
-        detail: `H2 ${fM(m.h2, 1)} vs H1 ${fM(m.h1, 1)} (${stepPp > 0 ? '+' : ''}${stepPp.toFixed(1)}pp).`,
-        citation: `H1 actuals through close · H2 open-month forecast · ${m.label}`,
+        title: `${m.label}: H2 ${stepPp > 0 ? 'runs ahead of' : 'runs behind'} H1`,
+        detail: `Jul–Dec ${fM(m.h2, 1)} vs Jan–Jun ${fM(m.h1, 1)} (${stepPp > 0 ? '+' : ''}${stepPp.toFixed(1)}%).`,
+        citation: `Jan–Jun vs Jul–Dec · six months each · ${m.label}`,
         lens: 'intra_year',
       });
     } else if (abs >= m.medPp) {
       push({
         id: `pace_tilt_${m.id}`,
         severity: 'info',
-        title: `${m.label}: mild H1→H2 pace shift`,
-        detail: `H2 vs H1 ${pp(m.d)}.`,
-        citation: `Intra-year · ${m.label}`,
+        title: `${m.label}: mild H1 to H2 shift`,
+        detail: `Jul–Dec vs Jan–Jun ${pp(m.d)}.`,
+        citation: `Jan–Jun vs Jul–Dec · ${m.label}`,
         lens: 'intra_year',
       });
     } else {
@@ -4315,9 +4337,9 @@ function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
     push({
       id: 'cross_mkt_nn',
       severity: 'medium',
-      title: 'Marketing H2 pace outruns net-new ARR',
-      detail: `Mkt H2vsH1 ${pp(deltas.mktH2vsH1)} vs net-new ${pp(deltas.nnH2vsH1)}.`,
-      citation: 'Program spend vs ARR net new · H1/H2',
+      title: 'H2 marketing outruns net-new ARR versus H1',
+      detail: `Marketing Jul–Dec vs Jan–Jun ${pp(deltas.mktH2vsH1)}; net new ${pp(deltas.nnH2vsH1)}.`,
+      citation: 'Jan–Jun vs Jul–Dec · program spend vs net new ARR',
       lens: 'cross_metric',
     });
   }
@@ -4339,7 +4361,7 @@ function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
     id: 'fc_review_basis',
     severity: 'info',
     title: 'Review basis',
-    detail: `Scanned H1 actuals through ${h1.label.replace(/^Actuals through /, '')} vs H2 forecast pace, Dec path vs base plan, cash floor, and pipeline cover. This is actuals↔forecast shape — not prior-year vs next-year plan.`,
+    detail: `Scanned ${h1.label} vs ${h2.label}. ${h1.source}. ${h2.source}. Also checked Dec vs base plan, the cash floor, and pipeline cover.`,
     citation: 'runFcHistoryOutlierReview · buildFcAssuranceHistoryPacket',
     lens: 'meta',
   });
@@ -4389,25 +4411,30 @@ function buildFcAssuranceHistoryPacket(planPacket) {
     return a && a.arr_eop != null ? Number(a.arr_eop) : null;
   });
 
+  const nnH = fcCalendarHalfSums(nn);
+  const nbH = fcCalendarHalfSums(nb);
+  const revH = fcCalendarHalfSums(rev);
+  const ebitdaH = fcCalendarHalfSums(ebitda);
+  const mktH = fcCalendarHalfSums(mkt);
   const h1 = {
-    label: `Actuals through ${closeLbl}`,
-    source: `Locked actuals · Jan–${closeLbl}`,
-    nn: fcSumSeries(nn.slice(0, actN)),
-    nb: fcSumSeries(nb.slice(0, actN)),
-    rev: fcSumSeries(rev.slice(0, actN)),
-    ebitda: fcSumSeries(ebitda.slice(0, actN)),
-    mkt: fcSumSeries(mkt.slice(0, actN)),
-    endArr: eop[actN - 1],
-    endCash: cash[actN - 1],
+    label: 'H1 · Jan–Jun',
+    source: fcHalfMixLabel(0, 6),
+    nn: nnH.h1,
+    nb: nbH.h1,
+    rev: revH.h1,
+    ebitda: ebitdaH.h1,
+    mkt: mktH.h1,
+    endArr: actN ? eop[actN - 1] : null,
+    endCash: actN ? cash[actN - 1] : null,
   };
   const h2 = {
-    label: `Forecast ${FC_START_LABEL}–Dec`,
-    source: 'Open-month forecast path',
-    nn: fcSumSeries(nn.slice(actN)),
-    nb: fcSumSeries(nb.slice(actN)),
-    rev: fcSumSeries(rev.slice(actN)),
-    ebitda: fcSumSeries(ebitda.slice(actN)),
-    mkt: fcSumSeries(mkt.slice(actN)),
+    label: 'H2 · Jul–Dec',
+    source: fcHalfMixLabel(6, 12),
+    nn: nnH.h2,
+    nb: nbH.h2,
+    rev: revH.h2,
+    ebitda: ebitdaH.h2,
+    mkt: mktH.h2,
     endArr: plan.decArr,
     endCash: plan.endCash,
   };
@@ -4442,13 +4469,13 @@ function buildDeterministicFcHistoryNarrative(hist) {
   const pp = (r) => r == null ? '—' : `${(r * 100).toFixed(1)}%`;
   const lines = [];
   lines.push(
-    `Outlier review vs locked actuals (${h.h1.source}): close ending ARR ${fM(h.h1.endArr, 1)} → Dec forecast ${fM(h.fy.decArr, 1)} (${pp(d.arrFromClose)}), ` +
+    `Jan–Jun vs Jul–Dec (six months each; ${h.h1.source}; ${h.h2.source}): close ending ARR ${fM(h.h1.endArr, 1)} → Dec ${fM(h.fy.decArr, 1)} (${pp(d.arrFromClose)}), ` +
     `H1 net new ${fM(h.h1.nn, 1)} → H2 ${fM(h.h2.nn, 1)} (${pp(d.nnH2vsH1)}), revenue ${fM(h.h1.rev, 1)} → ${fM(h.h2.rev, 1)} (${pp(d.revH2vsH1)}).`,
   );
   lines.push(
     `Base plan Dec ${fM(h.fy.targetArr, 1)} vs forecast path ${fM(h.fy.decArr, 1)} (${pp(d.arrVsPlan)}). ` +
     `Cash at close ${fM(h.h1.endCash, 1)} → Dec ${fM(h.fy.decCash, 1)}; H1 EBITDA ${fM(h.h1.ebitda, 1)} → H2 ${fM(h.h2.ebitda, 1)}; ` +
-    `marketing ${fM(h.h1.mkt, 1)} → ${fM(h.h2.mkt, 1)}. This is actuals-through-close vs open-month forecast — not prior year vs next-year plan.`,
+    `marketing ${fM(h.h1.mkt, 1)} → ${fM(h.h2.mkt, 1)}. H1 is January through June and H2 is July through December. A month through the close stays actual; a later month stays forecast.`,
   );
   const flags = (h.findings || []).filter(f => f.severity === 'high' || f.severity === 'medium');
   const infos = (h.findings || []).filter(f => f.severity === 'info' && f.lens !== 'meta');
@@ -4506,7 +4533,7 @@ function buildDeterministicFcAssuranceNarrative(packet, risks) {
   } else if (meds.length) {
     lines.push(`Watch items: ${meds.map(x => x.title).join('; ')}. No high-severity blockers on hard checks.`);
   } else {
-    lines.push('Hard checks are clear against current commitments. Review History for H1 actuals vs H2 forecast shape.');
+    lines.push('Hard checks are clear against current commitments. Review January–June against July–December.');
   }
   return lines.join('\n\n');
 }
@@ -4775,7 +4802,7 @@ function polishFcAssuranceCommentaryInputs(soT, allowlist, laneLabel) {
     'POLISH ONLY. Rewrite ENGINE_STATUS in concise CFO English.',
     'Every dollar, percent, and multiple in your rewrite must already appear in ENGINE_STATUS or EVIDENCE.',
     'Do not invent metrics, bridges, collections/DSO claims, or zero churn/expansion/contraction unless ENGINE_STATUS states that.',
-    'Frame as actuals-through-close vs open-month forecast (or Dec vs base plan). Do not reframe as prior-year budget vs next-year plan.',
+    'Frame a half comparison as January–June vs July–December, six months each. Months through the close are actuals; later months are forecast. Do not call the actual months the first half or the forecast months the second half. Do not reframe as prior-year budget vs next-year plan.',
     '',
     'ENGINE_STATUS:',
     soT,
@@ -5526,7 +5553,7 @@ function renderOverview(area) {
       <button class="ov-tog${grainQ ? ' on' : ''}" onclick="setFcOvGrain('q')">Quarterly</button>
       <button class="ov-tog${!grainQ ? ' on' : ''}" onclick="setFcOvGrain('m')">Monthly</button>
       <button class="ov-tog${showPrior ? ' on' : ''}" onclick="setFcOvShowPrior(${showPrior ? 'false' : 'true'})">FY${String(year - 2).slice(2)}</button>
-      <span style="font-size:10px;color:var(--text3);margin-left:4px">FY${String(year).slice(2)} = actual through ${closeLbl} + H2 forecast · prior years from loaded history only · compare same calendar month</span>
+      <span style="font-size:10px;color:var(--text3);margin-left:4px">FY${String(year).slice(2)} = actual through ${closeLbl} + open-month forecast · prior years from loaded history only · compare the same calendar month</span>
     </div>
     ${histFlags.length ? `<div class="pa-banner" style="border-color:var(--amber);color:var(--amber)">Missing history (not filled in): ${histFlags.join(' ')}</div>` : ''}
     <div class="ov-charts">
@@ -5587,7 +5614,7 @@ function renderOverview(area) {
       FY net new ${fM(fyNn, 1)} ·
       Dec ARR ${fM(decArr, 1)} vs base ${fM(packet.targetArr, 1)} ·
       Dec cash ${fM(endCash, 1)}
-      <span style="color:var(--text3)"> · YoY lines should rhyme with history; steep H2 breaks vs H1 show up in the risk strip</span>
+      <span style="color:var(--text3)"> · YoY lines should rhyme with history; a steep Jul–Dec vs Jan–Jun break shows up in the risk strip</span>
     </div>
   </div>`;
 
@@ -7430,7 +7457,7 @@ const FC_GTM_RATE_MONTHS = 12;
 // Program spend is not GTM state: it is the GL marketing program accounts on the P&L
 // (Actual GL through close, Forecast GL after, plus forecast account edits in fcPlSpend).
 let fcGtmState = {
-  cpl: null,           // { period: { programKey: $/MQL } } — forecast edits over the loaded cost per MQL
+  mqls: null, // { period: { programKey: count } } — forecast edits over the loaded funnel
 };
 
 function fcGtmPriorMonth(p) {
@@ -7570,7 +7597,7 @@ function fcGtmChannelSpend(period, key) {
 }
 
 function ensureFcGtmState() {
-  if (!fcGtmState.cpl) fcGtmState.cpl = {};
+  if (!fcGtmState.mqls) fcGtmState.mqls = {};
 }
 
 /** Program spend edits are P&L account edits; the GL amount (within $500) clears the edit. */
@@ -7603,12 +7630,37 @@ function updateFcGtmSpend(period, raw) {
   refresh();
 }
 
-function updateFcGtmCpl(period, idx, raw) {
+/** Forecast MQLs start as the loaded funnel, split by the unedited GL spend. A typed count replaces that channel. */
+function fcGtmDefaultOpenMqls(period, key) {
+  const loaded = fcGtmLoadedFunnel(period);
+  const total = loaded && loaded.mqls != null ? Number(loaded.mqls) : null;
+  if (total == null) return null;
+  const chans = fcGtmChannels();
+  let baseTot = 0;
+  const base = {};
+  chans.forEach(ch => {
+    base[ch.key] = Number(fcGlOpexBase(period).detail[ch.key]) || 0;
+    baseTot += base[ch.key];
+  });
+  if (baseTot > 0) return total * (base[key] || 0) / baseTot;
+  return chans.length ? total / chans.length : null;
+}
+
+function fcGtmOpenMqls(period, key) {
+  ensureFcGtmState();
+  const edited = fcGtmState.mqls[period];
+  if (edited && edited[key] != null) return Number(edited[key]);
+  return fcGtmDefaultOpenMqls(period, key);
+}
+
+function updateFcGtmMqls(period, idx, raw) {
   const ch = fcGtmChannels()[idx];
   if (!ch || period <= getCloseMonth()) return;
   ensureFcGtmState();
-  if (!fcGtmState.cpl[period]) fcGtmState.cpl[period] = {};
-  fcGtmState.cpl[period][ch.key] = Math.max(1, Math.round(Number(raw) || 0));
+  if (!fcGtmState.mqls[period]) fcGtmState.mqls[period] = {};
+  if (raw === '' || isNaN(Number(raw))) delete fcGtmState.mqls[period][ch.key];
+  else fcGtmState.mqls[period][ch.key] = Math.max(0, Math.round(Number(raw)));
+  if (!Object.keys(fcGtmState.mqls[period]).length) delete fcGtmState.mqls[period];
   refresh();
 }
 
@@ -7717,35 +7769,33 @@ function fcGtmPipelineBooks(periods) {
 }
 
 /**
- * Program spend and MQLs for a month by GL program account.
- * MQLs always come from the loaded funnel (Actual when closed, Forecast when open),
- * spread over accounts by spend. Never invent MQLs from spend ÷ CPL.
- * mqlSum is null when that month's funnel MQLs are not loaded.
+ * Program spend and MQLs by GL program account.
+ * Closed months: the loaded funnel, spread by spend. Cost per MQL is spend ÷ those MQLs.
+ * Open months: spend and MQLs are the inputs. MQLs start from the loaded funnel.
+ * Cost per MQL is that channel's spend ÷ its MQLs. No loaded MQLs and no typed count leaves both blank.
  */
 function fcGtmAllocate(period) {
   ensureFcGtmState();
-  const cpls = fcGtmState.cpl[period] || {};
-  const rates = fcGtmFunnelRates();
   const loaded = fcGtmLoadedFunnel(period);
   const loadedMqls = loaded && loaded.mqls != null ? Number(loaded.mqls) : null;
+  const open = period > getCloseMonth();
   const channels = {};
   let spendTot = 0;
-  fcGtmChannels().forEach(ch => { spendTot += fcGtmChannelSpend(period, ch.key); });
-  const mqlSum = loadedMqls;
-  fcGtmChannels().forEach(ch => {
+  const chans = fcGtmChannels();
+  chans.forEach(ch => { spendTot += fcGtmChannelSpend(period, ch.key); });
+  let mqlSum = 0;
+  let anyMql = false;
+  let missing = false;
+  chans.forEach(ch => {
     const spend = fcGtmChannelSpend(period, ch.key);
     const mix = spendTot > 0 ? spend / spendTot : 0;
-    const mqls = loadedMqls != null ? loadedMqls * mix : null;
-    let cpl = mqls ? spend / mqls : null;
-    if (period > getCloseMonth() && Number(cpls[ch.key]) > 0) {
-      // Editable CPL display only — does not create MQLs.
-      cpl = Number(cpls[ch.key]);
-    } else if (period > getCloseMonth() && cpl == null && rates.cpl) {
-      cpl = rates.cpl;
-    }
-    channels[ch.key] = { spend, cpl, mqls, mix };
+    const mqls = open ? fcGtmOpenMqls(period, ch.key) : (loadedMqls != null ? loadedMqls * mix : null);
+    if (mqls == null) missing = true;
+    else { mqlSum += mqls; anyMql = true; }
+    channels[ch.key] = { spend, cpl: mqls > 0 ? spend / mqls : null, mqls, mix };
   });
-  return { spendTot, channels, mqlSum };
+  if (!open) return { spendTot, channels, mqlSum: loadedMqls };
+  return { spendTot, channels, mqlSum: !chans.length || missing || !anyMql ? null : mqlSum };
 }
 
 /**
@@ -8000,7 +8050,7 @@ function renderPipeline(area){
       · Dec ARR <strong>${fM(decArr,1)}</strong> vs base <strong>${decBasePlan != null ? fM(decBasePlan,1) : 'no budget ARR loaded'}</strong>
       · FY spend <strong>${fM(fySpend,1)}</strong> (YTD ${fM(ytdSpend,1)} · Fcst ${fM(fcSpend,1)})
     </div>
-    <div class="hc-legend"><i></i><span><strong>Act</strong> columns = booked ARR / locked spend / loaded MQLs. <strong>Fcst</strong> = lever-adjusted CRM pipe + editable spend and cost per MQL. MQLs implied = New Business ARR × MQLs per $ of New Business (${fcGtmRatesLabel(rates)}).</span></div>
+    <div class="hc-legend"><i></i><span><strong>Act</strong> columns = booked ARR / locked spend / loaded MQLs. <strong>Fcst</strong> = lever-adjusted CRM pipe + editable spend and MQLs. Cost per MQL is spend ÷ MQLs. MQLs implied = New Business ARR × MQLs per $ of New Business (${fcGtmRatesLabel(rates)}).</span></div>
     <div class="gtm-strip">
       <div class="gtm-tile"><div class="gtm-tile-lbl">YTD net ARR</div><div class="gtm-tile-val">${fM(ytdNet,1)}</div><div class="gtm-tile-sub">Booked through ${getCloseMoLabel()}</div></div>
       <div class="gtm-tile"><div class="gtm-tile-lbl">Fcst net (weighted)</div><div class="gtm-tile-val">${fM(fcNet,1)}</div><div class="gtm-tile-sub">NB ${fM(fcNb,1)} + Exp ${fM(fcExp,1)} · lever-adj</div></div>
@@ -8048,23 +8098,34 @@ function renderPipeline(area){
   })}</tr>`;
 
   const fmtMql = v => (v == null ? 'n/l' : v ? Math.round(v).toLocaleString() : '—');
-  body += `<tr class="sec"><td colspan="${colSpan}">MQLs — loaded funnel only (Actual when closed, Forecast when open), spread over program accounts by spend</td></tr>`;
-  chans.forEach(ch => {
-    body += `<tr><td>${fcPlAttr(ch.label)} MQLs</td>${fcGtmNumCells(periods, p => allocByP[p].channels[ch.key].mqls, fmtMql)}</tr>`;
+  const fmtCpl = v => (v == null ? 'n/l' : '$' + Math.round(v).toLocaleString());
+  body += `<tr class="sec"><td colspan="${colSpan}">MQLs — closed months are the loaded funnel, spread by spend. Forecast months start there. Type a count to change it</td></tr>`;
+  chans.forEach((ch, i) => {
+    const cells = periods.map(p => {
+      const mqls = allocByP[p].channels[ch.key].mqls;
+      const c = p > getCloseMonth() ? 'fc-c' : 'act-c';
+      if (p <= getCloseMonth()) return `<td class="${c}">${fmtMql(mqls)}</td>`;
+      const shown = mqls == null ? '' : Math.round(mqls);
+      return `<td class="${c}"><input class="hc-hire" style="width:52px;max-width:100%" type="number" min="0" step="1" value="${shown}"
+        onchange="updateFcGtmMqls('${p}',${i},this.value)" title="MQLs created"></td>`;
+    }).join('');
+    const vals = periods.map(p => allocByP[p].channels[ch.key].mqls);
+    const fy = vals.some(v => v == null) ? null : vals.reduce((s, v) => s + v, 0);
+    body += `<tr class="adj"><td>${fcPlAttr(ch.label)} MQLs</td>${cells}<td class="fy-c">${fmtMql(fy)}</td></tr>`;
   });
   body += `<tr class="tot"><td>Total MQLs</td>${fcGtmNumCells(periods, p => allocByP[p].mqlSum, fmtMql)}</tr>`;
 
-  body += `<tr class="sec"><td colspan="${colSpan}">Cost per MQL — Act: spend ÷ loaded MQLs · Fcst: loaded rate (${fcGtmRatesLabel(rates)}) · raise when a program isn't going as far</td></tr>`;
-  chans.forEach((ch, i) => {
+  body += `<tr class="sec"><td colspan="${colSpan}">Cost per MQL — channel spend ÷ MQLs</td></tr>`;
+  chans.forEach(ch => {
     const cells = periods.map(p => {
       const cpl = allocByP[p].channels[ch.key].cpl;
       const c = p > getCloseMonth() ? 'fc-c' : 'act-c';
-      if (cpl == null) return `<td class="${c}">n/l</td>`;
-      if (p <= getCloseMonth()) return `<td class="${c}">$${Math.round(cpl).toLocaleString()}</td>`;
-      return `<td class="${c}"><input class="hc-hire" style="width:52px;max-width:100%" type="number" min="1" step="10" value="${Math.round(cpl)}"
-        onchange="updateFcGtmCpl('${p}',${i},this.value)"></td>`;
+      return `<td class="${c}">${fmtCpl(cpl)}</td>`;
     }).join('');
-    body += `<tr class="adj"><td>${fcPlAttr(ch.label)} cost per MQL</td>${cells}<td class="fy-c">—</td></tr>`;
+    const fySpend = periods.reduce((s, p) => s + (allocByP[p].channels[ch.key].spend || 0), 0);
+    const fyMqls = periods.reduce((s, p) => s + (allocByP[p].channels[ch.key].mqls || 0), 0);
+    const fyMissing = periods.some(p => allocByP[p].channels[ch.key].mqls == null);
+    body += `<tr><td>${fcPlAttr(ch.label)} cost per MQL</td>${cells}<td class="fy-c">${fmtCpl(!fyMissing && fyMqls > 0 ? fySpend / fyMqls : null)}</td></tr>`;
   });
 
   body += `<tr class="sec"><td colspan="${colSpan}">MQL check — MQLs vs implied by New Business (NB$ × ${rates.mqlPerNb != null ? (rates.mqlPerNb * 1e6).toFixed(1) : 'n/l'} MQLs per $1M of New Business, ${fcGtmRatesLabel(rates)})</td></tr>`;
@@ -9780,14 +9841,14 @@ function renderSens(area){
         <div class="chart-wrap" style="height:280px"><canvas id="sensArrC" role="img" aria-label="Scenario comparison bar chart for Dec ARR">Dec ARR comparison across scenarios.</canvas></div>
       </div>
       <div class="card">
-        <div class="card-title">Scenario comparison -- H2 EBITDA</div>
-        <div class="chart-wrap" style="height:280px"><canvas id="sensEbitC" role="img" aria-label="Scenario comparison for H2 EBITDA">H2 EBITDA comparison across scenarios.</canvas></div>
+        <div class="card-title">Scenario comparison -- open-month EBITDA</div>
+        <div class="chart-wrap" style="height:280px"><canvas id="sensEbitC" role="img" aria-label="Scenario comparison for open-month EBITDA">Open-month EBITDA comparison across scenarios.</canvas></div>
       </div>
     </div>
     <div class="card" style="margin-top:12px">
       <div class="card-title" style="margin-bottom:8px">Full scenario table</div>
       <table class="sens-tbl">
-        <thead><tr><th style="text-align:left">Scenario</th><th>Dec ARR</th><th>vs Base</th><th>H2 EBITDA</th><th>vs Base</th><th>Dec Cash</th><th>vs Base</th></tr></thead>
+        <thead><tr><th style="text-align:left">Scenario</th><th>Dec ARR</th><th>vs Base</th><th>Open-month EBITDA</th><th>vs Base</th><th>Dec Cash</th><th>vs Base</th></tr></thead>
         <tbody>${results.map(s=>{
           const ad=s.arr-base_arr, ed=s.ebitda-base_ebitda, cd=s.cash-base_cash;
           return `<tr class="${s.is_base?'base-row':''}">
@@ -10433,7 +10494,16 @@ if(getCloseMonth()) updLabels();
     const vid='V'+Date.now();
     const asOf=getCloseMonth();
     const savedPacket=typeof window.buildForecastAssurancePacket==='function'?window.buildForecastAssurancePacket():null;
-    const tables=typeof buildForecastTableRows==='function'?buildForecastTableRows(res,lv,vid,orgId,asOf):{};
+    const engineTables=typeof buildForecastTableRows==='function'?buildForecastTableRows(res,lv,vid,orgId,asOf):{};
+    let book;
+    try {
+      book = await loadForecastExportBook(orgId, asOf);
+    } catch (e) {
+      alert('The forecast export book did not load. Nothing was saved, so the current forecast files stay as they are.\n\n' + (e && e.message ? e.message : e));
+      return;
+    }
+    const packed = applyForecastExportBook(engineTables, book);
+    const tables = packed.save;
     const body={
       version_name:name,
       as_of_period:asOf,
