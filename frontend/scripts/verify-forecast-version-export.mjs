@@ -103,6 +103,59 @@ const unpacked = sandbox.readStoredZip(zip);
 const checks = [];
 const check = (label, ok) => checks.push([label, !!ok]);
 check("canonical forecast page matches public", canonical === html);
+check("a shown version replaces the other version's edits",
+  html.includes("function fcResetVersionWorkspace(") &&
+  html.includes("function fcApplyVersionWorkspace(") &&
+  html.includes("edits: fcScreenEdits()") &&
+  html.includes("fcApplyVersionWorkspace(levers, known && known.req_active)") &&
+  html.includes("fcRememberSavedVersion(draft.id, lv, reqActive)"));
+const workspaceNames = ["fcCloneJson", "fcReqNet", "fcScreenEdits", "fcResetVersionWorkspace", "fcApplyScreenEdits", "fcApplyForecastLevers", "fcApplyVersionWorkspace"];
+const workspaceCode = workspaceNames.map(name => extract(html, name));
+if (workspaceCode.some(fn => !fn)) {
+  check("version workspace functions extracted", false);
+} else {
+  const box = {
+    window: {},
+    fcArrState: { nb: 100, exp: 100, churn: 100, ren: 0 },
+    fcCostState: { cogs: 20, sm: 30, rd: 10, ga: 10 },
+    fcWcState: { dso: 30, dpo: 20, capexPct: 1 },
+    fcFinRounds: [],
+    fcPlSpend: {},
+    fcGtmState: { mqls: {} },
+    fcRecSvcPctEdits: {},
+    fcImplFeeEdits: {},
+    fcHcState: { hires: { "2026-09": { sales: 1 } }, rifs: [], notes: {}, transfers: [], freeze: {} },
+    fcSalesReqState: null,
+    fcSalesHireBase: null,
+    fcHcOtherReqState: null,
+    fcHcOtherHireBase: null,
+    fcHcOtherReqDelta: null,
+    reqActive: {},
+    FC_P: ["2026-09"],
+    FC_HC_EDITABLE: [{ key: "marketing" }],
+    fcSeedLevers() {},
+    seedFcHcFromData() { box.fcHcState.hires = { "2026-09": { sales: 1, marketing: 0 } }; },
+    fcSalesLoadedReqs: () => [],
+    fcHcOtherLoadedReqs: () => [],
+    fcHcMapDept: (d) => d,
+  };
+  vm.createContext(box);
+  vm.runInContext(
+    "var FC_HC_SAVED_FIELDS = ['hires','hiresByLevel','rifs','attritionPct','freeze','notes','transfers','holidayRows','holidays','meritPct','payrollTaxPct','healthPerHeadMonthly','k401Pct'];\n"
+    + workspaceCode.join("\n"),
+    box,
+  );
+  box.fcPlSpend = { "sm|Marketing|Paid Search": { "2026-09": 500000 } };
+  box.fcGtmState.mqls = { "2026-09": { "Paid Search": 40 } };
+  const savedA = box.fcScreenEdits();
+  box.fcApplyVersionWorkspace({ nb: 0.8, exp: 1, churn: 1, ren_adj: 0, edits: { plSpend: {}, gtmMqls: {} } }, null);
+  const cleared = !box.fcPlSpend["sm|Marketing|Paid Search"] && !(box.fcGtmState.mqls["2026-09"]);
+  box.fcApplyVersionWorkspace({ nb: 1, exp: 1, churn: 1, ren_adj: 0, edits: savedA }, null);
+  const restored = box.fcPlSpend["sm|Marketing|Paid Search"] && box.fcPlSpend["sm|Marketing|Paid Search"]["2026-09"] === 500000
+    && box.fcGtmState.mqls["2026-09"]["Paid Search"] === 40;
+  check("showing a second version drops the first version's spend and MQLs", cleared);
+  check("showing the first version again brings its own spend and MQLs back", restored);
+}
 check("updating the open draft tells the user it was updated",
   html.includes("Saving updates to \"' + name + '\"") &&
   html.includes("Updated \"' + (draft.version_name || name) + '\". This is the same draft. The board still reads the forecast already in use.") &&
