@@ -190,6 +190,42 @@ def test_vendor_cash_without_payments_falls_back_to_gl_and_says_so(monkeypatch) 
     assert res.message == svc.VENDOR_EXPENSE_NOTE
 
 
+def test_cash_cells_read_the_ledger_once(monkeypatch) -> None:
+    import uuid
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.services.dashboard import cash_flow_gl_drilldown_service as svc
+
+    calls = {"n": 0}
+
+    def fake(_session, _org):
+        calls["n"] += 1
+        row = {
+            "amount": "10",
+            "account_name": "Cloud Infrastructure",
+            "account_number": "6410",
+            "account_group": "Hosting",
+            "department": "G&A",
+            "expense_type": "Vendor",
+            "version": "Actual",
+        }
+        return [
+            {**row, "period": "2026-09-01"},
+            {**row, "period": "2026-08-01", "version": "Budget"},
+        ]
+
+    monkeypatch.setattr(svc, "_load_gl_raw", fake)
+    session = Session(create_engine("sqlite://"))
+    org = uuid.UUID(ORG)
+    sept = svc._load_gl_entries_for_cell(session, org, period="2026-09", source_scenario="Actual")
+    aug = svc._load_gl_entries_for_cell(session, org, period="2026-08", source_scenario="Actual")
+    assert calls["n"] == 1
+    assert [entry.period for entry, _raw in sept] == ["2026-09"]
+    assert aug == []
+
+
 def test_gl_entry_matches_revenue_collections() -> None:
     entry = _entry(
         account_number="4000",
