@@ -1389,10 +1389,11 @@
             ? "Stale — needs update"
             : "Not built";
     var month = monthTitle(closeMonth());
-    var detail =
-      (st && st.freezeNote) ||
-      rebuild.message ||
-      (failed && rebuild.error) ||
+    var serverLine = rebuild.message || (failed && rebuild.error) || "";
+    var detail = rebuildBusy && serverLine
+      ? serverLine
+      : (st && st.freezeNote) ||
+      serverLine ||
       (rebuildBusy
         ? "Freeze pack is building in the background. You can keep mapping and tying out — this step shows Ready when it finishes."
         : ready

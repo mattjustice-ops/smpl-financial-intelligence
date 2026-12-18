@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.models.close_context_blob import CloseContextBlob
 from app.services.reporting.period_utils import to_period
@@ -145,7 +145,9 @@ def _write_persisted_rebuild(
     try:
         period = to_period(as_of_period)
         row = db.scalars(
-            select(CloseContextBlob).where(
+            select(CloseContextBlob)
+            .options(load_only(CloseContextBlob.id, CloseContextBlob.metadata_json))
+            .where(
                 CloseContextBlob.organization_id == organization_id,
                 CloseContextBlob.as_of_period == period,
             )
@@ -326,7 +328,9 @@ def build_and_store_freeze_blob(
     from app.services.reporting.three_statement_payload import build_cash_bridge_data, build_ts_data
 
     period = to_period(as_of_period)
+    from app.services.dashboard.cash_flow_gl_drilldown_service import note_freeze_step
 
+    note_freeze_step("Reading this year.")
     # Close-time hydrate: full board/marketing/HC/drilldown for MD&A, but skip
     # org-wide gl_actuals SELECT * (transfer/hydration bottleneck). MD&A clicks
     # reuse the stored snapshot instead of live-collecting.
@@ -344,6 +348,7 @@ def build_and_store_freeze_blob(
     try:
         from app.services.reporting.export.board_review.from_bundle import attach_prior_year
 
+        note_freeze_step("Reading last year.")
         attach_prior_year(db, organization_id, bundle)
     except Exception:
         logger.debug("Freeze attach_prior_year skipped", exc_info=True)
@@ -360,6 +365,7 @@ def build_and_store_freeze_blob(
         start_period=start_period,
         end_period=end_period,
     )
+    note_freeze_step("Writing the close pack.")
     context_text = copilot_context_blob(
         bundle,
         cash_bridge_table=cash_bridge_table,
@@ -863,7 +869,7 @@ def _run_auto_freeze_job(
             "started_at": prior.get("started_at") or _utcnow().isoformat(),
             "error": None,
             "stamped": False,
-            "message": "Hydrating close pack…",
+            "message": "Reading this year.",
             "generation": generation,
         }
         _auto_freeze_state[key] = running
@@ -886,14 +892,43 @@ def _run_auto_freeze_job(
         def abandon() -> bool:
             return not _freeze_run_is_current(key, generation)
 
-        build_and_store_freeze_blob(
-            db,
-            organization_id,
-            as_of_period=as_of_period,
-            start_period=start_period,
-            end_period=end_period,
-            abandon=abandon,
+        def note(message: str) -> None:
+            with _auto_freeze_lock:
+                state = _auto_freeze_state.get(key)
+                if not state or state.get("generation") != generation:
+                    return
+                if state.get("message") == message:
+                    return
+                state["message"] = message
+                snapshot = {
+                    "status": "running",
+                    "started_at": state.get("started_at"),
+                    "error": None,
+                    "stamped": False,
+                    "message": message,
+                    "generation": generation,
+                }
+            _persist_rebuild_with_fresh_session(
+                organization_id, as_of_period, snapshot, generation=generation
+            )
+
+        from app.services.dashboard.cash_flow_gl_drilldown_service import (
+            bind_cash_count_note,
+            reset_cash_count_note,
         )
+
+        note_token = bind_cash_count_note(note)
+        try:
+            build_and_store_freeze_blob(
+                db,
+                organization_id,
+                as_of_period=as_of_period,
+                start_period=start_period,
+                end_period=end_period,
+                abandon=abandon,
+            )
+        finally:
+            reset_cash_count_note(note_token)
         if abandon():
             return
         logger.info(
