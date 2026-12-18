@@ -185,6 +185,44 @@ check('unset reads "not set"', coverCtx.label() === 'not set');
 coverCtx.STATE.csChurnCoverageMult = 1.2;
 check('set reads the multiple', coverCtx.label() === '1.20×');
 
+console.log('budget versions stay separate');
+check('showing a budget version clears the previous one first',
+  /resetBudgetWorkspace\(\);\r?\n  const applied = applySavedLevers\(v\.levers\)/.test(be));
+check('save updates writes only the open budget draft',
+  be.includes('openDraft ? openDraft.id : undefined')
+  && be.includes("saveBudgetVersion('draft', { updateOpen: true })"));
+const versionBox = {
+  STATE: {
+    gtmSpendByChannel: { '2027-01': { 'Paid Search': 9 } },
+    gtmMqlByChannel: { '2027-01': { 'Paid Search': 4 } },
+    yoyEndingArrGrowthPct: 20,
+  },
+  STATE_DEFAULTS: { gtmSpendByChannel: {}, gtmMqlByChannel: {}, yoyEndingArrGrowthPct: 10 },
+  BUDGET_PERSIST_SKIP: new Set(),
+  BUDGET_EPHEMERAL_SEED_KEYS: new Set(),
+  BUDGET_PLAN_REV: 19,
+  PA_STRESS_MODEL_REV: 22,
+};
+vm.runInNewContext(`
+  ${fnSource('resetBudgetWorkspace')}
+  ${fnSource('applySavedLevers')}
+  this.reset = resetBudgetWorkspace;
+  this.apply = applySavedLevers;
+`, versionBox);
+versionBox.reset();
+check('reset drops the version that was on screen',
+  versionBox.STATE.yoyEndingArrGrowthPct === 10 && !versionBox.STATE.gtmSpendByChannel['2027-01']);
+versionBox.apply({
+  yoyEndingArrGrowthPct: 30,
+  gtmSpendByChannel: { '2027-02': { Events: 1 } },
+  gtmMqlByChannel: {},
+});
+check('the shown version replaces spend without keeping the previous channel',
+  versionBox.STATE.yoyEndingArrGrowthPct === 30
+  && versionBox.STATE.gtmSpendByChannel['2027-02']
+  && !versionBox.STATE.gtmSpendByChannel['2027-01']
+  && !versionBox.STATE.gtmMqlByChannel['2027-01']);
+
 console.log('backend assurance rules match');
 const constraints = fs.readFileSync(path.join(repo, 'backend/app/services/predictive_planning/constraints.py'), 'utf8');
 check('no channel MQL identity rule', !/gtm_mql/.test(constraints));
