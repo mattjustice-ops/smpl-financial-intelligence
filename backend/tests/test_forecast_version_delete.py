@@ -1,0 +1,116 @@
+"""Deleting a saved forecast removes that copy and leaves the loaded book alone."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.db.base import Base
+from app.models.forecast_version import ForecastVersion
+from app.models.organization import Organization
+from app.services.forecast_version_service import delete_forecast_version
+
+
+@pytest.fixture()
+def db_session():
+    from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
+    from sqlalchemy.ext.compiler import compiles
+
+    @compiles(JSONB, "sqlite")
+    def _compile_jsonb_sqlite(_type, compiler, **kw):  # noqa: ANN001
+        return compiler.visit_JSON(_type, **kw)
+
+    @compiles(PG_UUID, "sqlite")
+    def _compile_uuid_sqlite(_type, compiler, **kw):  # noqa: ANN001
+        return "CHAR(36)"
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[Organization.__table__, ForecastVersion.__table__])
+    factory = sessionmaker(bind=engine)
+    session = factory()
+    yield session
+    session.close()
+
+
+def _org_with_versions(db_session):
+    org_id = uuid.uuid4()
+    draft_id = uuid.uuid4()
+    active_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    org = Organization(
+        id=org_id,
+        name="Version Co",
+        status="active",
+        plan="growth",
+        active_forecast_version_id=active_id,
+    )
+    db_session.add(org)
+    db_session.add_all(
+        [
+            ForecastVersion(
+                id=draft_id,
+                organization_id=org_id,
+                version_name="Yesterday draft",
+                status="draft",
+                as_of_period="2026-09",
+                horizon="9p3",
+                created_at=now,
+                updated_at=now,
+            ),
+            ForecastVersion(
+                id=active_id,
+                organization_id=org_id,
+                version_name="Loaded forecast",
+                status="final",
+                as_of_period="2026-09",
+                horizon="9p3",
+                promoted_at=now,
+                created_at=now,
+                updated_at=now,
+            ),
+        ]
+    )
+    db_session.commit()
+    return org_id, draft_id, active_id
+
+
+def _allow_delete(monkeypatch):
+    def promoter(db, organization_id):
+        return db.get(Organization, organization_id), uuid.uuid4()
+
+    def org_or_404(db, organization_id, module=None):
+        return db.get(Organization, organization_id)
+
+    monkeypatch.setattr("app.services.forecast_version_service.require_org_promoter", promoter)
+    monkeypatch.setattr("app.services.forecast_version_service.get_organization_or_404", org_or_404)
+
+
+def test_delete_removes_a_draft_and_leaves_the_loaded_forecast(db_session, monkeypatch) -> None:
+    org_id, draft_id, active_id = _org_with_versions(db_session)
+    _allow_delete(monkeypatch)
+
+    name = delete_forecast_version(db_session, org_id, draft_id)
+
+    assert name == "Yesterday draft"
+    assert db_session.get(ForecastVersion, draft_id) is None
+    kept = db_session.get(ForecastVersion, active_id)
+    assert kept is not None and kept.version_name == "Loaded forecast"
+    org = db_session.get(Organization, org_id)
+    assert org.active_forecast_version_id == active_id
+
+
+def test_delete_refuses_the_forecast_in_use(db_session, monkeypatch) -> None:
+    org_id, draft_id, active_id = _org_with_versions(db_session)
+    _allow_delete(monkeypatch)
+
+    with pytest.raises(HTTPException) as raised:
+        delete_forecast_version(db_session, org_id, active_id)
+
+    assert raised.value.status_code == 409
+    assert db_session.get(ForecastVersion, active_id) is not None
+    assert db_session.get(ForecastVersion, draft_id) is not None
