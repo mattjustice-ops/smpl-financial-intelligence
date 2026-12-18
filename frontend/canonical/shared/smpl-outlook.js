@@ -755,6 +755,61 @@
     return true;
   }
 
+  function fillVersionSelect(selectId, choices, storageKey, activeId, fallbackName) {
+    var sel = document.getElementById(selectId);
+    if (!sel) return;
+    var list = Array.isArray(choices) && choices.length
+      ? choices
+      : [{ id: activeId || "loaded", name: fallbackName, in_use: true }];
+    if (sel.tagName !== "SELECT") {
+      var match = null;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].in_use) match = list[i];
+      }
+      sel.textContent = (match && match.name) || fallbackName;
+      return;
+    }
+    var stored = "";
+    try { stored = sessionStorage.getItem(storageKey) || ""; } catch (err) { stored = ""; }
+    var selected = stored || activeId || "loaded";
+    sel.innerHTML = "";
+    list.forEach(function (choice) {
+      var opt = document.createElement("option");
+      opt.value = choice.id;
+      opt.textContent = choice.in_use ? choice.name + " · in use" : choice.name;
+      sel.appendChild(opt);
+    });
+    var known = list.some(function (choice) { return choice.id === selected; });
+    if (!known && stored) {
+      try { sessionStorage.removeItem(storageKey); } catch (clearErr) { /* private mode */ }
+    }
+    sel.value = known ? selected : (activeId || list[0].id);
+    sel.dataset.prev = sel.value;
+    sel.onfocus = function () { sel.dataset.prev = sel.value; };
+    sel.onchange = function () {
+      var prev = sel.dataset.prev || sel.value;
+      if (!global.smplSelectCompareVersion(storageKey, sel.value, activeId || "loaded")) {
+        sel.value = prev;
+        return;
+      }
+      sel.dataset.prev = sel.value;
+    };
+  }
+
+  global.smplSelectCompareVersion = function (storageKey, value, activeId) {
+    if (storageKey === "smpl.forecastCompare" && typeof _scenarioDirty !== "undefined" && _scenarioDirty) {
+      if (!global.confirm("This screen has unsaved edits. Switch the version used for comparison?")) return false;
+    }
+    try {
+      if (!value || value === activeId) sessionStorage.removeItem(storageKey);
+      else sessionStorage.setItem(storageKey, value);
+    } catch (err) {
+      /* private mode */
+    }
+    if (typeof global.SMPL_ON_ORG_READY === "function") global.SMPL_ON_ORG_READY();
+    return true;
+  };
+
   async function fetchOutlook(orgId, endpoint, query, run) {
     if (run != null && run !== _hydrateRun) {
       return { stale: true, data: null, ok: false };
@@ -763,6 +818,14 @@
 
     var params = new URLSearchParams(query || {});
     params.set("organization_id", orgId);
+    try {
+      var forecastCompare = sessionStorage.getItem("smpl.forecastCompare");
+      var budgetCompare = sessionStorage.getItem("smpl.budgetCompare");
+      if (forecastCompare) params.set("forecast_version_id", forecastCompare);
+      if (budgetCompare) params.set("budget_version_id", budgetCompare);
+    } catch (compareErr) {
+      /* private mode */
+    }
     var url = buildOutlookFetchUrl(endpoint, params);
     var res = await fetch(url, {
       credentials: "include",
@@ -1044,10 +1107,20 @@
         global.SMPL_ACTIVE_BUDGET = budgetId
           ? { id: String(budgetId), name: budgetLabel || "" }
           : null;
-        var versionBadge = document.getElementById("forecastVersionBadge");
-        if (versionBadge) versionBadge.textContent = forecastLabel || "Forecast";
-        var budgetBadge = document.getElementById("budgetVersionBadge");
-        if (budgetBadge) budgetBadge.textContent = budgetLabel || "Budget";
+        fillVersionSelect(
+          "forecastVersionBadge",
+          result.data.meta && result.data.meta.forecast_compare,
+          "smpl.forecastCompare",
+          forecastId ? String(forecastId) : "loaded",
+          forecastLabel || "Forecast",
+        );
+        fillVersionSelect(
+          "budgetVersionBadge",
+          result.data.meta && result.data.meta.budget_compare,
+          "smpl.budgetCompare",
+          budgetId ? String(budgetId) : "loaded",
+          budgetLabel || "Budget",
+        );
         var versionNames = [forecastLabel, budgetLabel].filter(Boolean);
         var label = orgName ? "Live · " + orgName : "Live warehouse";
         if (versionNames.length) label += " · " + versionNames.join(" · ");

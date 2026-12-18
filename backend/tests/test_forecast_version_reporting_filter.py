@@ -12,8 +12,9 @@ from sqlalchemy.orm import sessionmaker
 from app.db.base import Base
 from app.models.forecast_version import ForecastVersion
 from app.models.organization import Organization
+from app.api.deps.request_context import reset_compare_versions, set_compare_versions
 from app.services.dashboard.query_utils import fetch_table_rows
-from app.services.demo_csv.loader import promote_forecast_tables
+from app.services.demo_csv.loader import _delete_org_rows, promote_forecast_tables
 from app.services.forecast_version_service import get_active_forecast_version
 
 
@@ -113,6 +114,101 @@ def test_fetch_table_rows_uses_active_forecast_version_only(db_session) -> None:
     assert float(rows[0]["new_arr"]) == 250.0
 
 
+def test_compare_selection_reads_that_forecast_only(db_session) -> None:
+    org_id = uuid.uuid4()
+    v1 = uuid.uuid4()
+    v2 = uuid.uuid4()
+    org = Organization(id=org_id, name="Compare Co", status="active", plan="growth", active_forecast_version_id=v2)
+    db_session.add(org)
+    now = datetime.now(timezone.utc)
+    db_session.add_all(
+        [
+            ForecastVersion(
+                id=v1,
+                organization_id=org_id,
+                version_name="6+6F",
+                status="superseded",
+                as_of_period="2026-06",
+                promoted_at=now.replace(day=1),
+                created_at=now.replace(day=1),
+                updated_at=now.replace(day=1),
+            ),
+            ForecastVersion(
+                id=v2,
+                organization_id=org_id,
+                version_name="9+3F",
+                status="final",
+                as_of_period="2026-09",
+                promoted_at=now,
+                created_at=now,
+                updated_at=now,
+            ),
+        ]
+    )
+    db_session.execute(
+        text(
+            """
+            insert into forecast_mrr_waterfall
+            (organization_id, forecast_version_id, version, period, new_arr)
+            values
+            (:org, null, 'Forecast', '2026-07', 10),
+            (:org, :v1, 'Forecast', '2026-07', 100),
+            (:org, :v2, 'Forecast', '2026-07', 250)
+            """
+        ),
+        {"org": str(org_id), "v1": str(v1), "v2": str(v2)},
+    )
+    db_session.commit()
+
+    tokens = set_compare_versions(str(v1), None)
+    try:
+        rows = fetch_table_rows(db_session, "forecast_mrr_waterfall", org_id)
+    finally:
+        reset_compare_versions(tokens)
+    assert len(rows) == 1
+    assert float(rows[0]["new_arr"]) == 100.0
+
+    tokens = set_compare_versions("loaded", None)
+    try:
+        loaded = fetch_table_rows(db_session, "forecast_mrr_waterfall", org_id)
+    finally:
+        reset_compare_versions(tokens)
+    assert len(loaded) == 1
+    assert float(loaded[0]["new_arr"]) == 10.0
+
+
+def test_forecast_load_keeps_other_versions(db_session) -> None:
+    org_id = uuid.uuid4()
+    kept = uuid.uuid4()
+    incoming = uuid.uuid4()
+    db_session.execute(
+        text(
+            """
+            insert into forecast_mrr_waterfall
+            (organization_id, forecast_version_id, version, period, new_arr)
+            values
+            (:org, :kept, 'Forecast', '2026-07', 100),
+            (:org, null, 'Forecast', '2026-07', 10)
+            """
+        ),
+        {"org": str(org_id), "kept": str(kept)},
+    )
+    db_session.commit()
+
+    _delete_org_rows(
+        db_session,
+        org_id,
+        table_name="forecast_mrr_waterfall",
+        replace_forecast_version_id=str(incoming),
+    )
+    db_session.commit()
+    remaining = db_session.execute(
+        text("select forecast_version_id, new_arr from forecast_mrr_waterfall where organization_id = :org"),
+        {"org": str(org_id)},
+    ).all()
+    assert {(row[0], row[1]) for row in remaining} == {(str(kept), 100), (None, 10)}
+
+
 def test_get_active_falls_back_to_most_recent_final(db_session) -> None:
     org_id = uuid.uuid4()
     older = uuid.uuid4()
@@ -169,7 +265,7 @@ def test_promote_strips_actual_rows(db_session) -> None:
     # Monkeypatch load_physical_table_rows to capture rows without PG DDL
     captured: dict[str, list[dict[str, str]]] = {}
 
-    def _capture(session, organization_id, *, table_name, rows, filename=None):  # noqa: ANN001
+    def _capture(session, organization_id, *, table_name, rows, filename=None, **_kwargs):  # noqa: ANN001
         captured[table_name] = rows
         return len(rows)
 

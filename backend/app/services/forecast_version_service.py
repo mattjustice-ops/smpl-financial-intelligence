@@ -15,7 +15,7 @@ from app.models.forecast_version import ForecastVersion
 from app.models.organization import Organization
 from app.services.auth.service import AuthService
 from app.services.demo_csv.loader import PROMOTABLE_FORECAST_TABLES, promote_forecast_tables
-from app.services.reporting.engine_ledger import post_engine_ledger
+from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger, snapshot_gl_version
 from app.services.organizations import get_organization_or_404
 from app.services.reporting.org_reporting_settings import resolve_org_reporting_window
 
@@ -78,6 +78,30 @@ def get_active_forecast_version(db: Session, org: Organization) -> ForecastVersi
         )
         .limit(1)
     ).first()
+
+
+def forecast_compare_choices(db: Session, org: Organization) -> list[dict[str, Any]]:
+    """Versions a screen can compare. The loaded book is first. Drafts are not included."""
+    active = get_active_forecast_version(db, org)
+    present = ledger_version_names(db, org.id)
+    choices: list[dict[str, Any]] = []
+    if active is None or "Forecast:loaded" in present:
+        choices.append({"id": "loaded", "name": "Forecast", "in_use": active is None})
+    rows = db.scalars(
+        select(ForecastVersion)
+        .where(
+            ForecastVersion.organization_id == org.id,
+            ForecastVersion.promoted_at.is_not(None),
+        )
+        .order_by(ForecastVersion.promoted_at.desc())
+    ).all()
+    for row in rows:
+        in_use = bool(active and active.id == row.id)
+        if in_use or f"Forecast:{row.id}" in present:
+            choices.append({"id": str(row.id), "name": row.version_name, "in_use": in_use})
+    if not choices:
+        choices.append({"id": "loaded", "name": "Forecast", "in_use": True})
+    return choices
 
 
 def resolve_reporting_forecast_version_id(
@@ -143,7 +167,7 @@ def promote_forecast_version(
     organization_id: uuid.UUID,
     version_id: uuid.UUID,
 ) -> ForecastVersion:
-    _org, _user_id = require_org_promoter(db, organization_id)
+    org, _user_id = require_org_promoter(db, organization_id)
     get_organization_or_404(db, organization_id, module="forecast_engine")
     version = get_forecast_version(db, organization_id, version_id)
 
@@ -166,6 +190,13 @@ def promote_forecast_version(
         prior.status = "superseded"
         db.add(prior)
 
+    outgoing = org.active_forecast_version_id
+    present = ledger_version_names(db, organization_id)
+    if outgoing:
+        snapshot_gl_version(db, organization_id, source="Forecast", snapshot=f"Forecast:{outgoing}")
+    elif "Forecast:loaded" not in present:
+        snapshot_gl_version(db, organization_id, source="Forecast", snapshot="Forecast:loaded")
+
     loaded = promote_forecast_tables(
         db,
         organization_id,
@@ -184,6 +215,7 @@ def promote_forecast_version(
     )
     if posted:
         loaded["gl_actuals"] = posted
+        snapshot_gl_version(db, organization_id, source="Forecast", snapshot=f"Forecast:{version.id}")
 
     # The board runs its own checks when it loads. Rebuilding that package here
     # blocked on marketing warnings and ran past the page's time limit.

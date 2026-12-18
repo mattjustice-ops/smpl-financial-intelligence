@@ -1424,8 +1424,8 @@ def build_outlook_api_payload(
     cache rebuilds read already-written warehouse tables so first paint stays fast.
     """
     from app.models.organization import Organization
-    from app.services.budget_version_service import get_active_budget_version
-    from app.services.forecast_version_service import get_active_forecast_version
+    from app.services.budget_version_service import budget_compare_choices, get_active_budget_version
+    from app.services.forecast_version_service import forecast_compare_choices, get_active_forecast_version
     from app.services.reporting.board_modules_payload import build_board_modules_payload
 
     org = db.get(Organization, organization_id)
@@ -1548,6 +1548,8 @@ def build_outlook_api_payload(
             "active_forecast_version_name": active.version_name if active else None,
             "active_budget_version_id": str(budget.id) if budget else None,
             "active_budget_version_name": budget.version_name if budget else None,
+            "forecast_compare": forecast_compare_choices(db, org),
+            "budget_compare": budget_compare_choices(db, org),
             "outlook_build": OUTLOOK_API_BUILD,
             "planning_gaps": planning_gaps,
         },
@@ -1599,8 +1601,8 @@ def build_shared_reporting_payload(
         if block_on_validation:
             raise_if_validation_blocked(bundle.validation, action="Reporting payload")
 
-    from app.services.budget_version_service import get_active_budget_version
-    from app.services.forecast_version_service import get_active_forecast_version
+    from app.services.budget_version_service import budget_compare_choices, get_active_budget_version
+    from app.services.forecast_version_service import forecast_compare_choices, get_active_forecast_version
 
     active = get_active_forecast_version(db, org)
     budget = get_active_budget_version(db, org)
@@ -1626,6 +1628,8 @@ def build_shared_reporting_payload(
             "active_forecast_version_name": active.version_name if active else None,
             "active_budget_version_id": str(budget.id) if budget else None,
             "active_budget_version_name": budget.version_name if budget else None,
+            "forecast_compare": forecast_compare_choices(db, org),
+            "budget_compare": budget_compare_choices(db, org),
         },
         **outlook,
         "validation": (

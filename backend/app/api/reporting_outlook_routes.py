@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from app.api.deps.request_context import reset_compare_versions, set_compare_versions
 from app.db.session import get_db
 from app.services.organizations import get_organization_or_404
 from app.services.reporting.org_reporting_settings import (
@@ -26,6 +27,19 @@ from app.services.reporting.three_statement_payload import (
 reporting_outlook_router = APIRouter(prefix="/reporting", tags=["reporting-outlook"])
 
 
+def _compare_version_id(value: str | None) -> str | None:
+    """A comparison id is empty, ``loaded``, or a version UUID. Anything else is rejected."""
+    if value is None or not value.strip():
+        return None
+    token = value.strip()
+    if token == "loaded":
+        return "loaded"
+    try:
+        return str(uuid.UUID(token))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Unknown version.") from exc
+
+
 @reporting_outlook_router.get("/outlook")
 def reporting_outlook_payload(
     organization_id: uuid.UUID,
@@ -35,20 +49,28 @@ def reporting_outlook_payload(
         False,
         description="Table Update: drop the outlook cache and rebuild schedules for this close.",
     ),
+    forecast_version_id: str | None = Query(None),
+    budget_version_id: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Single warehouse outlook payload — both board and forecast surfaces hydrate from this."""
     org = get_organization_or_404(db, organization_id)
+    forecast_compare = _compare_version_id(forecast_version_id)
+    budget_compare = _compare_version_id(budget_version_id)
     try:
         if block_on_validation:
-            with outlook_read_scope():
-                return build_shared_reporting_payload(
-                    db,
-                    organization_id,
-                    block_on_validation=True,
-                    include_reporting_bundle=True,
-                    as_of_period=as_of_period,
-                )
+            tokens = set_compare_versions(forecast_compare, budget_compare)
+            try:
+                with outlook_read_scope():
+                    return build_shared_reporting_payload(
+                        db,
+                        organization_id,
+                        block_on_validation=True,
+                        include_reporting_bundle=True,
+                        as_of_period=as_of_period,
+                    )
+            finally:
+                reset_compare_versions(tokens)
         ensure_org_reporting_defaults(db, org)
         viewed = to_period(as_of_period) if as_of_period else to_period(org.close_month or "")
         from app.services.forecast_version_service import get_active_forecast_version
@@ -59,17 +81,25 @@ def reporting_outlook_payload(
             forget_outlook(organization_id)
 
         active = get_active_forecast_version(db, org)
-        key = (str(organization_id), viewed, str(active.id) if active else "")
+        key = (
+            str(organization_id),
+            viewed,
+            f"{active.id if active else ''}|{forecast_compare or ''}|{budget_compare or ''}",
+        )
         do_compile = bool(compile)
 
         def build() -> dict[str, Any]:
-            with outlook_read_scope():
-                return build_outlook_api_payload(
-                    db,
-                    organization_id,
-                    as_of_period=as_of_period,
-                    compile=do_compile,
-                )
+            tokens = set_compare_versions(forecast_compare, budget_compare)
+            try:
+                with outlook_read_scope():
+                    return build_outlook_api_payload(
+                        db,
+                        organization_id,
+                        as_of_period=as_of_period,
+                        compile=do_compile,
+                    )
+            finally:
+                reset_compare_versions(tokens)
 
         return get_or_build(key, build)
     except ValueError as exc:

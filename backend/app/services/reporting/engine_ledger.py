@@ -12,7 +12,7 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from sqlalchemy import delete, inspect
+from sqlalchemy import delete, insert, inspect, literal, select, text
 from sqlalchemy.orm import Session
 
 from app.models.demo_finance import GlActual
@@ -225,6 +225,48 @@ def _gl_ready(session: Session) -> bool:
     if bind is None:
         return False
     return "gl_actuals" in set(inspect(bind).get_table_names())
+
+
+def ledger_version_names(session: Session, organization_id: uuid.UUID) -> set[str]:
+    """Version keys present on this org's ledger. Empty when the table is missing."""
+    if not _gl_ready(session):
+        return set()
+    rows = session.execute(
+        text("select distinct version from gl_actuals where organization_id = :organization_id"),
+        {"organization_id": str(organization_id)},
+    ).scalars()
+    return {str(row) for row in rows if row}
+
+
+def snapshot_gl_version(
+    session: Session,
+    organization_id: uuid.UUID,
+    *,
+    source: str,
+    snapshot: str,
+) -> int:
+    """Copy one ledger onto a snapshot key so a later load can replace the live book.
+
+    The live key stays ``Forecast`` or ``Budget``. The copy is ``Forecast:<id>`` or
+    ``Budget:loaded``. A load reads the live key. A comparison reads the copy.
+    """
+    if snapshot == source or not _gl_ready(session):
+        return 0
+    session.execute(
+        delete(GlActual).where(
+            GlActual.organization_id == organization_id,
+            GlActual.version == snapshot,
+        )
+    )
+    table = GlActual.__table__
+    names = [column.name for column in table.columns]
+    selected = [literal(snapshot).label("version") if name == "version" else table.c[name] for name in names]
+    source_rows = select(*selected).where(
+        table.c.organization_id == organization_id,
+        table.c.version == source,
+    )
+    result = session.execute(insert(table).from_select(names, source_rows))
+    return int(result.rowcount or 0)
 
 
 def post_engine_ledger(
