@@ -99,11 +99,13 @@ export function EmbeddedModuleChrome({
       <div className="embedded-module__main">
         <header className="embedded-module__bar">
           <span className="embedded-module__title">
-            {moduleTitle}
+            <strong>{moduleTitle}</strong>
             {!loading ? (
               <>
-                {" "}
-                · <strong>{orgName}</strong> · <strong>{planLabel}</strong>
+                {" · "}
+                <strong>{orgName}</strong>
+                {" · "}
+                <strong>{planLabel}</strong>
               </>
             ) : (
               " · Loading…"
