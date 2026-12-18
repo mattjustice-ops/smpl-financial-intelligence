@@ -26,7 +26,7 @@ function BudgetEngineInner() {
   }
 
   const tabQ = tab ? `&tab=${encodeURIComponent(tab)}` : "";
-  const src = `/budget-engine/index.html?embedded=1&v=94${tabQ}`;
+  const src = `/budget-engine/index.html?embedded=1&v=95${tabQ}`;
 
   return (
     <EmbeddedModuleChrome
