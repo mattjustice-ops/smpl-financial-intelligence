@@ -1437,13 +1437,13 @@
           : "ve-warn";
     var month = monthTitle(closeMonth());
     return '<div class="card-title" style="margin-bottom:12px">Freeze pack</div>' +
-      '<div class="slide-sub" style="margin-top:0">This is the dataset the commentary and the deck read. Prefer starting hydrate from Import when loads are finished. Update dataset stamps a ready pack. Stop dataset ends the run and leaves that pack. Build or update again when the books are loaded.</div>' +
+      '<div class="slide-sub" style="margin-top:0">This is the dataset the commentary and the deck read. Prefer starting hydrate from Import when loads are finished. Update dataset stamps a ready pack. Stop freeze pack ends the run and leaves that pack. Start freeze pack runs it again when you are ready.</div>' +
       '<div class="card"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
       '<strong class="' + statusClass + '">' + esc(packState.label) + "</strong>" +
       "<strong>" + esc(packState.freezeWhen) + "</strong>" +
       '<button type="button" class="ai-global-btn ve-allow-btn" id="veRefreezeBtn"' +
       (allowOk ? " disabled" : "") + ">" +
-      (busy ? "Stop dataset" : packState.ready ? "Update dataset" : "Build dataset") +
+      (busy ? "Stop freeze pack" : st && st.freezeHeld ? "Start freeze pack" : packState.ready ? "Update dataset" : "Build dataset") +
       "</button></div>" +
       (allowOk ? '<p class="ve-foot" style="margin-top:8px">This month is finalized. Unclose it on Approval before updating the dataset.</p>' : "") +
       (packState.detail ? '<p class="ve-foot" style="margin-top:8px">' + esc(packState.detail) + "</p>" : "") +
@@ -2119,7 +2119,7 @@
         ? '<button type="button" class="ai-global-btn ve-allow-btn" id="veRefreezeBtn"' +
           (allowOk ? " disabled" : "") +
           ">" +
-          (freezePackState(ve).rebuildBusy ? "Stop dataset" : "Update dataset") +
+          (freezePackState(ve).rebuildBusy ? "Stop freeze pack" : ve.freezeHeld ? "Start freeze pack" : "Update dataset") +
           "</button>"
         : '<span class="ve-check-meta" style="margin:0">Update the dataset on Freeze pack.</span>') +
       "</div></div></li>" +
@@ -2208,9 +2208,11 @@
               text: "Stopping the freeze pack. It stays stopped until you start it again.",
             };
             paintValidationPanel(area);
+            st.freezeHeld = true;
             postFreezeStop()
               .then(function (next) {
                 st.hydrateBusy = false;
+                st.freezeHeld = true;
                 st.status = next || st.status;
                 st.hydrateNote = {
                   ok: true,
@@ -2851,12 +2853,14 @@
               clearInterval(watch);
               st._freezeWatch = null;
             }
+            st.freezeHeld = true;
             postFreezeStop()
               .then(function (next) {
                 st.status = next;
                 st.freezeBusy = false;
                 st.hydrateBusy = false;
-                st.freezeNote = "Stopped. The last finished pack is unchanged. Start again when the books are loaded.";
+                st.freezeHeld = true;
+                st.freezeNote = "Stopped. The last finished pack is unchanged. Start freeze pack when the books are loaded.";
                 paintValidationPanel(area);
               })
               .catch(function (err) {
@@ -2865,11 +2869,13 @@
               });
             return;
           }
+          var startingHeld = !!st.freezeHeld;
+          st.freezeHeld = false;
           st.freezeBusy = true;
-          st.freezeNote = "Starting dataset update…";
+          st.freezeNote = startingHeld ? "Starting the freeze pack." : "Starting dataset update…";
           paintValidationPanel(area);
           var beforeBuilt = st.status && st.status.freeze_built_at;
-          postRefreeze(undefined)
+          postRefreeze(startingHeld ? { force: true } : undefined)
             .then(function (next) {
               st.status = next;
               var pack = freezePackState(st);
