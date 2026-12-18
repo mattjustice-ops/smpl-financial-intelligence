@@ -10338,7 +10338,7 @@ window.importForecastExport = async function(input) {
 function renderVersions(area){
   area.innerHTML=`<div class="slide">
     <div class="slide-title">Version Management</div>
-    <div class="slide-sub">Save a draft to keep a named copy. Export downloads that copy as one zip. Import reads the zip back. Load into warehouse is what the board, reporting, and this screen then read.</div>
+    <div class="slide-sub">Save a draft to keep a named copy. Show in engine puts that copy on this screen. It does not load the warehouse. Export downloads the zip. Load into warehouse is what the board and reporting then read.</div>
     <div style="display:flex;gap:10px;margin-bottom:16px;align-items:center;flex-wrap:wrap">
       <button class="act-btn outline" onclick="saveVersion('draft')">Save working draft</button>
       <button class="act-btn success" onclick="saveVersion('final')">\u2713 Load current plan into warehouse</button>
@@ -10364,6 +10364,7 @@ async function fcLoadVersionList(){
     list=await r.json();
   }catch(e){ show(msg('Could not load saved versions.')); return; }
   if(!Array.isArray(list)||!list.length){ show(msg('No versions saved yet.<br>Save a draft, or import a zip from Export.')); return; }
+  window._fcSavedVersions = list;
   const esc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const when=t=>t?new Date(t).toLocaleString():'';
   const pct=v=>v==null?'—':Math.round(v*100)+'%';
@@ -10382,11 +10383,56 @@ async function fcLoadVersionList(){
       <div class="ver-meta">Saved ${esc(when(v.updated_at||v.created_at))}${v.promoted_at?' · loaded '+esc(when(v.promoted_at)):''} · NB ${pct(lv.nb)} · Churn ${pct(lv.churn)} · Exp ${pct(lv.exp)}</div>
     </div>
     <div style="display:flex;flex-direction:column;gap:4px;margin-left:8px">
+      <button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcShowForecastVersion('${v.id}')">Show in engine</button>
       <button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcExportForecastVersion('${v.id}')">Export</button>
       ${load}
     </div></div>`;
   }).join(''));
 }
+
+function fcShowForecastVersion(id){
+  const list = window._fcSavedVersions || [];
+  const v = list.find(row => String(row.id) === String(id));
+  if (!v) { alert('Open Versions again, then show that draft.'); return; }
+  if (!v.levers) { alert('This version has no saved levers, so the engine cannot show it.'); return; }
+  if (typeof _scenarioDirty !== 'undefined' && _scenarioDirty) {
+    if (!confirm('This screen has unsaved edits. Show "' + v.version_name + '" instead? Nothing is loaded into the warehouse.')) return;
+  }
+  const lv = v.levers;
+  const asPct = n => Math.round(Number(n) * 100);
+  if (lv.nb != null) fcArrState.nb = asPct(lv.nb);
+  if (lv.exp != null) fcArrState.exp = asPct(lv.exp);
+  if (lv.churn != null) fcArrState.churn = asPct(lv.churn);
+  if (lv.ren_adj != null) fcArrState.ren = asPct(lv.ren_adj);
+  ['cogs','sm','rd','ga'].forEach(function(k){
+    if (lv[k] != null) fcCostState[k] = Math.round(Number(lv[k]) * 1000) / 10;
+  });
+  if (lv.dso != null) fcWcState.dso = Number(lv.dso);
+  if (lv.dpo != null) fcWcState.dpo = Number(lv.dpo);
+  if (lv.capexPct != null) fcWcState.capexPct = Math.round(Number(lv.capexPct) * 1000) / 10;
+  if (Array.isArray(lv.financingRounds)) {
+    fcFinRounds = lv.financingRounds.map(function(r){ return Object.assign({}, r); });
+    if (window.SMPLFinancing) SMPLFinancing.saveRounds(fcFinRounds);
+  }
+  if (v.req_active && typeof v.req_active === 'object') reqActive = Object.assign({}, v.req_active);
+  window._fcShowingVersion = { id: v.id, name: v.version_name, status: v.status };
+  markScenarioDirty();
+  const status = document.getElementById('warehouseStatus');
+  if (status) {
+    status.textContent = 'Showing "' + v.version_name + '" on this screen only. Not loaded into the warehouse.';
+    status.style.color = 'var(--amber)';
+  }
+  if (v.horizon && HORIZON[v.horizon]) {
+    hz = v.horizon;
+    document.querySelectorAll('.hz-tab').forEach(function(b){ b.classList.remove('on'); });
+    const btn = document.querySelector('.hz-tab[onclick*="' + v.horizon + '"]');
+    if (btn) btn.classList.add('on');
+    const lbl = document.getElementById('hzLabel');
+    if (lbl) lbl.textContent = HORIZON[v.horizon].label;
+  }
+  showTab('overview');
+}
+window.fcShowForecastVersion = fcShowForecastVersion;
 
 // \u2500\u2500 INIT \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
 if(getCloseMonth()) updLabels();

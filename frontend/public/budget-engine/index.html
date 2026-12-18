@@ -1459,6 +1459,7 @@ function clearBudgetState() {
 let _companyPlanStamp = null;
 let _companyPlanReady = false;
 let _companyPlanMute = false;
+let _viewingBudgetVersion = null;
 let _companyPlanTimer = null;
 let _companyPlanPushing = false;
 let _companyPlanPoll = null;
@@ -1543,7 +1544,7 @@ async function pushCompanyWorkingPlan(onlyIfEmpty) {
 }
 
 function scheduleCompanyWorkingPlanSave() {
-  if (_companyPlanMute || !_companyPlanReady) return;
+  if (_companyPlanMute || !_companyPlanReady || _viewingBudgetVersion) return;
   clearTimeout(_companyPlanTimer);
   _companyPlanTimer = setTimeout(() => { pushCompanyWorkingPlan(false); }, 700);
 }
@@ -1571,7 +1572,7 @@ async function syncCompanyWorkingPlan() {
 }
 
 async function pollCompanyWorkingPlan() {
-  if (_companyPlanPushing || _companyPlanTimer || !_companyPlanReady) return;
+  if (_viewingBudgetVersion || _companyPlanPushing || _companyPlanTimer || !_companyPlanReady) return;
   const plan = await pullCompanyWorkingPlan();
   if (plan) adoptCompanyWorkingPlan(plan);
 }
@@ -13469,6 +13470,62 @@ async function promoteSavedBudgetVersion(serverId) {
   return { ok: true, promoted: true, id: serverId };
 }
 
+async function showSavedBudgetVersion(serverId) {
+  if (!window.SMPLOutlook || typeof window.SMPLOutlook.resolveOrgId !== 'function') {
+    alert('Sign in to open a saved budget.');
+    return;
+  }
+  const orgId = await window.SMPLOutlook.resolveOrgId({ waitForParent: true });
+  if (!orgId) { alert('Sign in to open a saved budget.'); return; }
+  const res = await fetch('/api/v1/budget/versions?organization_id=' + encodeURIComponent(orgId), { credentials: 'include' });
+  if (!res.ok) { alert('Could not open that budget version.'); return; }
+  const list = await res.json();
+  const v = (Array.isArray(list) ? list : []).find(row => String(row.id) === String(serverId));
+  if (!v || !v.levers) { alert('This version has no saved plan, so the engine cannot show it.'); return; }
+  _viewingBudgetVersion = { id: v.id, name: v.version_name };
+  const applied = applySavedLevers(v.levers);
+  if (!applied) {
+    _viewingBudgetVersion = null;
+    alert('This budget was saved under an older plan and cannot be shown on this screen.');
+    return;
+  }
+  reseedPlanFromHistory('show-version');
+  seedHcDefaults();
+  seedHcOps();
+  curTab = 'overview';
+  refresh();
+  const el = document.getElementById('statusLine');
+  if (el) el.textContent = 'Showing "' + v.version_name + '" on this screen only. Not loaded into the warehouse.';
+}
+window.showSavedBudgetVersion = showSavedBudgetVersion;
+
+async function loadServerBudgetDrafts() {
+  const host = document.getElementById('budgetServerVersions');
+  if (!host || !window.SMPLOutlook || typeof window.SMPLOutlook.resolveOrgId !== 'function') return;
+  let orgId;
+  try { orgId = await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
+  if (!orgId) return;
+  const res = await fetch('/api/v1/budget/versions?organization_id=' + encodeURIComponent(orgId), { credentials: 'include' });
+  if (!res.ok) return;
+  const list = await res.json();
+  const known = new Set(budgetVersions.map(v => v.serverId).filter(Boolean).map(String));
+  const extra = (Array.isArray(list) ? list : []).filter(v => !known.has(String(v.id)));
+  if (!extra.length) { host.innerHTML = ''; return; }
+  const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  host.innerHTML = extra.map(v => `<div class="ver-row">
+    <div style="flex:1;min-width:0">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="ver-name">${esc(v.version_name)}</span>
+        <span class="badge ${v.status === 'final' ? 'badge-final' : v.status === 'superseded' ? 'badge-super' : 'badge-draft'}">${v.status === 'final' ? '✓ Final' : v.status === 'superseded' ? 'Superseded' : 'Draft'}</span>
+      </div>
+      <div class="ver-meta">Saved on the server${v.budget_year ? ' · FY' + v.budget_year : ''}</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:4px;margin-left:8px">
+      <button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="showSavedBudgetVersion('${v.id}')">Show in engine</button>
+    </div>
+  </div>`).join('');
+}
+
 window.deleteBudgetVersion = function(id) {
   const v = budgetVersions.find(x => x.id === id);
   if (!v || v.status === 'final') return;
@@ -13504,7 +13561,7 @@ function renderPromote() {
     </div>
     ${budgetVersions.length === 0
       ? `<div style="padding:30px;text-align:center;color:var(--text3);font-size:13px">No versions saved yet.<br>Save a draft to iterate, or promote to final when the FY${BUDGET_YEAR} budget is ready for reporting.</div>`
-      : `<div>${budgetVersions.map(v => `<div class="ver-row">
+      : `<div id="budgetVersionRows">${budgetVersions.map(v => `<div class="ver-row">
         <div style="flex:1;min-width:0">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="ver-name">${String(v.name).replace(/</g, '&lt;')}</span>
@@ -13519,11 +13576,13 @@ function renderPromote() {
           <div style="color:${v.fy_ebitda >= 0 ? 'var(--teal)' : 'var(--red)'}">${fmtM(v.fy_ebitda)} EBITDA</div>
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;margin-left:8px">
+          ${v.serverId ? `<button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="showSavedBudgetVersion('${v.serverId}')">Show in engine</button>` : ''}
           ${v.status !== 'final' ? `<button class="act-btn success" style="font-size:10px;padding:4px 10px" onclick="promoteBudgetVersion('${v.id}')">↑ Promote</button>` : ''}
           <button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="downloadBudgetVersionCSVs('${v.id}')">↓ CSVs</button>
           ${v.status !== 'final' ? `<button class="act-btn" style="font-size:10px;padding:4px 10px;color:var(--red)" onclick="deleteBudgetVersion('${v.id}')">✕</button>` : ''}
         </div>
       </div>`).join('')}</div>`}
+    <div id="budgetServerVersions"></div>
   </div>`;
 }
 
@@ -13552,6 +13611,7 @@ function refresh() {
     : curTab === 'promote' ? renderPromote()
     : curTab === 'analytics' ? renderAnalytics()
     : renderOverview();
+  if (curTab === 'promote') void loadServerBudgetDrafts();
   if (curTab === 'overview') paintOverviewCharts();
   else destroyOvCharts();
   if (curTab === 'analytics') {
