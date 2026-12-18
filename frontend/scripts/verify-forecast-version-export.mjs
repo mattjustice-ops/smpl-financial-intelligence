@@ -103,6 +103,28 @@ const unpacked = sandbox.readStoredZip(zip);
 const checks = [];
 const check = (label, ok) => checks.push([label, !!ok]);
 check("canonical forecast page matches public", canonical === html);
+check("save loads the export book before it writes the version",
+  html.includes("async function loadForecastExportBook(") &&
+  html.includes("function applyForecastExportBook(") &&
+  html.includes("book = await loadForecastExportBook(orgId, asOf)"));
+const applySrc = extract(html, "applyForecastExportBook");
+vm.runInContext(`
+const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_marketing_pipeline', 'forecast_pipeline_waterfall'];
+${applySrc}
+this.applyForecastExportBook = applyForecastExportBook;
+`, sandbox);
+const packed = sandbox.applyForecastExportBook(
+  { forecast_income_statement: [{ revenue: 1 }] },
+  {
+    forecast_opportunities: [{ id: "a" }],
+    forecast_income_statement: [{ revenue: 9 }],
+    forecast_other: [{ x: 1 }],
+  },
+);
+check("save keeps the engine statements and the loaded opportunity grain",
+  packed.save.forecast_income_statement[0].revenue === 1 &&
+  packed.save.forecast_opportunities[0].id === "a" &&
+  packed.save.forecast_other == null);
 check("zip has the income statement and the registry",
   Object.keys(unpacked).some(n => n.includes("income_statement")) &&
   Object.keys(unpacked).some(n => n.endsWith("forecast_versions_registry.csv")));
