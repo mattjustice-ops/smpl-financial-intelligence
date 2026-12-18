@@ -312,7 +312,8 @@ def validation_refreeze(
 
     After load/compile the pack is usually already hydrating. Update dataset stamps
     when COMPLETE+fresh. A kickoff clears a running flag left by a dead worker and
-    starts a new pack (202). A thread already running in this process is joined.
+    starts a new pack (202). A pack that is still building is left alone; stop it
+    with POST /freeze/stop, then start again when the books are loaded.
     """
     from app.services.close_context.freeze_blob_service import enqueue_freeze_rebuild
     from app.services.reporting.org_reporting_settings import review_reporting_window
@@ -347,6 +348,29 @@ def validation_refreeze(
     if rebuild.get("stamped") and rebuild.get("status") == "idle":
         return JSONResponse(status_code=200, content=payload)
     return JSONResponse(status_code=202, content=payload)
+
+
+@validation_engine_router.post("/freeze/stop")
+def validation_freeze_stop(
+    organization_id: uuid.UUID = Query(...),
+    as_of_period: str = Query(..., min_length=7, max_length=7),
+    db: Session = Depends(get_db),
+) -> JSONResponse:
+    """Stop the pack that is building. The last finished pack stays."""
+    from app.services.close_context.freeze_blob_service import stop_freeze_rebuild
+    from app.services.reporting.org_reporting_settings import review_reporting_window
+
+    org = get_organization_or_404(db, organization_id)
+    chosen, _, _, _, _ = review_reporting_window(db, org, as_of_period=as_of_period)
+    try:
+        stop_freeze_rebuild(organization_id, as_of_period=chosen, db=db)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"The dataset could not be stopped. {type(exc).__name__}",
+        ) from exc
+    payload = get_validation_status(db, organization_id, chosen)
+    return JSONResponse(status_code=200, content=payload)
 
 
 class CommentaryAnalysis(BaseModel):

@@ -1437,13 +1437,13 @@
           : "ve-warn";
     var month = monthTitle(closeMonth());
     return '<div class="card-title" style="margin-bottom:12px">Freeze pack</div>' +
-      '<div class="slide-sub" style="margin-top:0">This is the dataset the commentary and the deck read. Prefer starting hydrate from Import when loads are finished. Update dataset stamps a ready pack. Restart dataset stops the run on screen and starts a new pack.</div>' +
+      '<div class="slide-sub" style="margin-top:0">This is the dataset the commentary and the deck read. Prefer starting hydrate from Import when loads are finished. Update dataset stamps a ready pack. Stop freeze pack ends the run and leaves that pack. Start freeze pack runs it again when you are ready.</div>' +
       '<div class="card"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
       '<strong class="' + statusClass + '">' + esc(packState.label) + "</strong>" +
       "<strong>" + esc(packState.freezeWhen) + "</strong>" +
       '<button type="button" class="ai-global-btn ve-allow-btn" id="veRefreezeBtn"' +
       (allowOk ? " disabled" : "") + ">" +
-      (busy ? "Restart dataset" : packState.ready ? "Update dataset" : "Build dataset") +
+      (busy ? "Stop freeze pack" : st && st.freezeHeld ? "Start freeze pack" : packState.ready ? "Update dataset" : "Build dataset") +
       "</button></div>" +
       (allowOk ? '<p class="ve-foot" style="margin-top:8px">This month is finalized. Unclose it on Approval before updating the dataset.</p>' : "") +
       (packState.detail ? '<p class="ve-foot" style="margin-top:8px">' + esc(packState.detail) + "</p>" : "") +
@@ -1701,7 +1701,7 @@
       (st && (st.importBusy || st.hydrateBusy) ? " disabled" : "") +
       ">" +
       (st && freezePackState(st).rebuildBusy
-        ? "Restart freeze pack"
+        ? "Stop freeze pack"
         : st && st.hydrateBusy
           ? "Starting freeze pack…"
           : "Done loading — start freeze pack") +
@@ -2119,7 +2119,7 @@
         ? '<button type="button" class="ai-global-btn ve-allow-btn" id="veRefreezeBtn"' +
           (allowOk ? " disabled" : "") +
           ">" +
-          (ve.freezeBusy ? "Restart dataset" : "Update dataset") +
+          (freezePackState(ve).rebuildBusy ? "Stop freeze pack" : ve.freezeHeld ? "Start freeze pack" : "Update dataset") +
           "</button>"
         : '<span class="ve-check-meta" style="margin:0">Update the dataset on Freeze pack.</span>') +
       "</div></div></li>" +
@@ -2202,14 +2202,35 @@
       if (hydrateBtn) {
         hydrateBtn.onclick = function () {
           if (st.importBusy) return;
-          var restartingPack = freezePackState(st).rebuildBusy;
-          if (st.hydrateBusy && !restartingPack) return;
+          if (freezePackState(st).rebuildBusy) {
+            st.hydrateNote = {
+              ok: "wait",
+              text: "Stopping the freeze pack. It stays stopped until you start it again.",
+            };
+            paintValidationPanel(area);
+            st.freezeHeld = true;
+            postFreezeStop()
+              .then(function (next) {
+                st.hydrateBusy = false;
+                st.freezeHeld = true;
+                st.status = next || st.status;
+                st.hydrateNote = {
+                  ok: true,
+                  text: "Freeze pack stopped. The last finished pack is unchanged. Start it again when the books are loaded.",
+                };
+                paintValidationPanel(area);
+              })
+              .catch(function (err) {
+                st.hydrateNote = { ok: false, text: String((err && err.message) || err) };
+                paintValidationPanel(area);
+              });
+            return;
+          }
+          if (st.hydrateBusy) return;
           st.hydrateBusy = true;
           st.hydrateNote = {
             ok: "wait",
-            text: restartingPack
-              ? "Restarting the freeze pack. This run stops, and a new pack starts."
-              : "Starting freeze pack hydrate. Step 5 will show Building, then Ready.",
+            text: "Starting freeze pack hydrate. Step 5 will show Building, then Ready.",
           };
           paintValidationPanel(area);
           postRefreeze({ force: true, wait: false })
@@ -2823,14 +2844,38 @@
       var refreezeBtn = body.querySelector("#veRefreezeBtn");
       if (refreezeBtn) {
         refreezeBtn.onclick = function () {
-          var restarting = freezePackState(st).rebuildBusy || !!st.freezeBusy;
+          var stopping = freezePackState(st).rebuildBusy || !!st.freezeBusy;
+          if (stopping) {
+            st.freezeNote = "Stopping the dataset. It stays stopped until you start it again.";
+            paintValidationPanel(area);
+            var watch = st._freezeWatch;
+            if (watch) {
+              clearInterval(watch);
+              st._freezeWatch = null;
+            }
+            st.freezeHeld = true;
+            postFreezeStop()
+              .then(function (next) {
+                st.status = next;
+                st.freezeBusy = false;
+                st.hydrateBusy = false;
+                st.freezeHeld = true;
+                st.freezeNote = "Stopped. The last finished pack is unchanged. Start freeze pack when the books are loaded.";
+                paintValidationPanel(area);
+              })
+              .catch(function (err) {
+                st.freezeNote = String((err && err.message) || err);
+                paintValidationPanel(area);
+              });
+            return;
+          }
+          var startingHeld = !!st.freezeHeld;
+          st.freezeHeld = false;
           st.freezeBusy = true;
-          st.freezeNote = restarting
-            ? "Restarting the dataset. This run stops, and a new pack starts."
-            : "Starting dataset update…";
+          st.freezeNote = startingHeld ? "Starting the freeze pack." : "Starting dataset update…";
           paintValidationPanel(area);
           var beforeBuilt = st.status && st.status.freeze_built_at;
-          postRefreeze(restarting ? { force: true } : undefined)
+          postRefreeze(startingHeld ? { force: true } : undefined)
             .then(function (next) {
               st.status = next;
               var pack = freezePackState(st);
@@ -3292,6 +3337,35 @@
         }
       });
     }, FREEZE_POLL_MS);
+  }
+
+  function postFreezeStop() {
+    var oid = orgId();
+    if (!oid) return Promise.reject(new Error("No organization is loaded."));
+    var url =
+      apiBase() +
+      "/validation-engine/freeze/stop?organization_id=" +
+      encodeURIComponent(oid) +
+      "&as_of_period=" +
+      encodeURIComponent(closeMonth());
+    return fetch(url, { method: "POST", credentials: "include", cache: "no-store" }).then(function (response) {
+      return response.text().then(function (raw) {
+        var body = {};
+        if (raw) {
+          try {
+            body = JSON.parse(raw);
+          } catch (err) {
+            throw new Error(String(raw).replace(/\s+/g, " ").slice(0, 180));
+          }
+        }
+        if (!response.ok) {
+          var detail = body && body.detail;
+          throw new Error(typeof detail === "string" && detail ? detail : "The dataset could not be stopped.");
+        }
+        global.SMPL_VALIDATION_STATUS = body;
+        return body;
+      });
+    });
   }
 
   function postRefreeze(opts) {
