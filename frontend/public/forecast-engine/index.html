@@ -10209,10 +10209,10 @@ async function loadForecastExportBook(orgId, asOf) {
   return (body && body.tables) || {};
 }
 
-/** Statement tables follow this draft's assumptions. Every other table stays the one saved on this draft. */
+/** Statements, headcount, and requisitions follow this draft. Opportunities and pipeline stay the ones saved on this draft. */
 function fcDraftSaveTables(own, engine) {
   const tables = Object.assign({}, own || {});
-  ['forecast_mrr_waterfall', 'forecast_income_statement', 'forecast_cash_flow_statement', 'forecast_balance_sheet', 'forecast_bookings_summary', 'forecast_cash_flow_bridge'].forEach(function(key) {
+  ['forecast_mrr_waterfall', 'forecast_income_statement', 'forecast_cash_flow_statement', 'forecast_balance_sheet', 'forecast_bookings_summary', 'forecast_cash_flow_bridge', 'forecast_headcount_plan_upload', 'forecast_open_requisitions'].forEach(function(key) {
     if (engine && engine[key] && engine[key].length) tables[key] = engine[key];
   });
   return tables;
@@ -10637,14 +10637,22 @@ function fcPinLeverSeedTo(lv){
 function fcClonePlan(v){
   return v == null ? v : JSON.parse(JSON.stringify(v));
 }
-/** P&L edits, headcount, GTM funnel edits, and other requisitions for the plan on screen. */
+/** Every edit that belongs to the version on screen, not only the statement levers. */
 function fcCapturePlanState(){
   return {
     plSpend: fcClonePlan(fcPlSpend || {}),
     hc: fcClonePlan(typeof fcHcState === 'object' ? fcHcState : null),
     gtm: fcClonePlan(typeof fcGtmState === 'object' ? fcGtmState : { mqls: null }),
     otherReqs: typeof fcHcOtherReqState !== 'undefined' ? fcClonePlan(fcHcOtherReqState) : null,
+    salesReqs: typeof fcSalesReqState !== 'undefined' ? fcClonePlan(fcSalesReqState) : null,
+    recSvcPctEdits: fcClonePlan(typeof fcRecSvcPctEdits === 'object' ? fcRecSvcPctEdits : {}),
+    implFeeEdits: fcClonePlan(typeof fcImplFeeEdits === 'object' ? fcImplFeeEdits : {}),
   };
+}
+function fcClearHireCaches(){
+  if (typeof fcSalesHireBase !== 'undefined') fcSalesHireBase = null;
+  if (typeof fcHcOtherHireBase !== 'undefined') fcHcOtherHireBase = null;
+  if (typeof fcHcOtherReqDelta !== 'undefined') fcHcOtherReqDelta = null;
 }
 function fcResetPlanToLoaded(){
   fcPlSpend = {};
@@ -10662,6 +10670,10 @@ function fcResetPlanToLoaded(){
     fcHcState.meritPct = null;
   }
   if (typeof fcHcOtherReqState !== 'undefined') fcHcOtherReqState = null;
+  if (typeof fcSalesReqState !== 'undefined') fcSalesReqState = null;
+  if (typeof fcRecSvcPctEdits !== 'undefined') fcRecSvcPctEdits = {};
+  if (typeof fcImplFeeEdits !== 'undefined') fcImplFeeEdits = {};
+  fcClearHireCaches();
   _fcPlCache = null;
 }
 function fcApplyPlanState(plan){
@@ -10675,9 +10687,19 @@ function fcApplyPlanState(plan){
     if (focus) fcHcState.focus = focus;
   }
   if (plan.gtm && typeof plan.gtm === 'object') fcGtmState = fcClonePlan(plan.gtm);
-  if (typeof fcHcOtherReqState !== 'undefined' && plan.otherReqs !== undefined) {
-    fcHcOtherReqState = fcClonePlan(plan.otherReqs);
+  if (typeof fcHcOtherReqState !== 'undefined') {
+    fcHcOtherReqState = plan.otherReqs !== undefined ? fcClonePlan(plan.otherReqs) : null;
   }
+  if (typeof fcSalesReqState !== 'undefined') {
+    fcSalesReqState = plan.salesReqs !== undefined ? fcClonePlan(plan.salesReqs) : null;
+  }
+  if (typeof fcRecSvcPctEdits !== 'undefined') {
+    fcRecSvcPctEdits = plan.recSvcPctEdits && typeof plan.recSvcPctEdits === 'object' ? fcClonePlan(plan.recSvcPctEdits) : {};
+  }
+  if (typeof fcImplFeeEdits !== 'undefined') {
+    fcImplFeeEdits = plan.implFeeEdits && typeof plan.implFeeEdits === 'object' ? fcClonePlan(plan.implFeeEdits) : {};
+  }
+  fcClearHireCaches();
   _fcPlCache = null;
 }
 var _fcPlanSeed = null;

@@ -140,24 +140,33 @@ const kept = sandbox.fcDraftSaveTables(
     forecast_income_statement: [{ revenue: 10 }],
     forecast_opportunities: [{ id: "draft-a" }],
     forecast_headcount_plan_upload: [{ name: "kept" }],
+    forecast_open_requisitions: [{ id: "kept-req" }],
   },
   {
     forecast_income_statement: [{ revenue: 22 }],
     forecast_opportunities: [{ id: "live" }],
-    forecast_headcount_plan_upload: [{ name: "live" }],
+    forecast_headcount_plan_upload: [{ name: "this-draft" }],
+    forecast_open_requisitions: [{ id: "this-draft-req" }],
   },
 );
-check("a draft save keeps that draft's opportunities and headcount",
+check("a draft save keeps that draft's opportunities and writes that draft's headcount",
   kept.forecast_income_statement[0].revenue === 22 &&
   kept.forecast_opportunities[0].id === "draft-a" &&
-  kept.forecast_headcount_plan_upload[0].name === "kept");
-check("save stores the plan that belongs to the draft on screen",
+  kept.forecast_headcount_plan_upload[0].name === "this-draft" &&
+  kept.forecast_open_requisitions[0].id === "this-draft-req");
+check("save stores the whole version that is on screen",
   html.includes("plan: fcCapturePlanState()") &&
+  html.includes("recSvcPctEdits:") &&
+  html.includes("implFeeEdits:") &&
+  html.includes("salesReqs:") &&
   html.includes("function fcRestoreDraftPlan(") &&
   html.includes("fcRestoreDraftPlan(levers)"));
-check("opening a draft does not keep the previous draft's headcount and P&L edits",
+check("opening a draft does not keep the previous draft's edits",
   html.includes("function fcResetPlanToLoaded(") &&
   html.includes("fcResetPlanToLoaded()") &&
+  html.includes("fcRecSvcPctEdits = {}") &&
+  html.includes("fcImplFeeEdits = {}") &&
+  html.includes("fcSalesReqState = null") &&
   html.includes("window._fcPlanBeforeScreen = fcCapturePlanState()"));
 check("a shown draft starts from its saved statements, not the last plan overlay",
   html.includes("function fcPlanSeedDelta(") &&
