@@ -103,6 +103,10 @@ const unpacked = sandbox.readStoredZip(zip);
 const checks = [];
 const check = (label, ok) => checks.push([label, !!ok]);
 check("canonical forecast page matches public", canonical === html);
+check("the footer save updates the draft that is open",
+  html.includes("id=\"fcFooterSaveDraftBtn\"") &&
+  html.includes("function fcFooterSaveDraft(") &&
+  html.includes("saveVersion('draft', { updateOpen: true })"));
 check("updating the open draft tells the user it was updated",
   html.includes("Saving updates to \"' + name + '\"") &&
   html.includes("Updated \"' + (draft.version_name || name) + '\". This is the same draft. The board still reads the forecast already in use.") &&

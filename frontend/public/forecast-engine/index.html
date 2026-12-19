@@ -493,7 +493,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <div class="footer">
   <div class="footer-note">SMPL · Rolling Forecast Engine</div>
   <div style="display:flex;gap:8px">
-    <button class="act-btn outline" onclick="saveVersion('draft')">💾 Save Draft</button>
+    <button class="act-btn outline" id="fcFooterSaveDraftBtn" onclick="fcFooterSaveDraft()">💾 Save Draft</button>
     <button class="act-btn success" onclick="saveVersion('final')">✓ Load into warehouse</button>
   </div>
 </div>
@@ -10741,7 +10741,19 @@ function fcScreenPeriodSentence(savedKey){
   }
   return 'This copy has no saved period, so the screen stayed on ' + name + detail + '.';
 }
+function fcFooterSaveDraft(){
+  if (window._fcScreenVersion && window._fcScreenVersion.status === 'draft') saveVersion('draft', { updateOpen: true });
+  else saveVersion('draft');
+}
+function fcSyncFooterSave(){
+  const btn = document.getElementById('fcFooterSaveDraftBtn');
+  if (!btn) return;
+  const open = window._fcScreenVersion && window._fcScreenVersion.status === 'draft';
+  btn.textContent = open ? 'Save updates to this draft' : '💾 Save Draft';
+  btn.onclick = function(){ fcFooterSaveDraft(); };
+}
 function fcPaintScreenNote(text){
+  fcSyncFooterSave();
   const note = document.getElementById('fcScreenNote');
   if (!note) return;
   if (!text) { note.hidden = true; note.innerHTML = ''; return; }
