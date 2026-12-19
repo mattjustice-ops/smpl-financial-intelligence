@@ -103,6 +103,10 @@ const unpacked = sandbox.readStoredZip(zip);
 const checks = [];
 const check = (label, ok) => checks.push([label, !!ok]);
 check("canonical forecast page matches public", canonical === html);
+check("the footer save updates the draft that is open",
+  html.includes("id=\"fcFooterSaveDraftBtn\"") &&
+  html.includes("function fcFooterSaveDraft(") &&
+  html.includes("saveVersion('draft', { updateOpen: true })"));
 check("updating the open draft tells the user it was updated",
   html.includes("Saving updates to \"' + name + '\"") &&
   html.includes("Updated \"' + (draft.version_name || name) + '\". This is the same draft. The board still reads the forecast already in use.") &&
@@ -140,17 +144,43 @@ const kept = sandbox.fcDraftSaveTables(
     forecast_income_statement: [{ revenue: 10 }],
     forecast_opportunities: [{ id: "draft-a" }],
     forecast_headcount_plan_upload: [{ name: "kept" }],
+    forecast_open_requisitions: [{ id: "kept-req" }],
   },
   {
     forecast_income_statement: [{ revenue: 22 }],
     forecast_opportunities: [{ id: "live" }],
-    forecast_headcount_plan_upload: [{ name: "live" }],
+    forecast_headcount_plan_upload: [{ name: "this-draft" }],
+    forecast_open_requisitions: [{ id: "this-draft-req" }],
   },
 );
-check("a draft save keeps that draft's opportunities and headcount",
+check("a draft save keeps that draft's opportunities and writes that draft's headcount",
   kept.forecast_income_statement[0].revenue === 22 &&
   kept.forecast_opportunities[0].id === "draft-a" &&
-  kept.forecast_headcount_plan_upload[0].name === "kept");
+  kept.forecast_headcount_plan_upload[0].name === "this-draft" &&
+  kept.forecast_open_requisitions[0].id === "this-draft-req");
+check("save stores the whole version that is on screen",
+  html.includes("plan: fcCapturePlanState()") &&
+  html.includes("recSvcPctEdits:") &&
+  html.includes("implFeeEdits:") &&
+  html.includes("salesReqs:") &&
+  html.includes("function fcRestoreDraftPlan(") &&
+  html.includes("fcRestoreDraftPlan(levers)"));
+check("opening a draft does not keep the previous draft's edits",
+  html.includes("function fcResetPlanToLoaded(") &&
+  html.includes("fcResetPlanToLoaded()") &&
+  html.includes("fcRecSvcPctEdits = {}") &&
+  html.includes("fcImplFeeEdits = {}") &&
+  html.includes("fcSalesReqState = null") &&
+  html.includes("window._fcPlanBeforeScreen = fcCapturePlanState()"));
+check("a shown draft starts from its saved statements, not the last plan overlay",
+  html.includes("function fcPlanSeedDelta(") &&
+  html.includes("d.sm-(planSeed.sm||0)") &&
+  html.includes("fcPinPlanSeed()"));
+check("showing a draft reads that version's saved levers",
+  html.includes("packet.levers"));
+const exportRoute = readFileSync(path.join(root, "../backend/app/api/forecast_version_routes.py"), "utf8");
+check("the version export returns the levers saved with that draft",
+  exportRoute.includes('"levers": version.levers'));
 check("zip has the income statement and the registry",
   Object.keys(unpacked).some(n => n.includes("income_statement")) &&
   Object.keys(unpacked).some(n => n.endsWith("forecast_versions_registry.csv")));

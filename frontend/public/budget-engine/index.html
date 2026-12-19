@@ -1546,6 +1546,7 @@ async function companyOrgId() {
 }
 
 function adoptCompanyWorkingPlan(plan) {
+  if (_viewingBudgetVersion) return false;
   if (!plan || !plan.levers || plan.plan_rev !== BUDGET_PLAN_REV) return false;
   const next = companyPlanStamp(plan.updated_at);
   if (next && next === companyPlanStamp(_companyPlanStamp)) return false;
@@ -1566,7 +1567,7 @@ function adoptCompanyWorkingPlan(plan) {
 }
 
 async function pushCompanyWorkingPlan(onlyIfEmpty) {
-  if (_companyPlanPushing || !_companyPlanReady) return;
+  if (_viewingBudgetVersion || _companyPlanPushing || !_companyPlanReady) return;
   const orgId = await companyOrgId();
   if (!orgId) return;
   _companyPlanPushing = true;
@@ -1630,6 +1631,7 @@ async function syncCompanyWorkingPlan() {
 async function pollCompanyWorkingPlan() {
   if (_viewingBudgetVersion || _companyPlanPushing || _companyPlanTimer || !_companyPlanReady) return;
   const plan = await pullCompanyWorkingPlan();
+  if (_viewingBudgetVersion) return;
   if (plan) adoptCompanyWorkingPlan(plan);
 }
 
