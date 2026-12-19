@@ -80,6 +80,8 @@ def export_version(
         "status": version.status,
         "as_of_period": version.as_of_period,
         "horizon": version.horizon,
+        "levers": version.levers,
+        "req_active": version.req_active,
         "tables": stored_forecast_tables(version),
     }
 

@@ -151,6 +151,23 @@ check("a draft save keeps that draft's opportunities and headcount",
   kept.forecast_income_statement[0].revenue === 22 &&
   kept.forecast_opportunities[0].id === "draft-a" &&
   kept.forecast_headcount_plan_upload[0].name === "kept");
+check("save stores the plan that belongs to the draft on screen",
+  html.includes("plan: fcCapturePlanState()") &&
+  html.includes("function fcRestoreDraftPlan(") &&
+  html.includes("fcRestoreDraftPlan(levers)"));
+check("opening a draft does not keep the previous draft's headcount and P&L edits",
+  html.includes("function fcResetPlanToLoaded(") &&
+  html.includes("fcResetPlanToLoaded()") &&
+  html.includes("window._fcPlanBeforeScreen = fcCapturePlanState()"));
+check("a shown draft starts from its saved statements, not the last plan overlay",
+  html.includes("function fcPlanSeedDelta(") &&
+  html.includes("d.sm-(planSeed.sm||0)") &&
+  html.includes("fcPinPlanSeed()"));
+check("showing a draft reads that version's saved levers",
+  html.includes("packet.levers"));
+const exportRoute = readFileSync(path.join(root, "../backend/app/api/forecast_version_routes.py"), "utf8");
+check("the version export returns the levers saved with that draft",
+  exportRoute.includes('"levers": version.levers'));
 check("zip has the income statement and the registry",
   Object.keys(unpacked).some(n => n.includes("income_statement")) &&
   Object.keys(unpacked).some(n => n.endsWith("forecast_versions_registry.csv")));

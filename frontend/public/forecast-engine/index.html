@@ -837,12 +837,14 @@ function fcPlanOverlay(p){
   var dCogs=dRev*cl+wRev*(cl-c0);
   var ratioDelta=function(k){ return seed[k]!=null?rev*(lv[k]-seed[k]/100):0; };
   var d=computeFcDeptPlPeriod(p).delta;
-  var dSm=d.sm+ratioDelta('sm'), dRd=d.rd+ratioDelta('rd'), dGa=d.ga+ratioDelta('ga');
+  var planSeed=fcPlanSeedDelta(p);
+  var dSm=(d.sm-(planSeed.sm||0))+ratioDelta('sm'), dRd=(d.rd-(planSeed.rd||0))+ratioDelta('rd'), dGa=(d.ga-(planSeed.ga||0))+ratioDelta('ga');
+  var dUnmapped=(d.unmapped||0)-(planSeed.unmapped||0);
   if(Math.abs(dCogs)<0.5) dCogs=0;
-  if(!dRev&&!dCogs&&!dDr&&[dSm,dRd,dGa,d.unmapped].every(function(v){ return Math.abs(v)<0.5; })) return null;
-  var dOpex=dSm+dRd+dGa+d.unmapped;
+  if(!dRev&&!dCogs&&!dDr&&[dSm,dRd,dGa,dUnmapped].every(function(v){ return Math.abs(v)<0.5; })) return null;
+  var dOpex=dSm+dRd+dGa+dUnmapped;
   return {dSub:dSub,dRsvc:dRsvc,dImpl:dImpl,dDr:dDr,dRev:dRev,dCogs:dCogs,dGp:dRev-dCogs,
-          dSm:dSm,dRd:dRd,dGa:dGa,dUnmapped:d.unmapped,dOpex:dOpex,dNi:dRev-dCogs-dOpex};
+          dSm:dSm,dRd:dRd,dGa:dGa,dUnmapped:dUnmapped,dOpex:dOpex,dNi:dRev-dCogs-dOpex};
 }
 
 /** Subscription revenue change from the ARR levers: (levered ending ARR − ending ARR at default levers) ÷ 12. */
@@ -1678,6 +1680,7 @@ function getLevers(){
     dpo:      fcWcState.dpo,
     capexPct: pct(fcWcState.capexPct),
     financingRounds: fcFinRounds.map(function(r){ return Object.assign({}, r); }),
+    plan: fcCapturePlanState(),
   };
 }
 
@@ -10631,6 +10634,75 @@ function fcPinLeverSeedTo(lv){
   _fcDefaultArr = null;
   _fcRevBridge = null;
 }
+function fcClonePlan(v){
+  return v == null ? v : JSON.parse(JSON.stringify(v));
+}
+/** P&L edits, headcount, GTM funnel edits, and other requisitions for the plan on screen. */
+function fcCapturePlanState(){
+  return {
+    plSpend: fcClonePlan(fcPlSpend || {}),
+    hc: fcClonePlan(typeof fcHcState === 'object' ? fcHcState : null),
+    gtm: fcClonePlan(typeof fcGtmState === 'object' ? fcGtmState : { mqls: null }),
+    otherReqs: typeof fcHcOtherReqState !== 'undefined' ? fcClonePlan(fcHcOtherReqState) : null,
+  };
+}
+function fcResetPlanToLoaded(){
+  fcPlSpend = {};
+  if (typeof fcGtmState === 'object' && fcGtmState) fcGtmState.mqls = null;
+  if (typeof fcHcState === 'object' && fcHcState) {
+    fcHcState.hires = null;
+    fcHcState.hiresByLevel = null;
+    fcHcState.rifs = [];
+    fcHcState.attritionPct = null;
+    fcHcState.freeze = { marketing: false, rd: false, ga: false };
+    fcHcState.transfers = [];
+    fcHcState.payrollTaxPct = null;
+    fcHcState.healthPerHeadMonthly = null;
+    fcHcState.k401Pct = null;
+    fcHcState.meritPct = null;
+  }
+  if (typeof fcHcOtherReqState !== 'undefined') fcHcOtherReqState = null;
+  _fcPlCache = null;
+}
+function fcApplyPlanState(plan){
+  if (!plan || typeof plan !== 'object') { fcResetPlanToLoaded(); return; }
+  fcPlSpend = fcClonePlan(plan.plSpend || {});
+  if (plan.hc && typeof plan.hc === 'object' && typeof fcHcState === 'object') {
+    const view = fcHcState.view;
+    const focus = fcHcState.focus;
+    fcHcState = fcClonePlan(plan.hc);
+    if (view) fcHcState.view = view;
+    if (focus) fcHcState.focus = focus;
+  }
+  if (plan.gtm && typeof plan.gtm === 'object') fcGtmState = fcClonePlan(plan.gtm);
+  if (typeof fcHcOtherReqState !== 'undefined' && plan.otherReqs !== undefined) {
+    fcHcOtherReqState = fcClonePlan(plan.otherReqs);
+  }
+  _fcPlCache = null;
+}
+var _fcPlanSeed = null;
+function fcPinPlanSeed(){
+  _fcPlanSeed = {};
+  try {
+    (typeof FC_P !== 'undefined' ? FC_P : []).forEach(function(p){
+      const d = (typeof computeFcDeptPlPeriod === 'function' ? computeFcDeptPlPeriod(p).delta : null) || {};
+      _fcPlanSeed[p] = { sm: Number(d.sm) || 0, rd: Number(d.rd) || 0, ga: Number(d.ga) || 0, unmapped: Number(d.unmapped) || 0 };
+    });
+  } catch (e) {
+    _fcPlanSeed = {};
+  }
+}
+function fcPlanSeedDelta(p){
+  if (!window._fcScreenVersion || window._fcScreenVersion.status !== 'draft' || !_fcPlanSeed || !_fcPlanSeed[p]) {
+    return { sm: 0, rd: 0, ga: 0, unmapped: 0 };
+  }
+  return _fcPlanSeed[p];
+}
+function fcRestoreDraftPlan(levers){
+  if (levers && levers.plan) fcApplyPlanState(levers.plan);
+  else fcResetPlanToLoaded();
+  fcPinPlanSeed();
+}
 function fcHorizonName(key){
   if (key === '3p9') return '3 + 9';
   if (key === '6p6') return '6 + 6';
@@ -10659,6 +10731,11 @@ function fcPaintScreenNote(text){
 }
 function fcShowLoadedForecast(){
   window._fcScreenVersion = null;
+  _fcPlanSeed = null;
+  if (window._fcPlanBeforeScreen) {
+    fcApplyPlanState(window._fcPlanBeforeScreen);
+    window._fcPlanBeforeScreen = null;
+  }
   if (window._fcReqBeforeScreen) {
     reqActive = window._fcReqBeforeScreen;
     window._fcReqBeforeScreen = null;
@@ -10697,17 +10774,29 @@ async function fcShowForecastVersion(id){
     const tables = packet && packet.tables && typeof packet.tables === 'object' ? packet.tables : {};
     const byPeriod = fcIndexSavedForecast(tables);
     const statements = fcSavedStatementCount(byPeriod);
-    const levers = known && known.levers ? known.levers : null;
+    const levers = packet && packet.levers && typeof packet.levers === 'object'
+      ? packet.levers
+      : (known && known.levers ? known.levers : null);
+    if (!window._fcScreenVersion && !window._fcPlanBeforeScreen) {
+      window._fcPlanBeforeScreen = fcCapturePlanState();
+    }
     const levered = fcApplyForecastLevers(levers);
     const label = packet && packet.version_name ? packet.version_name : name;
     if (!statements && !levered) {
       window._fcScreenVersion = null;
+      if (window._fcPlanBeforeScreen) {
+        fcApplyPlanState(window._fcPlanBeforeScreen);
+        window._fcPlanBeforeScreen = null;
+      }
       fcPaintScreenNote('"' + label + '" has no saved plan. It was saved before the statements were stored. Save a new draft from the forecast you want to keep. Nothing was loaded into the warehouse.');
       return;
     }
     if (levers) fcPinLeverSeedTo(levers);
     if (!window._fcReqBeforeScreen) window._fcReqBeforeScreen = Object.assign({}, reqActive);
-    if (known && known.req_active && typeof known.req_active === 'object') reqActive = Object.assign({}, known.req_active);
+    const reqSaved = (packet && packet.req_active && typeof packet.req_active === 'object')
+      ? packet.req_active
+      : (known && known.req_active && typeof known.req_active === 'object' ? known.req_active : null);
+    if (reqSaved) reqActive = Object.assign({}, reqSaved);
     window._fcScreenVersion = {
       id: String(id),
       name: label,
@@ -10717,6 +10806,7 @@ async function fcShowForecastVersion(id){
       byPeriod: statements ? byPeriod : {},
       statements: statements > 0,
     };
+    fcRestoreDraftPlan(levers);
     if (packet && packet.horizon && HORIZON[packet.horizon]) {
       hz = packet.horizon;
       document.querySelectorAll('.hz-tab').forEach(function(b){ b.classList.remove('on'); });
@@ -10834,6 +10924,7 @@ if(getCloseMonth()) updLabels();
         }
         if (window._fcScreenVersion && window._fcScreenVersion.status === 'draft') {
           if (typeof fcApplyForecastLevers === 'function') fcApplyForecastLevers(window._fcScreenVersion.levers);
+          if (typeof fcRestoreDraftPlan === 'function') fcRestoreDraftPlan(window._fcScreenVersion.levers);
           if (typeof fcPinLeverSeedTo === 'function') fcPinLeverSeedTo(window._fcScreenVersion.levers);
         } else {
           fcSeedLevers();
@@ -10953,6 +11044,7 @@ if(getCloseMonth()) updLabels();
         statements: fcSavedStatementCount(savedByPeriod) > 0,
       };
       fcPinLeverSeedTo(lv);
+      fcPinPlanSeed();
       const updatedLine = 'Updated "' + (draft.version_name || name) + '". This is the same draft. The board still reads the forecast already in use.';
       fcPaintScreenNote(updatedLine);
       alert(updatedLine);

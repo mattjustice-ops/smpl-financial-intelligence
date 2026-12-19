@@ -194,6 +194,12 @@ check('save updates writes only the open budget draft',
 check('showing a budget draft restores the mix and funnel rates saved on that draft',
   be.includes('function restoreSavedBudgetAssumptions(')
   && /reseedPlanFromHistory\('show-version'\);\r?\n  restoreSavedBudgetAssumptions\(v\.levers\);/.test(be));
+check('a viewed budget draft does not adopt the company working plan',
+  /function adoptCompanyWorkingPlan\(plan\) \{\r?\n  if \(_viewingBudgetVersion\) return false;/.test(be));
+check('a viewed budget draft does not write the company working plan',
+  /async function pushCompanyWorkingPlan\(onlyIfEmpty\) \{\r?\n  if \(_viewingBudgetVersion \|\| _companyPlanPushing \|\| !_companyPlanReady\) return;/.test(be));
+check('a company-plan poll that finishes after a draft is opened leaves that draft alone',
+  /const plan = await pullCompanyWorkingPlan\(\);\r?\n  if \(_viewingBudgetVersion\) return;/.test(be));
 const versionBox = {
   STATE: {
     gtmSpendByChannel: { '2027-01': { 'Paid Search': 9 } },
