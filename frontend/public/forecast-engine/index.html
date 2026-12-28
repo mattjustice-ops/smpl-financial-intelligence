@@ -6949,21 +6949,33 @@ function computeFcDeptPlPeriod(period) {
   FC_PL_LINES.forEach(l => { lines[l.key] = { teams: {}, adj: [], glTotal: 0, total: 0 }; });
   const delta = { sm: 0, rd: 0, ga: 0, unmapped: 0 };
 
-  Object.keys(base.detail).forEach(key => {
+  const addAccount = (key, gl, editedAmt) => {
     const k = fcPlSplitKey(key);
     const lineKey = lines[k.line] ? k.line : 'unmapped';
     const ln = lines[lineKey];
-    const gl = Number(base.detail[key]) || 0;
-    const editRow = fcPlSpend[key];
-    const edited = !isAct && base.source === 'gl' && editRow && editRow[period] != null;
-    const amt = edited ? Number(editRow[period]) : gl;
+    const edited = editedAmt != null;
+    const amt = edited ? Number(editedAmt) : gl;
     if (!ln.teams[k.team]) ln.teams[k.team] = { accounts: {}, total: 0 };
     ln.teams[k.team].accounts[k.account] = { key, gl, amt, edited };
     ln.teams[k.team].total += amt;
     ln.glTotal += gl;
     ln.total += amt;
     delta[lineKey] += amt - gl;
+  };
+
+  Object.keys(base.detail).forEach(key => {
+    const gl = Number(base.detail[key]) || 0;
+    const editRow = fcPlSpend[key];
+    const edited = !isAct && base.source === 'gl' && editRow && editRow[period] != null;
+    addAccount(key, gl, edited ? editRow[period] : null);
   });
+  // A forecast account can be missing from one month's GL and still be a row on the P&L.
+  if (!isAct && base.source === 'gl') {
+    Object.keys(fcPlSpend || {}).forEach(key => {
+      if (base.detail[key] != null || !fcPlSpend[key] || fcPlSpend[key][period] == null) return;
+      addAccount(key, 0, fcPlSpend[key][period]);
+    });
+  }
 
   if (!isAct) {
     const addAdj = (lineKey, label, amt, origin) => {
@@ -7185,10 +7197,13 @@ function renderPnL(area) {
       html += `<tr><td>${fcPlAttr(row.acct)}</td>`;
       allP.forEach(p => {
         const a = row.byP[p];
-        const editable = a && p > close && plAll[p].source === 'gl';
-        html += editable
-          ? `<td class="fc-c">${fcPlSpendInput(a.key, p, a.amt, a.edited, a.gl)}</td>`
-          : `<td class="${cellCls(p)}">${fM(a ? a.amt : 0)}</td>`;
+        const editable = p > close && plAll[p].source === 'gl';
+        if (editable) {
+          const key = (a && a.key) || Object.keys(row.byP).map(m => row.byP[m].key).find(Boolean) || `${lineKey}|${row.team}|${row.acct}`;
+          html += `<td class="fc-c">${fcPlSpendInput(key, p, a ? a.amt : 0, a ? a.edited : false, a ? a.gl : 0)}</td>`;
+        } else {
+          html += `<td class="${cellCls(p)}">${fM(a ? a.amt : 0)}</td>`;
+        }
       });
       html += `<td class="fy-c">${fM(fySum(p => rowAmt(row, p)))}</td></tr>`;
     });
