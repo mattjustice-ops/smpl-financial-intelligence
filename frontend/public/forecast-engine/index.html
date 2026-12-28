@@ -10550,14 +10550,27 @@ window.fcExportForecastVersion = async function(id) {
 };
 
 window.fcApproveForecastVersion = async function(id) {
-  let orgId = null;
-  try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
-  if (!orgId) { alert('Sign in to approve a forecast version.'); return; }
-  const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + '/approve?organization_id=' + encodeURIComponent(orgId), {
-    method: 'POST', credentials: 'include',
+  if (window._fcApproveBusy) return;
+  window._fcApproveBusy = true;
+  const known = (window._fcSavedVersions || []).find(function(row){ return String(row.id) === String(id); });
+  const name = known && known.version_name ? known.version_name : 'this forecast';
+  document.querySelectorAll('[onclick="fcApproveForecastVersion(\'' + id + '\')"]').forEach(function(btn){
+    btn.disabled = true;
+    btn.textContent = 'Approving…';
   });
-  if (!res.ok) { alert('Could not approve that forecast.\n\n' + (await res.text())); return; }
-  if (typeof showTab === 'function') showTab('versions', null);
+  try {
+    let orgId = null;
+    try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
+    if (!orgId) { alert('Sign in to approve a forecast version.'); return; }
+    const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + '/approve?organization_id=' + encodeURIComponent(orgId), {
+      method: 'POST', credentials: 'include',
+    });
+    if (!res.ok) { alert('Could not approve that forecast.\n\n' + (await res.text())); return; }
+    alert('Approved "' + name + '". This version stays saved for review and comparison. The board still reads the forecast already in use. Load into warehouse is the step that makes this version the forecast in use.');
+    if (typeof showTab === 'function') showTab('versions', null);
+  } finally {
+    window._fcApproveBusy = false;
+  }
 };
 window.fcLoadForecastVersion = async function(id, opts) {
   const known = (window._fcSavedVersions || []).find(function(row){ return String(row.id) === String(id); });

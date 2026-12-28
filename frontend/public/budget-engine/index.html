@@ -13633,14 +13633,33 @@ window.saveBudgetVersion = async function(status, opts) {
 };
 
 window.approveBudgetVersion = async function(serverId) {
-  if (!window.SMPLOutlook || typeof window.SMPLOutlook.resolveOrgId !== 'function') return;
-  const orgId = await window.SMPLOutlook.resolveOrgId({ waitForParent: true });
-  if (!orgId) { alert('Sign in to approve a budget version.'); return; }
-  const res = await fetch('/api/v1/budget/versions/' + serverId + '/approve?organization_id=' + encodeURIComponent(orgId), {
-    method: 'POST', credentials: 'include',
+  if (window._budgetApproveBusy) return;
+  window._budgetApproveBusy = true;
+  const known = budgetVersions.find(function(row){ return String(row.serverId) === String(serverId) || String(row.id) === String(serverId); });
+  const name = known && known.name ? known.name : 'this budget';
+  document.querySelectorAll('[onclick="approveBudgetVersion(\'' + serverId + '\')"]').forEach(function(btn){
+    btn.disabled = true;
+    btn.textContent = 'Approving…';
   });
-  if (!res.ok) { alert('Could not approve that budget.\n\n' + formatPromoteRejection(await res.text())); return; }
-  showTab('promote');
+  try {
+    if (!window.SMPLOutlook || typeof window.SMPLOutlook.resolveOrgId !== 'function') {
+      alert('Sign in to approve a budget version.');
+      return;
+    }
+    const orgId = await window.SMPLOutlook.resolveOrgId({ waitForParent: true });
+    if (!orgId) { alert('Sign in to approve a budget version.'); return; }
+    const res = await fetch('/api/v1/budget/versions/' + serverId + '/approve?organization_id=' + encodeURIComponent(orgId), {
+      method: 'POST', credentials: 'include',
+    });
+    if (!res.ok) { alert('Could not approve that budget.\n\n' + formatPromoteRejection(await res.text())); return; }
+    const approved = await res.json().catch(function(){ return null; });
+    if (known) known.approved_at = (approved && approved.approved_at) || new Date().toISOString();
+    persistBudgetVersions();
+    alert('Approved "' + name + '". This version stays saved for review and comparison. The board still reads the budget already in use. Promote is the step that makes this version the budget in use.');
+    showTab('promote');
+  } finally {
+    window._budgetApproveBusy = false;
+  }
 };
 
 window.promoteBudgetVersion = async function(id) {
