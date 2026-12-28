@@ -373,6 +373,18 @@ def _aggregate_mrr_by_period(rows: list[dict[str, Any]]) -> dict[str, dict[str, 
                 continue
             if bucketed and key == "arr_nb":
                 aliases = ("new_logo_arr",)
+            elif bucketed and key == "arr_react":
+                # Every month: Customer Success reactivation plus winback. A new forecast
+                # year uses the same line, even when reactivation_arr was stored without the winback.
+                cs = _dec(value_any(raw, "customer_success_reactivation_arr"))
+                win = _dec(value_any(raw, "winback_arr"))
+                val = None if cs is None or win is None else cs + win
+                if val is None:
+                    val = _dec(value_any(raw, "reactivation_arr", "reactivation_mrr"))
+                if val is None:
+                    continue
+                bucket[key] = bucket.get(key, 0.0) + val
+                continue
             elif not bucketed:
                 aliases = tuple(a for a in aliases if a not in BUCKET_COLUMNS)
             val = _dec(value_any(raw, *aliases))

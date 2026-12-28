@@ -560,3 +560,22 @@ def test_forecast_reactivation_includes_winback_when_customer_success_reactivati
     assert metrics["arr_react"] == 25
     assert metrics["arr_nn"] == pytest.approx(135)
     assert metrics["nrr"] == pytest.approx((800 + 40 - 10 - 20) / 800)
+
+    # A later forecast year uses the same line. The winback still counts when
+    # reactivation_arr was stored as Customer Success reactivation only.
+    next_year = dict(row)
+    next_year["period"] = "2027-01"
+    next_year["reactivation_arr"] = "0"
+    next_year["customer_success_reactivation_arr"] = "0"
+    next_year["winback_arr"] = "25"
+    metrics = _normalize_mrr_metrics(_aggregate_mrr_by_period([next_year])["2027-01"])
+    assert metrics["arr_react"] == 25
+    assert metrics["nrr"] == pytest.approx((800 + 40 - 10 - 20) / 800)
+
+    closed = dict(row)
+    closed["period"] = "2026-09"
+    closed["customer_success_reactivation_arr"] = "7"
+    closed["winback_arr"] = "25"
+    closed["reactivation_arr"] = "32"
+    metrics = _normalize_mrr_metrics(_aggregate_mrr_by_period([closed])["2026-09"])
+    assert metrics["arr_react"] == 32
