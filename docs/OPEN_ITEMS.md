@@ -3,7 +3,7 @@
 Living list of holes, deferred work, and known data debt.  
 **Rule:** Platform stays honest. Data fixes happen later unless Matt prioritizes them. When a screen does not match this process, add the item in that pass. Do not ship a shortcut first.  
 **D** is a data hole. **W** is work still to do. A W item that depends on a D item names that D item and does not invent the missing source.  
-Last updated: **2026-12-17**.
+Last updated: **2026-12-28**.
 
 ---
 
@@ -70,6 +70,10 @@ Last updated: **2026-12-17**.
 | W16 | **Forecast Plan Assurance matches the corrected Budget process** | Forecast Engine, Plan Assurance | The Budget Plan Assurance process was corrected. The same section in the Forecast Engine still uses the old process. Bring Forecast in line with the corrected Budget process. Do not leave the two engines on different methods, and do not invent a third. |
 | W17 | **Forecast can switch from opportunities to the budget method** | Forecast Engine | Near months use the opportunities, bottom up. Farther out, most likely past the current quarter or the next month or two, there are not enough opportunities to forecast from. Those months use the same top-down method as the Budget Engine. The person chooses where the switch happens. One forecast, two methods by month, not two forecasts. |
 | W18 | **The board can compare another year and the budget** | Board Platform | The board is a fixed view of the close. Executives use the board and will not open the engines, which already switch year and budget. The board needs that same switch: another year, and the budget, on the comparisons they are looking at. |
+| W19 | **Forecast opportunities can be included, excluded, or reclassified on the version** | Forecast Engine, GTM / Pipeline | Salesforce often cannot downgrade likelihood or change the contract-change type, and duplicate deals are common. The loaded CRM row stays. The forecast version keeps an overlay: include or exclude, type, and probability, with a reason. Duplicate candidates are flagged for a person to confirm. An excluded deal stays visible and leaves the forecast waterfall. Done when every open opportunity on the version can be reviewed, and that month’s New Business, Expansion, Reactivation, Contraction, and Churn equal the included deals. Wait until year-close testing is finished. |
+| W20 | **Show whether the outstanding pipeline can carry the forecast, and the gap** | Forecast Engine, GTM / Pipeline | After W19, each forecast month shows included usable pipeline, the ARR still needed, and the gap. Coverage is that usable pipe against the need, using the closed months’ coverage floor. If the usable pipe is below that floor, the month is marked too thin for a bottom-up forecast. That is the same switch as W17. Do not invent pipeline to close the gap. |
+| W21 | **Forecast churn and contraction are entered amounts** | Forecast Engine | Customers often do not disclose a downgrade unless an enterprise AE is on the account. A forecast month’s churn and contraction are entered. Disclosed CRM deals stay listed as evidence. If the entered amount is below the included disclosed deals, show that gap. Actual months stay the loaded books. Do not write the entered amount into an actual month. |
+| W22 | **A what-if question changes the forecast inputs and shows the outcome** | Forecast Engine | After W19–W21. Plan Assurance stays the named risk pack (W16). A question such as a slipped deal, a higher churn amount, or two changes together is applied to those same inputs on a draft version. The answer is ARR, cash, and the statements versus the version on screen. A question that needs a feed we do not have is left unanswered. Do not build a second forecast model. Wait until year-close testing is finished. |
 
 ---
 

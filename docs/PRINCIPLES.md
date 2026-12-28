@@ -76,6 +76,9 @@ Plan Assurance pace checks on the forecast overview compare the monthly average 
 | P27 | **Our goal is standardization. Not making things work with new sources and pasting over old ones. We need to find the key/core data that we can run our platform on.** We cannot switch sources on a monthly basis, pull from another location to make one of our tabs work. |
 | P28 | **One source, the same fields, every month.** Headcount actuals are the payroll register: the people, every closed month. Budget headcount is the budget employee file and the budget headcount plan. Forecast headcount is the forecast employee file and the forecast headcount plan. Payroll dollars are the GL, every month. A column that is filled for one month is not a source for that column. |
 | P29 | **If it is not what we want, we do not build it and we do not suggest it.** The chart, the table, and the sentence are one comparison. When they are not, stop and name the comparison. A pull request is only for a result we would stand behind in review. |
+| P30 | **ARR movement lines are the same on every surface and every saved version.** New Business is new logo. Winback is Reactivation. First-year expansion is Expansion. First-year contraction is Contraction. No-start is Churn. GRR and NRR stay on Customer Success. |
+| P31 | **Show in engine opens that saved version on the screen only.** The board keeps the book already in use until approval and promote. Overview charts follow the version on screen. |
+| P32 | **A consistency fix updates the living docs in the same pass.** The operating rule goes in `PRINCIPLES.md`, `DECISIONS.md`, and `data/DATA_MAP.md`. |
 
 ---
 
@@ -104,6 +107,9 @@ Plan Assurance pace checks on the forecast overview compare the monthly average 
 | G19 | Restate a fact in a second commentary section, or in a second dollar format | One section, one subject, one voice. |
 | G20 | Use a file because one month on it is complete, and leave the other months blank or fill them from somewhere else | The source has to carry the same fields every month. Headcount actuals stay on the payroll register. Payroll dollars stay on the GL. A month missing those fields is a missing load in `OPEN_ITEMS.md`. |
 | G21 | Build or suggest a comparison we would not want to review | Stop. Name the comparison first. The people chart is one labor walk from budget to actual (`OPEN_ITEMS.md` D24). Do not put a different walk in the pull request and then decide it was the wrong one. |
+| G22 | Park winback in New Business, or show Reactivation from Customer Success reactivation only | Use the movement lines in P30 on the board, both engines, and every saved version. |
+| G23 | Let a saved version, or an overview chart, read a different book than the one on screen | Show that version’s own plan and statements. Leave the warehouse book in use until promote. |
+| G24 | Fix a line or a version rule and leave the living docs on the old reading | Write the operating rule into `PRINCIPLES.md`, `DECISIONS.md`, and `data/DATA_MAP.md` in the same pass. |
 
 ---
 
