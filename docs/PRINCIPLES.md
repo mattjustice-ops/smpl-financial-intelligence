@@ -72,6 +72,7 @@ Import only saves the files or loads data. Table Update is the step that builds 
 | P27 | **Our goal is standardization. Not making things work with new sources and pasting over old ones. We need to find the key/core data that we can run our platform on.** We cannot switch sources on a monthly basis, pull from another location to make one of our tabs work. |
 | P28 | **One source, the same fields, every month.** Headcount actuals are the payroll register: the people, every closed month. Budget headcount is the budget employee file and the budget headcount plan. Forecast headcount is the forecast employee file and the forecast headcount plan. Payroll dollars are the GL, every month. A column that is filled for one month is not a source for that column. |
 | P29 | **If it is not what we want, we do not build it and we do not suggest it.** The chart, the table, and the sentence are one comparison. When they are not, stop and name the comparison. A pull request is only for a result we would stand behind in review. |
+| P34 | **A saved forecast income statement keeps subscription, recurring services, and implementation.** Total revenue is those three lines. A saved row that stored only the total does not put that total on subscription. The open draft rebuilds the three lines from that version's forecast rules when they equal the saved total. If they do not, the split stays blank and the gap is shown. |
 
 ---
 
