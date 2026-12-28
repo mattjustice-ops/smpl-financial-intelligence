@@ -86,9 +86,9 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;b
 .hc-tbl th:first-child,.hc-tbl td:first-child{text-align:left;font-family:inherit;font-size:11px;color:var(--text);width:220px;min-width:220px;max-width:220px;white-space:normal;line-height:1.25;position:sticky;left:0;z-index:2;background:var(--bg3);box-shadow:inset -1px 0 0 var(--border2)}
 .hc-tbl thead th:first-child{z-index:6;left:0;box-shadow:inset -1px 0 0 var(--border2),inset 0 -1px 0 var(--border2);background:var(--bg3)}
 .hc-tbl thead th:first-child.act-h,
-.hc-tbl thead th:first-child.line-h{background:var(--bg3);color:var(--text)}
+.hc-tbl thead th:first-child.line-h{background:var(--act-head,#1c281f);color:var(--text)}
 .ts-tbl thead th.act-col{background:var(--act-head,#1c281f);color:var(--text);border-bottom-color:var(--border2)}
-.ts-tbl thead th.line-h{background:var(--bg3);color:var(--text);border-bottom-color:var(--border2)}
+.ts-tbl thead th.line-h{background:var(--act-head,#1c281f);color:var(--text);border-bottom-color:var(--border2)}
 .ts-tbl thead th.fc-col{background:rgba(186,117,23,0.08)}
 .hc-tbl th.act-h,.hc-tbl th.fc-h,.hc-tbl th.fy-h{position:sticky;top:0;z-index:5}
 .hc-tbl th.act-h,.hc-tbl th.fc-h{width:64px;min-width:64px;max-width:64px;padding-top:6px;padding-bottom:6px;vertical-align:bottom}
@@ -135,8 +135,8 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;b
 .gtm-band.must{background:rgba(29,158,117,0.15);color:var(--teal)}
 .gtm-band.fence{background:rgba(184,144,96,0.2);color:var(--amber)}
 .gtm-band.stretch{background:rgba(184,112,95,0.15);color:var(--red)}
-.hc-tbl tr.sec td{background:var(--bg2);font-size:9px;text-transform:uppercase;letter-spacing:.4px;color:var(--text3);font-weight:500;padding:7px 8px;font-family:inherit;text-align:left}
-.hc-tbl tr.sec td:first-child{background:var(--bg2)}
+.hc-tbl tr.sec td{background:rgba(28,40,31,0.10);font-size:11px;letter-spacing:.02em;color:var(--text);font-weight:700;padding:7px 8px;font-family:inherit;text-align:left}
+.hc-tbl tr.sec td:first-child{background:rgba(28,40,31,0.10);color:var(--text);font-weight:700}
 .hc-wrap.sales-flow .hc-tbl thead tr:first-child th:first-child{border-top-left-radius:11px}
 .hc-wrap.sales-flow .hc-tbl thead tr:first-child th:last-child{border-top-right-radius:11px}
 .hc-wrap.sales-flow .hc-tbl tr:last-child td:first-child{border-bottom-left-radius:11px}
@@ -1220,7 +1220,7 @@ function buildStmtTable(allP, cfg, rows, getPeriodData, options) {
     }
     return `<tr class="${cls}"${r.id ? ` id="${r.id}"` : ''}><td>${r.lbl}${r.tag || ''}</td>${vals}${fyCell}</tr>`;
   }).join('');
-  return `<div style="overflow-x:auto"><table class="ts-tbl" style="min-width:${tableMinW}px">${colgroup}<thead><tr><th class="line-h">Line</th>${stmtColHdrs(allP, cfg)}${fyHdr}</tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<div style="overflow-x:auto"><table class="ts-tbl" style="min-width:${tableMinW}px">${colgroup}<thead><tr><th class="line-h"></th>${stmtColHdrs(allP, cfg)}${fyHdr}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 /** Read live skin CSS tokens at chart-build time (never cache at module load). */
@@ -6153,6 +6153,20 @@ function fcPlIsLabor(account) {
   return /salar|wage|payroll|benefit|bonus|commission|severance|401|compensation|stock/i.test(String(account || ''));
 }
 
+/** Labor rows: base pay first, benefits beside 401(k), stock compensation last. */
+function fcPlLaborRank(account) {
+  const a = String(account || '').toLowerCase();
+  if (/stock|sbc/.test(a) || (/compensation/.test(a) && !/benefit/.test(a))) return 90;
+  if (/401|retirement/.test(a)) return 60;
+  if (/benefit/.test(a)) return 50;
+  if (/payroll tax/.test(a)) return 40;
+  if (/commission/.test(a)) return 30;
+  if (/bonus/.test(a)) return 20;
+  if (/severance/.test(a)) return 70;
+  if (/salar|wage|hourly/.test(a)) return 10;
+  return 80;
+}
+
 /** GL spend for one headcount group, plus that group's headcount-plan change. */
 function fcPlDeptTotal(pl, deptKey) {
   const lineKey = FC_PL_HC_LINE[deptKey] || 'ga';
@@ -7119,7 +7133,7 @@ function renderPnL(area) {
       <div class="kpi"><div class="kpi-lbl">G&amp;A % rev</div><div class="kpi-val">${fyRev ? fP(fyLine('ga') / fyRev) : '—'}</div></div>
       <div class="kpi"><div class="kpi-lbl">EBITDA margin</div><div class="kpi-val" style="color:${fyEbitda >= 0 ? 'var(--teal)' : 'var(--amber)'}">${fyRev ? fP(fyEbitda / fyRev) : '—'}</div></div>
     </div>
-    <div class="hc-wrap"><table class="hc-tbl"><thead><tr><th class="line-h">Line</th>${fcPlMonthHeaders(allP)}</tr></thead><tbody>`;
+    <div class="hc-wrap"><table class="hc-tbl"><thead><tr><th class="line-h"></th>${fcPlMonthHeaders(allP)}</tr></thead><tbody>`;
 
     html += secRow('Revenue &amp; gross profit');
     html += moneyRow(`Total revenue${originTag('Services', 'revenue', { scrollTo: 'rev-row-total', title: 'Open the Services tab' })}`,
@@ -7166,6 +7180,7 @@ function renderPnL(area) {
     });
   });
   const byAccount = rows => rows.slice().sort((a, b) => a.acct.localeCompare(b.acct));
+  const byLabor = rows => rows.slice().sort((a, b) => fcPlLaborRank(a.acct) - fcPlLaborRank(b.acct) || a.acct.localeCompare(b.acct));
   const deptOrder = ((FC_HC_DEPTS.find(d => d.key === dept) || {}).srcDepts || []).slice();
   const teamsSeen = [];
   laborRows.concat(discRows).forEach(row => {
@@ -7185,11 +7200,11 @@ function renderPnL(area) {
     <div class="hc-banner"><strong>${spec.label}</strong> · FY ${fM(fyDept)}.
       Labor is the loaded payroll, and it moves when Headcount changes. Each department is its own block. Amber cells are discretionary forecast accounts in $M. Actual months are locked.</div>
     <div class="hc-legend"><i></i> Amber = discretionary forecast account ($M); underlined = edited. ${originTag('Headcount', 'headcount', { title: 'Open Headcount' })}</div>
-    <div class="hc-wrap"><table class="hc-tbl"><thead><tr><th class="line-h">Line</th>${fcPlMonthHeaders(allP)}</tr></thead><tbody>`;
+    <div class="hc-wrap"><table class="hc-tbl"><thead><tr><th class="line-h"></th>${fcPlMonthHeaders(allP)}</tr></thead><tbody>`;
 
   teamsSeen.forEach(team => {
     html += secRow(fcPlAttr(team));
-    byAccount(laborRows.filter(row => row.team === team)).forEach(row => {
+    byLabor(laborRows.filter(row => row.team === team)).forEach(row => {
       html += `<tr><td>${fcPlAttr(row.acct)}</td>`;
       allP.forEach(p => {
         html += `<td class="${cellCls(p)}">${fcStmtSrcNum(p, 'account', row.acct, fM(rowAmt(row, p)), { department: row.team, accountName: row.acct })}</td>`;
@@ -8190,7 +8205,7 @@ function renderRevenue(area) {
     return `<td class="fy-c">${usdTxt(n ? sum(periods, p => segImpl(p, seg)) / n : null)}</td>`;
   })();
 
-  let body = `<thead><tr><th class="line-h">Line</th>${fcGtmMonthHeaders(periods)}</tr></thead><tbody>`;
+  let body = `<thead><tr><th class="line-h"></th>${fcGtmMonthHeaders(periods)}</tr></thead><tbody>`;
 
   body += sec('1 · Recurring services — support &amp; TAMs · subscription from ARR · Act = books · Fcst = subscription × %', recEdited ? resetBtn('resetFcRecSvcPct') : '');
   body += row('Subscription revenue', fcGtmMoneyCells(periods, sub, { trace: 'sub_rev', title: 'Subscription revenue' }),
@@ -8296,7 +8311,7 @@ function renderPipeline(area){
   </div>`;
 
   // Marketing tables share one grid so month headers stay aligned + sticky
-  let body = `<thead><tr><th class="line-h">Line</th>${fcGtmMonthHeaders(periods)}</tr></thead><tbody>`;
+  let body = `<thead><tr><th class="line-h"></th>${fcGtmMonthHeaders(periods)}</tr></thead><tbody>`;
   const chans = fcGtmChannels();
   body += `<tr class="sec"><td colspan="${colSpan}">Program spend — GL marketing program accounts · edit a forecast month to change that account</td></tr>`;
   if (!chans.length) {
@@ -8362,7 +8377,7 @@ function renderPipeline(area){
 
   // ── 2) Pipeline book + contract events + outstanding opportunities ──
   const bookByP = fcGtmPipelineBooks(periods);
-  body = `<thead><tr><th class="line-h">Line</th>${fcGtmMonthHeaders(periods, { selectable: true, selected: fcGtmSelectedMonth })}</tr></thead><tbody>`;
+  body = `<thead><tr><th class="line-h"></th>${fcGtmMonthHeaders(periods, { selectable: true, selected: fcGtmSelectedMonth })}</tr></thead><tbody>`;
   body += `<tr class="sec"><td colspan="${colSpan}">Pipeline book · New Business + Expansion + Reactivation — click a month for deal detail · Act = pipeline waterfall · Fcst won = weighted deals × attainment, open pipe rolls from ${getCloseMoLabel()}</td></tr>`;
   const bookRows = [
     { label: 'Open pipe — start of month', f: p => bookByP[p].begin, fy: 'first' },
@@ -9133,7 +9148,7 @@ function renderSales(area) {
   });
   html += `<div class="hc-banner">Open requisitions are the hiring plan (${gaps.map(x => `${x.g.label} ${x.hires >= 0 ? '+' : ''}${x.hires}`).join(' · ')} after close). A forecast hire cell is a what-if against those requisitions.</div>`;
 
-  const head = `<thead><tr><th class="line-h">Line</th>${fcHcMonthHeaders()}</tr></thead>`;
+  const head = `<thead><tr><th class="line-h"></th>${fcHcMonthHeaders()}</tr></thead>`;
   let body = head + '<tbody>';
   body += `<tr class="sec"><td colspan="${colSpan}">Bookings against the quota plan</td></tr>`;
   FC_SALES_GROUPS.forEach(g => {
@@ -9152,7 +9167,7 @@ function renderSales(area) {
   body += '</tbody>';
   html += `<div class="hc-wrap sales-flow"><table class="hc-tbl">${body}</table></div>`;
 
-  const yearHead = `<thead><tr><th class="line-h">Line</th>${fcHcMonthHeaders()}</tr></thead>`;
+  const yearHead = `<thead><tr><th class="line-h"></th>${fcHcMonthHeaders()}</tr></thead>`;
   const salesReqs = fcSalesEnsureReqs();
   const sumMonths = rows => ALL_P.map((_, i) => rows.reduce((s, r) => s + (r.months[i] || 0), 0));
   const headMonths = vals => ALL_P.map((p, i) => cell(p, String(vals[i]))).join('') + `<td class="fy-c">${vals[11]}</td>`;
@@ -9798,7 +9813,7 @@ function renderHC(area){
     ? `${rates.sevPerYear} weeks per completed year of service${rates.sevMin != null ? `, min ${rates.sevMin}` : ''}${rates.sevMax != null ? `, max ${rates.sevMax}` : ''}`
     : 'not loaded';
 
-  const head = `<thead><tr><th class="line-h">Line</th>${fcHcMonthHeaders()}</tr></thead>`;
+  const head = `<thead><tr><th class="line-h"></th>${fcHcMonthHeaders()}</tr></thead>`;
   const moneyRow = (label, key, field, tot) => {
     const cells = fcHcMoneyCells(plan, (row) => (row[field] ? row[field][key] : null));
     return `<tr${tot ? ' class="tot"' : ''}><td>${label}</td>${cells}</tr>`;

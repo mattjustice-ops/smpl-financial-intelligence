@@ -70,7 +70,7 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;b
 .bud-tbl thead th.ctx-h{background:var(--act-head,#1c281f);color:var(--text)}
 .bud-tbl thead th.fy-h{background:var(--bg3)}
 .bud-tbl thead th.bud-h{background:var(--bud-head,#C5D8EE);color:var(--bud-ink,#185FA5)}
-.bud-tbl thead th:first-child{z-index:6;left:0;box-shadow:inset -1px 0 0 var(--border2),inset 0 -1px 0 var(--border2)}
+.bud-tbl thead th:first-child{z-index:6;left:0;box-shadow:inset -1px 0 0 var(--border2),inset 0 -1px 0 var(--border2);background:var(--act-head,#1c281f);color:var(--text)}
 .bud-tbl th:first-child,.bud-tbl th.notes-h{text-align:left}
 .bud-tbl th.ctx-h{background:rgba(114,130,106,0.08);color:var(--text3);min-width:72px}
 .bud-tbl th.fcst-h{color:var(--amber)}
@@ -85,8 +85,8 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;b
 .bud-tbl td:first-child{text-align:left;font-family:inherit;font-size:11px;color:var(--text);width:220px;min-width:220px;max-width:260px;white-space:normal;line-height:1.25;overflow-wrap:break-word;word-break:break-word;position:sticky;left:0;z-index:2;background:var(--bg3)}
 .bud-tbl th:first-child{width:220px;min-width:220px;max-width:260px;white-space:normal}
 .bud-tbl.sales-tbl td:first-child,.bud-tbl.sales-tbl th:first-child{width:280px;min-width:280px;max-width:300px}
-.bud-tbl tr.sec td{background:var(--bg2);font-size:9px;text-transform:uppercase;letter-spacing:.4px;color:var(--text3);font-weight:500;padding:6px}
-.bud-tbl tr.sec td:first-child{background:var(--bg2)}
+.bud-tbl tr.sec td{background:rgba(28,40,31,0.10);font-size:11px;letter-spacing:.02em;color:var(--text);font-weight:700;padding:6px}
+.bud-tbl tr.sec td:first-child{background:rgba(28,40,31,0.10);color:var(--text);font-weight:700}
 .bud-tbl tr.tot td:first-child{background:var(--bg3)}
 .bud-tbl tr.wf-hire td:first-child{color:var(--amber);padding-left:14px;background:var(--bg3)}
 .bud-tbl tr.wf-backfill td:first-child{color:var(--text2);padding-left:14px;background:var(--bg3)}
@@ -1096,14 +1096,16 @@ function plGlSectionLines(sec) {
     Object.entries(rr.byDept[dept] || {}).forEach(([t, v]) => { types[t] = (types[t] || 0) + v; });
   });
   const out = [];
+  let sbc = null;
   Object.keys(types).sort().forEach(t => {
     if (PL_GL_PLANNED_ELSEWHERE.has(t)) return;
     if (t === PL_GL_SBC_TYPE) {
-      out.push({ k: `gl_${sec.key}_sbc`, label: 'Stock-based compensation', from: 'gl_sbc', runRate: types[t], glType: t });
+      sbc = { k: `gl_${sec.key}_sbc`, label: 'Stock-based compensation', from: 'gl_sbc', runRate: types[t], glType: t };
       return;
     }
     out.push({ k: `gl_${sec.key}_${plLineSlug(t)}`, label: t, from: 'flat', flatMonthly: types[t], glType: t });
   });
+  if (sbc) out.push(sbc);
   return out;
 }
 
@@ -1129,8 +1131,8 @@ function plGlLoadedSum(sec, glType, months) {
 
 const PL_PAY_LINES = [
   { k: 'wages', label: 'Salaries & wages', from: 'hc_wages' },
-  { k: 'benefits', label: 'Employee benefits', from: 'hc_benefits' },
   { k: 'bonus', label: 'Bonus', from: 'hc_bonus' },
+  { k: 'benefits', label: 'Employee benefits', from: 'hc_benefits' },
   { k: 'severance', label: 'Severance / RIF', from: 'hc_severance' },
 ];
 const PL_PAY_SHARE_LINES = PL_PAY_LINES.map(l => ({ ...l, from: `${l.from}_share` }));
@@ -5363,7 +5365,7 @@ function quarterCtxCell(q, row) {
 function buildTableHeaders(opts) {
   const lineW = (opts && opts.lineWidth) || 220;
   const yy = String(BUDGET_YEAR).slice(2);
-  let h = `<th class="line-h" style="width:${lineW}px;min-width:${lineW}px"><span class="hc-mo">Line</span></th>`;
+  let h = `<th class="line-h" style="width:${lineW}px;min-width:${lineW}px"></th>`;
   for (const q of CTX_QUARTERS) {
     const fc = q.source === 'forecast';
     h += `<th class="${fc ? 'fc-h' : 'act-h'}"><span class="hc-mo">${q.key}</span><span class="hc-tag">${fc ? 'Fcst' : 'Act'}</span></th>`;
