@@ -2,7 +2,7 @@
 
 **Status:** Starter — settled routes only. Expand as feeds are verified.  
 **Rule:** Board / Reporting / Commentary read the **DW**. Engines may formula, then **write DW**.  
-**Last updated:** 2026-12-16.
+**Last updated:** 2026-12-28.
 
 Full field catalog: [FIELDS.md](./FIELDS.md) (also starter).  
 Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
@@ -26,7 +26,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 |---|---|---|---|
 | Actual GL detail (customer / demo load) | `gl_actuals` (Actual) | Financial statements, cash flow, cash forecast, Management P&L, MD&A, Board, marketing **spend** | Primary actuals source. Same classification every month. A vendor-payment file, a cash-flow CSV, or a recognition schedule does not replace the GL for one month. |
 | Forecast / Budget GL detail | `gl_actuals` and/or `forecast_gl_detail` (as loaded/synced) | Drilldown / engines | Scenario-tagged; not a substitute for Actual books |
-| ARR / MRR movements | Opportunities and the subscription book. The waterfall is the compiled schedule | Board ARR, commentary, Forecast/Budget bridges | Show the schedule only when each movement equals the matching deals and the ending equals the contracts open that day. A smoothed or gap-filled waterfall is not the source. Trace: New Business is new logo only. Winback is Reactivation. First-year expansion is Expansion. First-year contraction is Contraction. No-start is Churn. A bucket whose customer rows do not foot stays a gap (D19). Do not split new-logo rows to force the tie. |
+| ARR / MRR movements | Opportunities and the subscription book. The waterfall is the compiled schedule | Board ARR, commentary, Forecast/Budget bridges, saved versions | Show the schedule only when each movement equals the matching deals and the ending equals the contracts open that day. A smoothed or gap-filled waterfall is not the source. Trace: New Business is new logo only. Winback is Reactivation. First-year expansion is Expansion. First-year contraction is Contraction. No-start is Churn. The same lines apply to actual, forecast, and budget months, and to a saved version. GRR and NRR stay on Customer Success. A bucket whose customer rows do not foot stays a gap (D19). Do not split new-logo rows to force the tie. |
 | Marketing volumes (funnel, MQLs, channels) | Marketing / funnel tables | GTM, commentary volumes | **Volumes only** — dollars from GL 6300–6340 |
 | Vendor usage meters | Vendor usage marts | CoR bottom-up where metered | Display when loaded; don’t invent usage |
 | Customer / product usage (ARR labels, usage revenue, and cost of revenue) | `actual_product_usage`: period × customer × product × meter. Qty, contracted qty, rates, commit, overage, nullable unit cost. No per-user events. | Revenue facts rung after G6. ARR dollars stay on the waterfall. | See OPEN_ITEMS **F8** |
@@ -46,8 +46,8 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 | Engine | Writes | Board reads |
 |---|---|---|
 | Close / GL load | Actual GL rows. Schedules are not written here. | Yes — primary Actual path. Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped. |
-| Forecast engine | Forecast scenario tables / GL lines for **open months** | Yes — after write to DW. Must also generate commission-related outputs from bookings/pipeline/quotas (**F2** in OPEN_ITEMS) |
-| Budget engine | Budget scenario tables including commission schedule + deferred roll-forward | Yes — after write to DW |
+| Forecast engine | Forecast scenario tables / GL lines for **open months**. A saved version stores that copy’s statements, waterfall, and opportunities. | Yes — after approval and promote. Show in engine does not write the warehouse. Overview charts read the version on screen. Must also generate commission-related outputs from bookings/pipeline/quotas (**F2** in OPEN_ITEMS) |
+| Budget engine | Budget scenario tables including commission schedule + deferred roll-forward. A saved version stores that copy’s plan. | Yes — after approval and promote. Show in engine does not write the warehouse. Overview charts read the version on screen, including plan MQLs. |
 
 ---
 
