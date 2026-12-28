@@ -37,6 +37,30 @@ The executive discussion is one comparison. The opening is one paragraph. Each s
 
 Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.
 
+## ARR movement lines
+
+Every surface uses the same lines, every month, including a new forecast year:
+
+| Line | What belongs there |
+|---|---|
+| New Business | New logo only |
+| Expansion | Customer Success expansion and first-year expansion |
+| Reactivation | Customer Success reactivation and winback |
+| Contraction | Customer Success contraction and first-year contraction |
+| Churn | Customer Success churn and no-start |
+
+GRR and NRR stay on the Customer Success book. A saved forecast version shows these same lines. An older draft that stored Customer Success reactivation only is read back onto these lines from that version’s own opportunities. Ending ARR on that version stays the ending saved on it.
+
+## Forecast and budget versions
+
+Show in engine opens that saved copy on the screen. It does not load the warehouse. The board, reporting, and commentary keep reading the forecast or budget already in use until that version is approved and promoted. Save writes that version only. Save on an approved version clears the approval. Promote requires approval. More than one version for the same year can be approved. The latest approval date does not become the book in use.
+
+The overview charts in the forecast engine and the budget engine show the version on screen. Current-year ARR, statements, cash, marketing, MQLs, and headcount follow that version. Closed forecast months stay actuals. Prior years stay loaded history. Budget overview MQLs are the plan MQLs, including a typed channel count.
+
+## Documentation on a consistency fix
+
+When a fix changes how a line, a version, or a comparison is supposed to work, the same pass updates `PRINCIPLES.md`, `DECISIONS.md`, and `data/DATA_MAP.md`. The operating rule is written down before the pull request.
+
 ---
 
 ## Principles
@@ -72,6 +96,9 @@ Import only saves the files or loads data. Table Update is the step that builds 
 | P27 | **Our goal is standardization. Not making things work with new sources and pasting over old ones. We need to find the key/core data that we can run our platform on.** We cannot switch sources on a monthly basis, pull from another location to make one of our tabs work. |
 | P28 | **One source, the same fields, every month.** Headcount actuals are the payroll register: the people, every closed month. Budget headcount is the budget employee file and the budget headcount plan. Forecast headcount is the forecast employee file and the forecast headcount plan. Payroll dollars are the GL, every month. A column that is filled for one month is not a source for that column. |
 | P29 | **If it is not what we want, we do not build it and we do not suggest it.** The chart, the table, and the sentence are one comparison. When they are not, stop and name the comparison. A pull request is only for a result we would stand behind in review. |
+| P30 | **ARR movement lines are the same on every surface and every saved version.** New Business is new logo. Winback is Reactivation. First-year expansion is Expansion. First-year contraction is Contraction. No-start is Churn. GRR and NRR stay on Customer Success. |
+| P31 | **Show in engine opens that saved version on the screen only.** The board keeps the book already in use until approval and promote. Overview charts follow the version on screen. |
+| P32 | **A consistency fix updates the living docs in the same pass.** The operating rule goes in `PRINCIPLES.md`, `DECISIONS.md`, and `data/DATA_MAP.md`. |
 
 ---
 
@@ -100,6 +127,9 @@ Import only saves the files or loads data. Table Update is the step that builds 
 | G19 | Restate a fact in a second commentary section, or in a second dollar format | One section, one subject, one voice. |
 | G20 | Use a file because one month on it is complete, and leave the other months blank or fill them from somewhere else | The source has to carry the same fields every month. Headcount actuals stay on the payroll register. Payroll dollars stay on the GL. A month missing those fields is a missing load in `OPEN_ITEMS.md`. |
 | G21 | Build or suggest a comparison we would not want to review | Stop. Name the comparison first. The people chart is one labor walk from budget to actual (`OPEN_ITEMS.md` D24). Do not put a different walk in the pull request and then decide it was the wrong one. |
+| G22 | Park winback in New Business, or show Reactivation from Customer Success reactivation only | Use the movement lines in P30 on the board, both engines, and every saved version. |
+| G23 | Let a saved version, or an overview chart, read a different book than the one on screen | Show that version’s own plan and statements. Leave the warehouse book in use until promote. |
+| G24 | Fix a line or a version rule and leave the living docs on the old reading | Write the operating rule into `PRINCIPLES.md`, `DECISIONS.md`, and `data/DATA_MAP.md` in the same pass. |
 
 ---
 
