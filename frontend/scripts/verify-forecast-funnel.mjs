@@ -23,6 +23,10 @@ check("overview MQLs follow the plan on screen",
 check("overview headcount follows the headcount plan on screen",
   html.includes("hcPlan[p].headsTotal")
   && !html.includes("Overview headcount is the Forecast roster"));
+check("saved forecast versions put winback on Reactivation",
+  html.includes("function fcSavedArrMovements(")
+  && html.includes("Winback is Reactivation on every saved version")
+  && html.includes("fcIndexSavedForecast(tables, levers)"));
 for (const name of ["FC_GTM_ASSUMED_CPL", "FC_GTM_DEFAULT_ACV", "FC_GTM_DEFAULT_MQL_OPP", "FC_GTM_PIPE_COV", "oppClose",
   "defaultCpl", "updateFcGtmRate", "funnel required"]) {
   check(`no ${name}`, !html.includes(name));
