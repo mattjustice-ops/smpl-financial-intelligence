@@ -993,12 +993,13 @@ function fcApplyPlanOverlayIS(is,p){
 function getDisplayIS(p){
   var draftIs=fcOpenDraftRow(p,'is');
   if(draftIs){
+    draftIs=fcRestoreDraftRevenueSplit(p,draftIs);
     var draftCfs=getDisplayCFS(p);
     var draftBase=enrichForecastIS(fcApplyPlanOverlayIS(draftIs,p));
     return tieIsNiToCfs(fcApplyFinancingIS(draftBase,p),draftCfs);
   }
   var savedIs=fcScreenStmt(p,'is');
-  if(savedIs) return enrichForecastIS(savedIs);
+  if(savedIs) return enrichForecastIS(fcRestoreDraftRevenueSplit(p,savedIs));
   var cfs=getDisplayCFS(p);
   var wh=getOutlookIS(p);
   var base=wh?enrichForecastIS(fcApplyPlanOverlayIS(wh,p)):null;
@@ -1354,22 +1355,49 @@ function fcPctLabel(v) {
  * non-recurring = implementation & onboarding. Rows from before the split carry svc_rev only,
  * which was implementation.
  */
+function fcRowHasRevenueSplit(r) {
+  return !!(r && (r.sub_rev != null || r.rec_svc_rev != null || r.impl_rev != null || r.svc_rev != null));
+}
 function fcRowImpl(r) {
   if (!r) return 0;
+  if (r._revenueSplitMissing) return null;
   if (r.impl_rev != null) return Number(r.impl_rev) || 0;
   if (r.rec_svc_rev != null) return (Number(r.svc_rev) || 0) - (Number(r.rec_svc_rev) || 0);
   return Number(r.svc_rev) || 0;
 }
 function fcRowRecSvc(r) {
   if (!r) return 0;
+  if (r._revenueSplitMissing) return null;
   if (r.rec_svc_rev != null) return Number(r.rec_svc_rev) || 0;
   if (r.impl_rev != null) return (Number(r.svc_rev) || 0) - (Number(r.impl_rev) || 0);
   return 0;
 }
 function fcRowSub(r) {
   if (!r) return 0;
+  if (r._revenueSplitMissing) return null;
   if (r.sub_rev != null) return Number(r.sub_rev) || 0;
   return (Number(r.revenue) || 0) - fcRowImpl(r) - fcRowRecSvc(r);
+}
+/** A saved forecast row that stored only total revenue. Rebuild the split from this draft's forecast rules when those lines foot to the saved total. */
+function fcRestoreDraftRevenueSplit(p, is) {
+  if (!is || fcRowHasRevenueSplit(is) || !isForecastPeriod(p)) return is;
+  var bridge = typeof fcRevenueBridge === 'function' ? fcRevenueBridge()[p] : null;
+  var sub = bridge && bridge.sub != null ? Number(bridge.sub) : null;
+  if (sub == null || typeof fcRecSvcPct !== 'function' || typeof fcImplRevenue !== 'function') {
+    return Object.assign({}, is, { _revenueSplitMissing: true });
+  }
+  var rec = sub * fcRecSvcPct(p);
+  var impl = Number(fcImplRevenue(p)) || 0;
+  var built = sub + rec + impl;
+  var saved = Number(is.revenue) || 0;
+  if (Math.abs(built - saved) > 1) return Object.assign({}, is, { _revenueSplitMissing: true });
+  return Object.assign({}, is, {
+    sub_rev: sub,
+    rec_svc_rev: rec,
+    impl_rev: impl,
+    svc_rev: rec + impl,
+    revenue: saved,
+  });
 }
 
 /** Recurring services % of subscription edits by forecast month; a month without an edit inherits the latest earlier edit. */
@@ -7209,7 +7237,7 @@ function renderIS(area){
       tag:originTag('Services','revenue',{scrollTo:'rev-row-sub',title:'Open subscription on the Services tab'}) + fcSourceTag('sub_rev','Subscription Revenue')},
     {lbl:'Recurring Services',compute:fcRowRecSvc,indent:true,id:'is-row-rsvc',
       tag:originTag('Services','revenue',{scrollTo:'rev-row-rsvc',title:'Open recurring services on the Services tab'}) + fcSourceTag('rec_svc_rev','Recurring Services')},
-    {lbl:'Recurring Revenue',compute:r=>fcRowSub(r)+fcRowRecSvc(r),type:'sub',id:'is-row-recurring'},
+    {lbl:'Recurring Revenue',compute:r=>{var sub=fcRowSub(r),rec=fcRowRecSvc(r);return sub==null||rec==null?null:sub+rec;},type:'sub',id:'is-row-recurring'},
     {lbl:'Implementation & Onboarding',compute:fcRowImpl,indent:true,id:'is-row-impl',
       tag:originTag('Services','revenue',{scrollTo:'rev-row-impl',title:'Open implementation on the Services tab'}) + fcSourceTag('impl_rev','Implementation & Onboarding')},
     {lbl:'Non-recurring Revenue',compute:fcRowImpl,type:'sub'},
@@ -7265,6 +7293,10 @@ function renderIS(area){
     return sumFyRow(r);
   }
 
+  const splitMissing=allP.filter(p=>p>getCloseMonth() && getIS(p) && getIS(p)._revenueSplitMissing);
+  const splitNote=splitMissing.length
+    ? `<div class="hc-banner" style="border-left-color:var(--amber)">The saved forecast did not store subscription, recurring services, and implementation for ${splitMissing.join(', ')}, and the forecast build does not equal the saved revenue. Those lines stay blank. Total revenue is the saved amount.</div>`
+    : '';
   const stmtTable=buildStmtTable(allP,cfg,rows,getIS,{
     fyTotal:true,
     getFyTotal:getIsFyTotal
@@ -7292,6 +7324,7 @@ function renderIS(area){
           <div class="ts-stmt-title">Income Statement</div>
           ${tieBadge}
         </div>
+        ${splitNote}
         ${stmtTable}
       </div>
     </div>`;
@@ -10204,7 +10237,9 @@ function buildForecastTableRows(res, lv, vid, orgId, asOf){
   return{
     forecast_mrr_waterfall:rowsFor(r=>r.arr&&Object.assign({beginning_arr:n(r.arr.arr_bop)},arrMoves(r.arr),
       {gross_retention_rate:n(r.arr.grr),net_dollar_retention_rate:n(r.arr.nrr)})),
-    forecast_income_statement:rowsFor(r=>{const i=r.is;return i&&{revenue:n(i.revenue),cost_of_revenue:n(i.cogs),
+    forecast_income_statement:rowsFor(r=>{const i=r.is;return i&&{revenue:n(i.revenue),
+      subscription_revenue:n(fcRowSub(i)),recurring_services_revenue:n(fcRowRecSvc(i)),implementation_revenue:n(fcRowImpl(i)),
+      cost_of_revenue:n(i.cogs),
       gross_profit:n(i.gross_profit),sales_and_marketing:n(i.sm),research_and_development:n(i.rd),
       general_and_administrative:n(i.ga),ebitda:n(i.ebitda),depreciation_and_amortization:n(i.da),
       interest_expense:n(i.interest),tax_expense:n(i.tax),net_income:n(i.net_income)};}),
@@ -10702,7 +10737,11 @@ function fcIndexSavedForecast(tables, levers){
   }
   (tables.forecast_income_statement || []).forEach(function(r){
     put(r.period, 'is', {
-      revenue: fcNum(r.revenue), cogs: fcNum(r.cost_of_revenue), gross_profit: fcNum(r.gross_profit),
+      revenue: fcNum(r.revenue),
+      sub_rev: fcNum(r.subscription_revenue != null ? r.subscription_revenue : r.sub_rev),
+      rec_svc_rev: fcNum(r.recurring_services_revenue != null ? r.recurring_services_revenue : r.rec_svc_rev),
+      impl_rev: fcNum(r.implementation_revenue != null ? r.implementation_revenue : r.impl_rev),
+      cogs: fcNum(r.cost_of_revenue), gross_profit: fcNum(r.gross_profit),
       sm: fcNum(r.sales_and_marketing), rd: fcNum(r.research_and_development), ga: fcNum(r.general_and_administrative),
       ebitda: fcNum(r.ebitda), da: fcNum(r.depreciation_and_amortization), interest: fcNum(r.interest_expense),
       tax: fcNum(r.tax_expense), net_income: fcNum(r.net_income), ni: fcNum(r.net_income),

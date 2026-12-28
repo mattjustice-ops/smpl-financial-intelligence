@@ -77,6 +77,7 @@ Plan Assurance pace checks on the forecast overview compare the monthly average 
 | P28 | **One source, the same fields, every month.** Headcount actuals are the payroll register: the people, every closed month. Budget headcount is the budget employee file and the budget headcount plan. Forecast headcount is the forecast employee file and the forecast headcount plan. Payroll dollars are the GL, every month. A column that is filled for one month is not a source for that column. |
 | P29 | **If it is not what we want, we do not build it and we do not suggest it.** The chart, the table, and the sentence are one comparison. When they are not, stop and name the comparison. A pull request is only for a result we would stand behind in review. |
 | P33 | **A P&L team row is one department and one account.** Engineering and Product stay separate even when the account name is the same. Each department is its own block, with that department's labor total, discretionary total, and department total. The group totals stay at the bottom. A forecast edit stays on the row that was edited. The forecast cell is millions. |
+| P34 | **A saved forecast income statement keeps subscription, recurring services, and implementation.** Total revenue is those three lines. A saved row that stored only the total does not put that total on subscription. The open draft rebuilds the three lines from that version's forecast rules when they equal the saved total. If they do not, the split stays blank and the gap is shown. |
 
 ---
 
