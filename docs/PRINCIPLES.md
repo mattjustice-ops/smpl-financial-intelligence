@@ -79,6 +79,7 @@ Plan Assurance pace checks on the forecast overview compare the monthly average 
 | P33 | **A P&L team row is one department and one account.** Engineering and Product stay separate even when the account name is the same. Each department is its own block, with that department's labor total, discretionary total, and department total. The group totals stay at the bottom. Labor rows start with base salaries and wages. Employee benefits and 401(k) sit together. Stock-based compensation is last. A forecast edit stays on the row that was edited. The forecast cell is millions. A forecast discretionary cell stays editable when that month has no GL amount. The cell starts at zero until a value is entered. |
 | P34 | **A saved forecast income statement keeps subscription, recurring services, and implementation.** Total revenue is those three lines. A saved row that stored only the total does not put that total on subscription. The open draft rebuilds the three lines from that version's forecast rules when they equal the saved total. If they do not, the split stays blank and the gap is shown. |
 | P35 | **A line label links to where the assumption was built. The number opens the records for that month.** Subscription, recurring services, and implementation keep the Services or rate link. Cost of revenue, S&M, R&D, and G&A do not carry a Source tag. Click the amount for the month you want. |
+| P36 | **Approving a saved forecast or budget writes that version's reporting copy.** The copy is named `Forecast:<id>` or `Budget:<id>`. The board can open it. The book in use stays until that version is loaded into the warehouse. Approve does not treat the copy name as a scenario. |
 
 ---
 
@@ -110,6 +111,7 @@ Plan Assurance pace checks on the forecast overview compare the monthly average 
 | G22 | Park winback in New Business, or show Reactivation from Customer Success reactivation only | Use the movement lines in P30 on the board, both engines, and every saved version. |
 | G23 | Let a saved version, or an overview chart, read a different book than the one on screen | Show that version’s own plan and statements. Leave the warehouse book in use until promote. |
 | G24 | Fix a line or a version rule and leave the living docs on the old reading | Write the operating rule into `PRINCIPLES.md`, `DECISIONS.md`, and `data/DATA_MAP.md` in the same pass. |
+| G25 | Treat `Forecast:<id>` or `Budget:<id>` as a scenario name when writing the approved copy | Read that copy as its own ledger version. `Actual`, `Forecast`, and `Budget` stay the scenario names. |
 
 ---
 

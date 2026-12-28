@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.services.reporting.engine_ledger import ledger_rows
+from app.services.reporting.engine_ledger import _existing_balances, ledger_rows
 from app.services.reporting.gl_balance_sheet import build_balance_sheet_and_cash_flow
 
 
@@ -75,3 +75,45 @@ def test_promoted_journals_match_the_engine_and_use_the_capex_debit():
     assert cf["capital_expenditures"] == pytest.approx(-12)
     assert cf["depreciation_and_amortization"] == pytest.approx(5)
     assert cf["cash_check"] == pytest.approx(0)
+
+
+def test_approved_version_copy_reads_its_own_ledger(monkeypatch):
+    import uuid
+
+    seen: dict[str, str] = {}
+
+    def fake_bs(_db, _org, version):
+        seen["bs"] = version
+        return []
+
+    def fake_pl(_db, _org, version):
+        seen["pl"] = version
+        return []
+
+    monkeypatch.setattr("app.services.reporting.gl_balance_sheet.fetch_gl_bs_rows", fake_bs)
+    monkeypatch.setattr("app.services.reporting.gl_income_statement.fetch_gl_pl_rows", fake_pl)
+    copy = "Forecast:11111111-1111-1111-1111-111111111111"
+    assert _existing_balances(None, uuid.uuid4(), copy) == {}
+    assert seen == {"bs": copy, "pl": copy}
+
+    seen.clear()
+    budget_copy = "Budget:22222222-2222-2222-2222-222222222222"
+    assert _existing_balances(None, uuid.uuid4(), budget_copy) == {}
+    assert seen == {"bs": budget_copy, "pl": budget_copy}
+
+
+def test_live_forecast_balances_still_use_the_scenario_name(monkeypatch):
+    import uuid
+
+    called: dict[str, str] = {}
+
+    def fake_scenario(_db, _org, scenario):
+        called["scenario"] = scenario
+        return {"2026-09": {"cash": 1.0}}, {}
+
+    monkeypatch.setattr(
+        "app.services.reporting.engine_ledger.gl_balance_sheet_and_cash_flow_by_period",
+        fake_scenario,
+    )
+    assert _existing_balances(None, uuid.uuid4(), "Forecast") == {"2026-09": {"cash": 1.0}}
+    assert called["scenario"] == "forecast"
