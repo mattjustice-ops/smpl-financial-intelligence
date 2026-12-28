@@ -288,10 +288,10 @@ def post_engine_ledger(
     months = [p for p in sorted(balance) if p in income]
     if not months:
         return 0
-    opening_scenario = "forecast" if version == "Budget" else "actual"
+    opening_scenario = "forecast" if str(version).startswith("Budget") else "actual"
     built, _flow = gl_balance_sheet_and_cash_flow_by_period(session, organization_id, opening_scenario)
     opening_month = _prior_month(months[0])
-    if opening_month not in built and version == "Budget":
+    if opening_month not in built and str(version).startswith("Budget"):
         built, _flow = gl_balance_sheet_and_cash_flow_by_period(session, organization_id, "actual")
     if opening_month not in built:
         raise ValueError(f"No {opening_month} balance sheet to start the {version} ledger from.")

@@ -20,6 +20,7 @@ class BudgetVersionOut(BaseModel):
     levers: dict[str, Any] | None = None
     table_manifest: list[str] | None = None
     promoted_at: datetime | None = None
+    approved_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 

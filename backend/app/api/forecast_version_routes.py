@@ -12,6 +12,7 @@ from app.db.session import get_db
 from app.schemas.forecast_version import ForecastDraftCreate, ForecastPromoteResponse, ForecastVersionOut
 from app.services.forecast_export_book import load_forecast_export_book
 from app.services.forecast_version_service import (
+    approve_forecast_version,
     delete_forecast_version,
     get_forecast_version,
     list_forecast_versions,
@@ -95,6 +96,16 @@ def delete_version(
     """Remove a saved forecast copy. Does not change the forecast loaded in the warehouse."""
     name = delete_forecast_version(db, organization_id, version_id)
     return {"deleted": name}
+
+
+@forecast_versions_router.post("/{version_id}/approve", response_model=ForecastVersionOut)
+def approve_version(
+    organization_id: uuid.UUID,
+    version_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> ForecastVersionOut:
+    version = approve_forecast_version(db, organization_id, version_id)
+    return ForecastVersionOut.model_validate(version)
 
 
 @forecast_versions_router.post("/{version_id}/promote", response_model=ForecastPromoteResponse)

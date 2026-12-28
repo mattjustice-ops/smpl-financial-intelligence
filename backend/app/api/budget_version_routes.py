@@ -17,6 +17,7 @@ from app.schemas.budget_version import (
     BudgetWorkingPlanPut,
 )
 from app.services.budget_version_service import (
+    approve_budget_version,
     list_budget_versions,
     promote_budget_version,
     save_budget_draft,
@@ -82,6 +83,16 @@ def create_or_update_budget_draft(
         tables=body.tables,
         version_id=body.version_id,
     )
+    return BudgetVersionOut.model_validate(version)
+
+
+@budget_versions_router.post("/{version_id}/approve", response_model=BudgetVersionOut)
+def approve_version(
+    organization_id: uuid.UUID,
+    version_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> BudgetVersionOut:
+    version = approve_budget_version(db, organization_id, version_id)
     return BudgetVersionOut.model_validate(version)
 
 

@@ -357,6 +357,10 @@ def test_promotion_keeps_versions_and_supersedes_only_the_same_year(orm_session,
     }
     fy28 = _draft(db, org, "FY2028 Plan", year=2028, tables=tables_28)
 
+    for row in (fy27_a, fy28, fy27_b):
+        row.approved_at = row.created_at
+        db.add(row)
+    db.commit()
     bvs.promote_budget_version(db, org.id, fy27_a.id)
     bvs.promote_budget_version(db, org.id, fy28.id)
     bvs.promote_budget_version(db, org.id, fy27_b.id)
@@ -372,6 +376,9 @@ def test_rejection_says_how_to_fix_and_writes_nothing(orm_session, monkeypatch) 
     tables = _valid_tables()
     _rf(tables, "2027-04")["current_portion"] = "0"
     draft = _draft(db, org, "Broken", tables=tables)
+    draft.approved_at = draft.created_at
+    db.add(draft)
+    db.commit()
     with pytest.raises(HTTPException) as exc:
         bvs.promote_budget_version(db, org.id, draft.id)
     assert exc.value.status_code == 422

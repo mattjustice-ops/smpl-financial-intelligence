@@ -44,7 +44,10 @@ def list_budget_versions(db: Session, organization_id: uuid.UUID) -> list[Budget
         db.scalars(
             select(BudgetVersion)
             .where(BudgetVersion.organization_id == organization_id)
-            .order_by(BudgetVersion.created_at.desc())
+            .order_by(
+                BudgetVersion.approved_at.desc().nulls_last(),
+                BudgetVersion.updated_at.desc(),
+            )
         ).all()
     )
 
@@ -82,26 +85,33 @@ def get_active_budget_version(db: Session, org: Organization) -> BudgetVersion |
 
 
 def budget_compare_choices(db: Session, org: Organization) -> list[dict[str, Any]]:
-    """Versions a screen can compare. The loaded book is first. Drafts are not included."""
+    """Versions reporting can open. Approved versions first. The book in use stays on the list."""
     active = get_active_budget_version(db, org)
     present = ledger_version_names(db, org.id)
     choices: list[dict[str, Any]] = []
     if active is None or "Budget:loaded" in present:
-        choices.append({"id": "loaded", "name": "Budget", "in_use": active is None})
+        choices.append({"id": "loaded", "name": "Budget", "in_use": active is None, "approved": True})
     rows = db.scalars(
         select(BudgetVersion)
-        .where(
-            BudgetVersion.organization_id == org.id,
-            BudgetVersion.promoted_at.is_not(None),
+        .where(BudgetVersion.organization_id == org.id)
+        .order_by(
+            BudgetVersion.approved_at.desc().nulls_last(),
+            BudgetVersion.promoted_at.desc().nulls_last(),
         )
-        .order_by(BudgetVersion.promoted_at.desc())
     ).all()
     for row in rows:
         in_use = bool(active and active.id == row.id)
-        if in_use or f"Budget:{row.id}" in present:
-            choices.append({"id": str(row.id), "name": row.version_name, "in_use": in_use})
+        approved = row.approved_at is not None
+        readable = in_use or f"Budget:{row.id}" in present
+        if readable and (approved or in_use):
+            choices.append({
+                "id": str(row.id),
+                "name": row.version_name,
+                "in_use": in_use,
+                "approved": approved,
+            })
     if not choices:
-        choices.append({"id": "loaded", "name": "Budget", "in_use": True})
+        choices.append({"id": "loaded", "name": "Budget", "in_use": True, "approved": True})
     return choices
 
 
@@ -139,6 +149,7 @@ def save_budget_draft(
         version = get_budget_version(db, organization_id, version_id)
         if version.status == "final":
             raise HTTPException(status_code=409, detail="Cannot edit a final budget version.")
+        version.approved_at = None
     else:
         version = BudgetVersion(
             organization_id=organization_id,
@@ -174,6 +185,8 @@ def promote_budget_version(
 
     if version.status == "final":
         raise HTTPException(status_code=409, detail="Version is already final.")
+    if version.approved_at is None:
+        raise HTTPException(status_code=409, detail="Approve this budget version before promoting it.")
 
     tables_payload = _extract_tables_from_version(version)
     if not tables_payload:
@@ -242,6 +255,56 @@ def promote_budget_version(
 
     org.active_budget_version_id = version.id
     db.add(org)
+    db.commit()
+    db.refresh(version)
+    from app.services.reporting.outlook_cache import forget_outlook
+
+    forget_outlook(organization_id)
+    return version
+
+
+def approve_budget_version(
+    db: Session,
+    organization_id: uuid.UUID,
+    version_id: uuid.UUID,
+) -> BudgetVersion:
+    """Mark a saved budget approved and write the copy reporting reads. The book in use stays."""
+    require_org_promoter(db, organization_id)
+    get_organization_or_404(db, organization_id)
+    version = get_budget_version(db, organization_id, version_id)
+    tables_payload = _extract_tables_from_version(version)
+    if not tables_payload:
+        raise HTTPException(
+            status_code=400,
+            detail="No budget table data on this version. Save the draft before approving it.",
+        )
+    failures = budget_promotion_failures(tables_payload, version.budget_year)
+    if failures:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "The budget tables don't tie, so this version was not approved.",
+                "failures": failures,
+            },
+        )
+    promote_budget_tables(
+        db,
+        organization_id,
+        tables=tables_payload,
+        budget_version_id=version.id,
+        as_of_period=version.as_of_period,
+    )
+    post_engine_ledger(
+        db,
+        organization_id,
+        f"Budget:{version.id}",
+        tables_payload,
+        income_table="budget_income_statement",
+        balance_table="budget_balance_sheet",
+        cash_flow_table="budget_cash_flow_statement",
+    )
+    version.approved_at = datetime.now(timezone.utc)
+    db.add(version)
     db.commit()
     db.refresh(version)
     from app.services.reporting.outlook_cache import forget_outlook

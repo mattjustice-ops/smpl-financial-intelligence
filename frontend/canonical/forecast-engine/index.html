@@ -500,7 +500,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
-<script src="/shared/smpl-outlook.js?v=46"></script>
+<script src="/shared/smpl-outlook.js?v=47"></script>
 <script src="/shared/source-trace.js?v=3"></script>
 <script src="/shared/smpl-provenance.js?v=7"></script>
 <script src="/shared/smpl-pipeline.js?v=5"></script>
@@ -10401,7 +10401,22 @@ window.fcExportForecastVersion = async function(id) {
   alert('The forecast export is downloading (' + n + ' files). Import that zip when you want it back in the warehouse.');
 };
 
+window.fcApproveForecastVersion = async function(id) {
+  let orgId = null;
+  try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
+  if (!orgId) { alert('Sign in to approve a forecast version.'); return; }
+  const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + '/approve?organization_id=' + encodeURIComponent(orgId), {
+    method: 'POST', credentials: 'include',
+  });
+  if (!res.ok) { alert('Could not approve that forecast.\n\n' + (await res.text())); return; }
+  if (typeof showTab === 'function') showTab('versions', null);
+};
 window.fcLoadForecastVersion = async function(id, opts) {
+  const known = (window._fcSavedVersions || []).find(function(row){ return String(row.id) === String(id); });
+  if (known && !known.approved_at) {
+    alert('Approve this forecast version before loading it into the warehouse.');
+    return;
+  }
   opts = opts || {};
   if (!opts.confirmed && !confirm('Load this saved forecast into the warehouse? The board, reporting, and this screen will read it.')) return;
   const orgId = await fcForecastOrgId();
@@ -10449,9 +10464,9 @@ window.importForecastExport = async function(input) {
   });
   if (!draftRes.ok) { alert('Import did not save.\n\n' + forecastPromoteErrorText(await draftRes.text())); return; }
   const draft = await draftRes.json();
-  const loadNow = confirm('Imported "' + draft.version_name + '" as a draft. Load it into the warehouse now? The board and reporting will read it.');
-  if (!loadNow) { if (typeof showTab === 'function') showTab('versions', null); return; }
-  await window.fcLoadForecastVersion(draft.id, { confirmed: true });
+  alert('Imported "' + draft.version_name + '" as a draft. Approve it on Versions, then load it into the warehouse. The board still reads the forecast already in use.');
+  if (typeof showTab === 'function') showTab('versions', null);
+  return;
 };
 
 /** Saved versions come from the server (GET /forecast/versions); save / promote is window.saveVersion. */
@@ -10495,17 +10510,25 @@ async function fcLoadVersionList(){
   const when=t=>t?new Date(t).toLocaleString():'';
   const pct=v=>v==null?'—':Math.round(v*100)+'%';
   const active=window.SMPL_ACTIVE_FORECAST&&window.SMPL_ACTIVE_FORECAST.id;
-  show(list.map(v=>{
+  const ordered=list.slice().sort(function(a,b){
+    const aa=a.approved_at?1:0, bb=b.approved_at?1:0;
+    if (aa!==bb) return bb-aa;
+    return String(b.updated_at||b.created_at||'').localeCompare(String(a.updated_at||a.created_at||''));
+  });
+  show(ordered.map(v=>{
     const lv=v.levers||{};
     const inUse=active&&String(active)===String(v.id);
     const showing=window._fcScreenVersion&&String(window._fcScreenVersion.id)===String(v.id);
     const badge=inUse?'badge-final':v.status==='final'?'badge-final':v.status==='superseded'?'badge-super':'badge-draft';
     const label=inUse?'In use':v.status==='final'?'\u2713 Final':v.status==='superseded'?'Superseded':'Draft';
+    const approval=v.approved_at?'Approved':'Unapproved';
+    const approve=v.approved_at?'':`<button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcApproveForecastVersion('${v.id}')">Approve</button>`;
     const load=inUse?'':`<button type="button" class="act-btn success" style="font-size:10px;padding:4px 10px" onclick="fcLoadForecastVersion('${v.id}')">Load into warehouse</button>`;
     const remove=inUse?'':`<button type="button" class="act-btn" style="font-size:10px;padding:4px 10px;color:var(--red)" onclick="fcDeleteForecastVersion('${v.id}')">Delete</button>`;
     return `<div class="ver-row${showing?' is-showing':''}"><div style="flex:1;min-width:0">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="ver-name">${esc(v.version_name)}</span><span class="badge ${badge}">${label}</span>
+        <span class="badge ${v.approved_at?'badge-final':'badge-draft'}">${approval}</span>
         ${showing?'<span class="badge badge-draft">Showing</span>':''}
         <span style="font-size:9.5px;color:var(--text3)">as of ${esc(v.as_of_period)}</span>
       </div>
@@ -10514,6 +10537,7 @@ async function fcLoadVersionList(){
     <div class="ver-actions">
       <button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" data-fc-show="${v.id}" onclick="fcShowForecastVersion('${v.id}')">${showing?'Showing':'Show in engine'}</button>
       <button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcExportForecastVersion('${v.id}')">Export</button>
+      ${approve}
       ${load}
       ${remove}
     </div></div>`;
@@ -11089,14 +11113,9 @@ if(getCloseMonth()) updLabels();
         const n = downloadForecastZip(tables, vid, name, { id: draft.id, status: 'draft', as_of_period: asOf, horizon: hz });
         fileNote = '\n\nForecast_' + vid + '.zip is downloading (' + n + ' files).';
       }
-      const promoteRes=await fetch('/api/v1/forecast/versions/'+draft.id+'/promote?organization_id='+encodeURIComponent(orgId),{
-        method:'POST',credentials:'include'
-      });
-      if(!promoteRes.ok){
-        alert('Saved as a draft named "'+name+'". The warehouse load did not finish, so the board is still on the previous forecast.\n\n'+forecastPromoteError(await promoteRes.text())+fileNote+'\n\nOpen Versions to export it again or load it into the warehouse.');
-        if(typeof showTab==='function') showTab('versions',null);
-        return;
-      }
+      alert('Saved "'+name+'". Approve it on Versions, then load it into the warehouse. The board still reads the forecast already in use.'+fileNote);
+      if(typeof showTab==='function') showTab('versions',null);
+      return;
     }
     // Assess the forecast exactly as saved, before hydrate reloads warehouse data.
     let paNote = '';
