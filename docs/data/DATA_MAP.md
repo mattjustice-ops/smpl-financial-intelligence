@@ -39,6 +39,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 | Cash bridge / CFS mapping | GL classifications. The cash forecast and the cash flow statement use the same lines | Board cash, cash forecast, tie-outs | A payment is a debit to 2000 and a credit to 1000. The vendor-payment file is not the test of what was paid (D15). Financing on the cash tab is the financing classification on the statement, every month (D12–D14, D17). Tax is the loaded 7200 / 2300 pair (D1, D18). **No** Other-operating auto-plug. A zero on the cash tab when the statement has the activity is an open item, not a typed amount. |
 | Close month setting | `organizations.close_month` | All modules | = loaded Actual close (demo July 2026) |
 | Commentary grains / freeze packs | Close insight / freeze artifacts | Board Why, MD&A | Evidence-only; other-accounts foots. One section, one subject, one dollar voice (P26). ARR movements are not restated under revenue. |
+| Statement line records | Ledger, pipeline, or the assumption tab that built the line | Board, Forecast engine, Budget engine | Click the amount for that month to open the records. A label link goes to where the assumption was built. A Source tag on the line label is not the path. |
 
 ---
 
