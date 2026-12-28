@@ -491,7 +491,7 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
-<script src="/shared/smpl-outlook.js?v=46"></script>
+<script src="/shared/smpl-outlook.js?v=47"></script>
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
@@ -13551,8 +13551,8 @@ window.saveBudgetVersion = async function(status, opts) {
   const name = openDraft ? openDraft.name : promptUniqueBudgetVersionName(status);
   if (!name) return;
   if (status === 'final') {
-    const gaps = budgetCommissionPromoteGaps();
-    if (gaps && !confirm(gaps + '\n\nPromote anyway?')) return;
+    alert('Save the budget, approve it on this list, then promote it. The board still reads the budget already in use.');
+    status = 'draft';
   }
   const snap = budgetVersionSnapshot();
   const vid = openDraft ? openDraft.id : ('B' + Date.now());
@@ -13626,13 +13626,27 @@ window.saveBudgetVersion = async function(status, opts) {
   showTab('promote');
 };
 
+window.approveBudgetVersion = async function(serverId) {
+  if (!window.SMPLOutlook || typeof window.SMPLOutlook.resolveOrgId !== 'function') return;
+  const orgId = await window.SMPLOutlook.resolveOrgId({ waitForParent: true });
+  if (!orgId) { alert('Sign in to approve a budget version.'); return; }
+  const res = await fetch('/api/v1/budget/versions/' + serverId + '/approve?organization_id=' + encodeURIComponent(orgId), {
+    method: 'POST', credentials: 'include',
+  });
+  if (!res.ok) { alert('Could not approve that budget.\n\n' + formatPromoteRejection(await res.text())); return; }
+  showTab('promote');
+};
+
 window.promoteBudgetVersion = async function(id) {
   const v = budgetVersions.find(x => x.id === id);
   if (!v || !confirm(`Promote "${v.name}" to FINAL? It replaces the current FY${v.budget_year || BUDGET_YEAR} final in reporting; earlier versions stay saved.`)) return;
   if (!v.serverId) {
-    if (!confirm(`"${v.name}" was never saved to the warehouse, so its tables weren't kept. Promoting it loads the plan as it is now under this name. Continue?`)) return;
-    const gaps = budgetCommissionPromoteGaps();
-    if (gaps && !confirm(gaps + '\n\nPromote anyway?')) return;
+    alert('Save this budget, approve it, then promote it. The board still reads the budget already in use.');
+    return;
+  }
+  if (!v.approved_at) {
+    alert('Approve this budget version before promoting it.');
+    return;
   }
   const priorFinals = budgetVersions.filter(x => x !== v && x.status === 'final' && (x.budget_year == null || x.budget_year === (v.budget_year || BUDGET_YEAR)));
   const priorStatus = v.status;
@@ -13745,8 +13759,19 @@ async function loadServerBudgetDrafts() {
   const res = await fetch('/api/v1/budget/versions?organization_id=' + encodeURIComponent(orgId), { credentials: 'include' });
   if (!res.ok) return;
   const list = await res.json();
+  const byId = {};
+  (Array.isArray(list) ? list : []).forEach(v => { byId[String(v.id)] = v; });
+  budgetVersions.forEach(v => {
+    const row = v.serverId && byId[String(v.serverId)];
+    if (row) v.approved_at = row.approved_at || null;
+  });
+  persistBudgetVersions();
   const known = new Set(budgetVersions.map(v => v.serverId).filter(Boolean).map(String));
-  const extra = (Array.isArray(list) ? list : []).filter(v => !known.has(String(v.id)));
+  const extra = (Array.isArray(list) ? list : []).filter(v => !known.has(String(v.id))).sort((a, b) => {
+    const aa = a.approved_at ? 1 : 0, bb = b.approved_at ? 1 : 0;
+    if (aa !== bb) return bb - aa;
+    return String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''));
+  });
   if (!extra.length) { host.innerHTML = ''; return; }
   const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   host.innerHTML = extra.map(v => `<div class="ver-row">
@@ -13754,11 +13779,13 @@ async function loadServerBudgetDrafts() {
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="ver-name">${esc(v.version_name)}</span>
         <span class="badge ${v.status === 'final' ? 'badge-final' : v.status === 'superseded' ? 'badge-super' : 'badge-draft'}">${v.status === 'final' ? '✓ Final' : v.status === 'superseded' ? 'Superseded' : 'Draft'}</span>
+        <span class="badge ${v.approved_at ? 'badge-final' : 'badge-draft'}">${v.approved_at ? 'Approved' : 'Unapproved'}</span>
       </div>
       <div class="ver-meta">Saved on the server${v.budget_year ? ' · FY' + v.budget_year : ''}</div>
     </div>
     <div style="display:flex;flex-direction:column;gap:4px;margin-left:8px">
       <button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="showSavedBudgetVersion('${v.id}')">Show in engine</button>
+      ${v.approved_at ? '' : `<button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="approveBudgetVersion('${v.id}')">Approve</button>`}
     </div>
   </div>`).join('');
 }
@@ -13782,7 +13809,7 @@ function renderPromote() {
   const snap = budgetVersionSnapshot();
   return `<div>
     <div class="slide-title">Promote to Final</div>
-    <div class="slide-sub">Draft → Final lifecycle. Several drafts can stay open. Showing one puts only that draft on the screen. Save updates writes that draft and leaves the others as they were saved. Promoting one writes the FY${BUDGET_YEAR} general ledger the Board reads.</div>
+    <div class="slide-sub">Draft → Final lifecycle. Several drafts can stay open. Showing one puts only that draft on the screen. Save updates writes that draft and leaves the others as they were saved. Approve a saved version before promoting it. Promoting one writes the FY${BUDGET_YEAR} general ledger the Board reads.</div>
     <div class="ctx-banner">
       <strong>Current plan:</strong>
       Dec ARR ${fmtM(snap.dec_arr)} ·
@@ -13802,11 +13829,12 @@ function renderPromote() {
     </div>
     ${budgetVersions.length === 0
       ? `<div style="padding:30px;text-align:center;color:var(--text3);font-size:13px">No versions saved yet.<br>Save a draft to iterate, or promote to final when the FY${BUDGET_YEAR} budget is ready for reporting.</div>`
-      : `<div id="budgetVersionRows">${budgetVersions.map(v => `<div class="ver-row">
+      : `<div id="budgetVersionRows">${budgetVersions.slice().sort((a, b) => (b.approved_at ? 1 : 0) - (a.approved_at ? 1 : 0)).map(v => `<div class="ver-row">
         <div style="flex:1;min-width:0">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="ver-name">${String(v.name).replace(/</g, '&lt;')}</span>
             <span class="badge ${v.status === 'final' ? 'badge-final' : v.status === 'superseded' ? 'badge-super' : 'badge-draft'}">${v.status === 'final' ? '✓ Final' : v.status === 'superseded' ? 'Superseded' : 'Draft'}</span>
+            <span class="badge ${v.approved_at ? 'badge-final' : 'badge-draft'}">${v.approved_at ? 'Approved' : 'Unapproved'}</span>
             <span style="font-size:9.5px;padding:2px 7px;border-radius:10px;background:var(--bg2);border:0.5px solid var(--border);color:var(--text3)">FY${v.budget_year || BUDGET_YEAR}</span>
           </div>
           <div class="ver-meta">${v.ts} · net new ${fmtM(v.fy_nn)} · revenue ${fmtM(v.fy_rev)}</div>
@@ -13818,6 +13846,7 @@ function renderPromote() {
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;margin-left:8px">
           ${v.serverId ? `<button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="showSavedBudgetVersion('${v.serverId}')">Show in engine</button>` : ''}
+          ${v.serverId && !v.approved_at ? `<button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="approveBudgetVersion('${v.serverId}')">Approve</button>` : ''}
           ${v.status !== 'final' ? `<button class="act-btn success" style="font-size:10px;padding:4px 10px" onclick="promoteBudgetVersion('${v.id}')">↑ Promote</button>` : ''}
           <button class="act-btn" style="font-size:10px;padding:4px 10px" onclick="downloadBudgetVersionCSVs('${v.id}')">↓ CSVs</button>
           ${v.status !== 'final' ? `<button class="act-btn" style="font-size:10px;padding:4px 10px;color:var(--red)" onclick="deleteBudgetVersion('${v.id}')">✕</button>` : ''}

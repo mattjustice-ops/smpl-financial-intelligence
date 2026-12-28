@@ -43,7 +43,10 @@ def list_forecast_versions(db: Session, organization_id: uuid.UUID) -> list[Fore
         db.scalars(
             select(ForecastVersion)
             .where(ForecastVersion.organization_id == organization_id)
-            .order_by(ForecastVersion.created_at.desc())
+            .order_by(
+                ForecastVersion.approved_at.desc().nulls_last(),
+                ForecastVersion.updated_at.desc(),
+            )
         ).all()
     )
 
@@ -81,26 +84,33 @@ def get_active_forecast_version(db: Session, org: Organization) -> ForecastVersi
 
 
 def forecast_compare_choices(db: Session, org: Organization) -> list[dict[str, Any]]:
-    """Versions a screen can compare. The loaded book is first. Drafts are not included."""
+    """Versions reporting can open. Approved versions first. The book in use stays on the list."""
     active = get_active_forecast_version(db, org)
     present = ledger_version_names(db, org.id)
     choices: list[dict[str, Any]] = []
     if active is None or "Forecast:loaded" in present:
-        choices.append({"id": "loaded", "name": "Forecast", "in_use": active is None})
+        choices.append({"id": "loaded", "name": "Forecast", "in_use": active is None, "approved": True})
     rows = db.scalars(
         select(ForecastVersion)
-        .where(
-            ForecastVersion.organization_id == org.id,
-            ForecastVersion.promoted_at.is_not(None),
+        .where(ForecastVersion.organization_id == org.id)
+        .order_by(
+            ForecastVersion.approved_at.desc().nulls_last(),
+            ForecastVersion.promoted_at.desc().nulls_last(),
         )
-        .order_by(ForecastVersion.promoted_at.desc())
     ).all()
     for row in rows:
         in_use = bool(active and active.id == row.id)
-        if in_use or f"Forecast:{row.id}" in present:
-            choices.append({"id": str(row.id), "name": row.version_name, "in_use": in_use})
+        approved = row.approved_at is not None
+        readable = in_use or f"Forecast:{row.id}" in present
+        if readable and (approved or in_use):
+            choices.append({
+                "id": str(row.id),
+                "name": row.version_name,
+                "in_use": in_use,
+                "approved": approved,
+            })
     if not choices:
-        choices.append({"id": "loaded", "name": "Forecast", "in_use": True})
+        choices.append({"id": "loaded", "name": "Forecast", "in_use": True, "approved": True})
     return choices
 
 
@@ -137,6 +147,7 @@ def save_forecast_draft(
         version = get_forecast_version(db, organization_id, version_id)
         if version.status == "final":
             raise HTTPException(status_code=409, detail="Cannot edit a final forecast version.")
+        version.approved_at = None
     else:
         version = ForecastVersion(
             organization_id=organization_id,
@@ -173,6 +184,8 @@ def promote_forecast_version(
 
     if version.status == "final":
         raise HTTPException(status_code=409, detail="Version is already final.")
+    if version.approved_at is None:
+        raise HTTPException(status_code=409, detail="Approve this forecast version before promoting it.")
 
     tables_payload = _extract_tables_from_version(version)
     if not tables_payload:
@@ -228,6 +241,47 @@ def promote_forecast_version(
     db.add(org)
     db.commit()
     db.refresh(version)
+    return version
+
+
+def approve_forecast_version(
+    db: Session,
+    organization_id: uuid.UUID,
+    version_id: uuid.UUID,
+) -> ForecastVersion:
+    """Mark a saved forecast approved and write the copy reporting reads. The book in use stays."""
+    require_org_promoter(db, organization_id)
+    get_organization_or_404(db, organization_id, module="forecast_engine")
+    version = get_forecast_version(db, organization_id, version_id)
+    tables_payload = _extract_tables_from_version(version)
+    if not tables_payload:
+        raise HTTPException(
+            status_code=400,
+            detail="No forecast table data on this version. Save the draft before approving it.",
+        )
+    promote_forecast_tables(
+        db,
+        organization_id,
+        tables=tables_payload,
+        forecast_version_id=version.id,
+        as_of_period=version.as_of_period,
+    )
+    post_engine_ledger(
+        db,
+        organization_id,
+        f"Forecast:{version.id}",
+        tables_payload,
+        income_table="forecast_income_statement",
+        balance_table="forecast_balance_sheet",
+        cash_flow_table="forecast_cash_flow_statement",
+    )
+    version.approved_at = datetime.now(timezone.utc)
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    from app.services.reporting.outlook_cache import forget_outlook
+
+    forget_outlook(organization_id)
     return version
 
 

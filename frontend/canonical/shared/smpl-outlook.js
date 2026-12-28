@@ -776,7 +776,8 @@
     list.forEach(function (choice) {
       var opt = document.createElement("option");
       opt.value = choice.id;
-      opt.textContent = choice.in_use ? choice.name + " · in use" : choice.name;
+      var mark = choice.approved === false ? " · Unapproved" : " · Approved";
+      opt.textContent = choice.name + mark + (choice.in_use ? " · in use" : "");
       sel.appendChild(opt);
     });
     var known = list.some(function (choice) { return choice.id === selected; });

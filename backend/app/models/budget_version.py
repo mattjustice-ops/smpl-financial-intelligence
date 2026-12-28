@@ -40,6 +40,7 @@ class BudgetVersion(Base):
     results: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     table_manifest: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
     promoted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

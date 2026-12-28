@@ -1,0 +1,213 @@
+"""Approval is the reporting gate for forecast and budget versions."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+import app.services.budget_version_service as bvs
+import app.services.forecast_version_service as fvs
+from app.db.base import Base
+from app.models.budget_version import BudgetVersion
+from app.models.forecast_version import ForecastVersion
+from app.models.organization import Organization
+
+
+@pytest.fixture()
+def db_session():
+    from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
+    from sqlalchemy.ext.compiler import compiles
+
+    @compiles(JSONB, "sqlite")
+    def _compile_jsonb_sqlite(_type, compiler, **kw):  # noqa: ANN001
+        return compiler.visit_JSON(_type, **kw)
+
+    @compiles(PG_UUID, "sqlite")
+    def _compile_uuid_sqlite(_type, compiler, **kw):  # noqa: ANN001
+        return "CHAR(36)"
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[Organization.__table__, ForecastVersion.__table__, BudgetVersion.__table__],
+    )
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close()
+
+
+def _org(db) -> Organization:
+    org = Organization(id=uuid.uuid4(), name="Approve Co", status="active", plan="growth")
+    db.add(org)
+    db.commit()
+    return org
+
+
+def test_forecast_promote_requires_approval(db_session, monkeypatch) -> None:
+    org = _org(db_session)
+    monkeypatch.setattr(fvs, "require_org_promoter", lambda db, oid: (org, None))
+    monkeypatch.setattr(fvs, "get_organization_or_404", lambda db, oid, module=None: org)
+    version = ForecastVersion(
+        organization_id=org.id,
+        version_name="Draft A",
+        status="draft",
+        as_of_period="2026-09",
+        results={"tables": {"forecast_income_statement": [{"period": "2026-10", "revenue": "1"}]}},
+    )
+    db_session.add(version)
+    db_session.commit()
+    with pytest.raises(HTTPException) as exc:
+        fvs.promote_forecast_version(db_session, org.id, version.id)
+    assert exc.value.status_code == 409
+    assert "Approve" in str(exc.value.detail)
+    assert db_session.get(ForecastVersion, version.id).status == "draft"
+    assert org.active_forecast_version_id is None
+
+
+def test_forecast_save_clears_approval(db_session, monkeypatch) -> None:
+    org = _org(db_session)
+    monkeypatch.setattr(fvs, "require_org_promoter", lambda db, oid: (org, None))
+    monkeypatch.setattr(fvs, "get_organization_or_404", lambda db, oid, module=None: org)
+    monkeypatch.setattr(
+        fvs,
+        "resolve_org_reporting_window",
+        lambda db, o, as_of_period=None: ("2026-09", None, None),
+    )
+    version = ForecastVersion(
+        organization_id=org.id,
+        version_name="Draft A",
+        status="draft",
+        as_of_period="2026-09",
+        approved_at=datetime.now(timezone.utc),
+        results={"tables": {"forecast_income_statement": [{"period": "2026-10"}]}},
+    )
+    db_session.add(version)
+    db_session.commit()
+    saved = fvs.save_forecast_draft(
+        db_session,
+        org.id,
+        version_name="Draft A",
+        tables={"forecast_income_statement": [{"period": "2026-10", "revenue": "2"}]},
+        version_id=version.id,
+    )
+    assert saved.approved_at is None
+    assert saved.id == version.id
+
+
+def test_forecast_approve_writes_version_copy_and_leaves_the_book(db_session, monkeypatch) -> None:
+    org = _org(db_session)
+    active_id = uuid.uuid4()
+    org.active_forecast_version_id = active_id
+    db_session.add(org)
+    monkeypatch.setattr(fvs, "require_org_promoter", lambda db, oid: (org, None))
+    monkeypatch.setattr(fvs, "get_organization_or_404", lambda db, oid, module=None: org)
+    calls: dict = {}
+
+    def _tables(db, organization_id, *, tables, forecast_version_id, as_of_period):  # noqa: ANN001
+        calls["tables"] = forecast_version_id
+        return {"forecast_income_statement": 1}
+
+    def _ledger(db, organization_id, version, tables, **kwargs):  # noqa: ANN001
+        calls["ledger"] = version
+        return 1
+
+    monkeypatch.setattr(fvs, "promote_forecast_tables", _tables)
+    monkeypatch.setattr(fvs, "post_engine_ledger", _ledger)
+    monkeypatch.setattr("app.services.reporting.outlook_cache.forget_outlook", lambda oid: None)
+    version = ForecastVersion(
+        organization_id=org.id,
+        version_name="Draft A",
+        status="draft",
+        as_of_period="2026-09",
+        results={"tables": {"forecast_income_statement": [{"period": "2026-10", "revenue": "1"}]}},
+    )
+    db_session.add(version)
+    db_session.commit()
+    approved = fvs.approve_forecast_version(db_session, org.id, version.id)
+    assert approved.approved_at is not None
+    assert approved.status == "draft"
+    assert calls["tables"] == version.id
+    assert calls["ledger"] == f"Forecast:{version.id}"
+    assert db_session.get(Organization, org.id).active_forecast_version_id == active_id
+
+
+def test_budget_save_clears_approval_and_promote_requires_it(db_session, monkeypatch) -> None:
+    org = _org(db_session)
+    monkeypatch.setattr(bvs, "require_org_promoter", lambda db, oid: (org, None))
+    monkeypatch.setattr(bvs, "get_organization_or_404", lambda db, oid: org)
+    monkeypatch.setattr(
+        bvs,
+        "resolve_org_reporting_window",
+        lambda db, o, as_of_period=None: ("2026-09", None, None),
+    )
+    tables = {"budget_income_statement": [{"period": "2027-01", "revenue": "1"}]}
+    saved = bvs.save_budget_draft(
+        db_session, org.id, version_name="FY2027 Board", budget_year=2027, tables=tables
+    )
+    saved.approved_at = datetime.now(timezone.utc)
+    db_session.add(saved)
+    db_session.commit()
+    again = bvs.save_budget_draft(
+        db_session,
+        org.id,
+        version_name="FY2027 Board",
+        budget_year=2027,
+        tables=tables,
+        version_id=saved.id,
+    )
+    assert again.approved_at is None
+    with pytest.raises(HTTPException) as exc:
+        bvs.promote_budget_version(db_session, org.id, again.id)
+    assert exc.value.status_code == 409
+    assert "Approve" in str(exc.value.detail)
+
+
+def test_compare_choices_keep_approved_and_the_book_in_use(db_session, monkeypatch) -> None:
+    org = _org(db_session)
+    now = datetime.now(timezone.utc)
+    approved = ForecastVersion(
+        id=uuid.uuid4(),
+        organization_id=org.id,
+        version_name="Approved draft",
+        status="draft",
+        as_of_period="2026-09",
+        approved_at=now,
+    )
+    hidden = ForecastVersion(
+        id=uuid.uuid4(),
+        organization_id=org.id,
+        version_name="Unapproved draft",
+        status="draft",
+        as_of_period="2026-09",
+    )
+    in_use = ForecastVersion(
+        id=uuid.uuid4(),
+        organization_id=org.id,
+        version_name="Book in use",
+        status="final",
+        as_of_period="2026-09",
+        promoted_at=now,
+    )
+    org.active_forecast_version_id = in_use.id
+    db_session.add_all([approved, hidden, in_use, org])
+    db_session.commit()
+    monkeypatch.setattr(
+        fvs,
+        "ledger_version_names",
+        lambda db, oid: {f"Forecast:{approved.id}", f"Forecast:{in_use.id}"},
+    )
+    monkeypatch.setattr(fvs, "get_active_forecast_version", lambda db, o: in_use)
+    choices = fvs.forecast_compare_choices(db_session, org)
+    names = [row["name"] for row in choices]
+    assert "Approved draft" in names
+    assert "Book in use" in names
+    assert "Unapproved draft" not in names
+    approved_choice = next(row for row in choices if row["name"] == "Approved draft")
+    assert approved_choice["approved"] is True
+    in_use_choice = next(row for row in choices if row["name"] == "Book in use")
+    assert in_use_choice["in_use"] is True
