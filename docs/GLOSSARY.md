@@ -29,8 +29,8 @@ Terms as used by the platform and principles layer.
 | Forecast P&L account row | One department and one GL account on the forecast engine P&L. Each department is its own block. The forecast cell is millions. |
 | Forecast revenue split | Subscription, recurring services, and implementation on a forecast income statement. Total revenue is those three lines. |
 | Line source | The records behind one amount. Click the number for that month. A label link goes to where the assumption was built. |
-| Approved version | A saved forecast or budget that has been approved. Approve writes the reporting copy `Forecast:<id>` or `Budget:<id>` beside the book in use. The book in use stays until that version is loaded into the warehouse. Load into warehouse replaces the live Forecast months that version writes and leaves those copies. |
-| Engine version on screen | The forecast or budget version last shown or saved in that engine. The engine reopens on that version. The board keeps reading the book in use until Load into warehouse. |
+| Approved version | A saved forecast or budget that has been approved. Approve writes the reporting copy `Forecast:<id>` or `Budget:<id>` beside the versions already in reporting. Load into warehouse keeps that copy as its own warehouse version. Reporting selects which version is on screen. Draft on the versions list means the version is not loaded into the warehouse. |
+| Engine version on screen | The forecast or budget version last shown or saved in that engine. The engine reopens on that version. The board keeps reading the book in use until reporting selects another version. |
 | Close Engine / Table Update / Freeze | Customer close compile → grain/insight packs → month freeze artifacts. |
 | CURRENT.md / spine rung | Only active commentary build goal. |
 | rXX (r60, r64, …) | **Retired** offline demo-rebuild version tags. Prefer org + close month + DW. |

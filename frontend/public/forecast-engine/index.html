@@ -10550,14 +10550,27 @@ window.fcExportForecastVersion = async function(id) {
 };
 
 window.fcApproveForecastVersion = async function(id) {
-  let orgId = null;
-  try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
-  if (!orgId) { alert('Sign in to approve a forecast version.'); return; }
-  const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + '/approve?organization_id=' + encodeURIComponent(orgId), {
-    method: 'POST', credentials: 'include',
+  if (window._fcApproveBusy) return;
+  window._fcApproveBusy = true;
+  const known = (window._fcSavedVersions || []).find(function(row){ return String(row.id) === String(id); });
+  const name = known && known.version_name ? known.version_name : 'this forecast';
+  document.querySelectorAll('[onclick="fcApproveForecastVersion(\'' + id + '\')"]').forEach(function(btn){
+    btn.disabled = true;
+    btn.textContent = 'Approving…';
   });
-  if (!res.ok) { alert('Could not approve that forecast.\n\n' + (await res.text())); return; }
-  if (typeof showTab === 'function') showTab('versions', null);
+  try {
+    let orgId = null;
+    try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
+    if (!orgId) { alert('Sign in to approve a forecast version.'); return; }
+    const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + '/approve?organization_id=' + encodeURIComponent(orgId), {
+      method: 'POST', credentials: 'include',
+    });
+    if (!res.ok) { alert('Could not approve that forecast.\n\n' + (await res.text())); return; }
+    alert('Approved "' + name + '". This version stays saved for review and comparison. The board still reads the forecast already in use. Load into warehouse keeps this version in the warehouse so reporting can select it.');
+    if (typeof showTab === 'function') showTab('versions', null);
+  } finally {
+    window._fcApproveBusy = false;
+  }
 };
 window.fcLoadForecastVersion = async function(id, opts) {
   const known = (window._fcSavedVersions || []).find(function(row){ return String(row.id) === String(id); });
@@ -10566,7 +10579,7 @@ window.fcLoadForecastVersion = async function(id, opts) {
     return;
   }
   opts = opts || {};
-  if (!opts.confirmed && !confirm('Load this saved forecast into the warehouse? The board, reporting, and this screen will read it.')) return;
+  if (!opts.confirmed && !confirm('Load this saved forecast into the warehouse? It stays its own version. Reporting can select it. The forecast already in use stays.')) return;
   const orgId = await fcForecastOrgId();
   if (!orgId) { alert('Sign in to load a forecast into the warehouse.'); return; }
   const res = await fetch('/api/v1/forecast/versions/' + id + '/promote?organization_id=' + encodeURIComponent(orgId), {
@@ -10577,7 +10590,7 @@ window.fcLoadForecastVersion = async function(id, opts) {
     if (typeof showTab === 'function') showTab('versions', null);
     return;
   }
-  alert('Loaded. This is the forecast the board, reporting, and this screen read.');
+  alert('Loaded. Reporting can select this version. The board still reads the forecast already in use.');
   if (typeof window.SMPL_ON_ORG_READY === 'function') window.SMPL_ON_ORG_READY();
   else if (typeof showTab === 'function') showTab('versions', null);
 };
@@ -10667,12 +10680,13 @@ async function fcLoadVersionList(){
     const lv=v.levers||{};
     const inUse=active&&String(active)===String(v.id);
     const showing=window._fcScreenVersion&&String(window._fcScreenVersion.id)===String(v.id);
-    const badge=inUse?'badge-final':v.status==='final'?'badge-final':v.status==='superseded'?'badge-super':'badge-draft';
-    const label=inUse?'In use':v.status==='final'?'\u2713 Final':v.status==='superseded'?'Superseded':'Draft';
+    const loaded=!!v.promoted_at;
+    const badge=inUse?'badge-final':loaded?'badge-final':v.status==='superseded'?'badge-super':'badge-draft';
+    const label=inUse?'In use':loaded?'Loaded':v.status==='superseded'?'Superseded':'Draft';
     const approval=v.approved_at?'Approved':'Unapproved';
     const approve=v.approved_at?'':`<button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcApproveForecastVersion('${v.id}')">Approve</button>`;
-    const load=inUse?'':`<button type="button" class="act-btn success" style="font-size:10px;padding:4px 10px" onclick="fcLoadForecastVersion('${v.id}')">Load into warehouse</button>`;
-    const remove=inUse?'':`<button type="button" class="act-btn" style="font-size:10px;padding:4px 10px;color:var(--red)" onclick="fcDeleteForecastVersion('${v.id}')">Delete</button>`;
+    const load=loaded||inUse?'':`<button type="button" class="act-btn success" style="font-size:10px;padding:4px 10px" onclick="fcLoadForecastVersion('${v.id}')">Load into warehouse</button>`;
+    const remove=loaded||inUse?'':`<button type="button" class="act-btn" style="font-size:10px;padding:4px 10px;color:var(--red)" onclick="fcDeleteForecastVersion('${v.id}')">Delete</button>`;
     return `<div class="ver-row${showing?' is-showing':''}"><div style="flex:1;min-width:0">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="ver-name">${esc(v.version_name)}</span><span class="badge ${badge}">${label}</span>

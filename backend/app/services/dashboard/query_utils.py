@@ -171,11 +171,14 @@ def _forecast_version_predicates(
     return clauses, params
 
 
-def _budget_version_predicates(db: Session, columns: set[str]) -> tuple[list[str], dict[str, Any]]:
-    """Report each budget year's current final version; the loaded (unstamped) Budget for years without one.
+def _budget_version_predicates(
+    db: Session,
+    columns: set[str],
+    organization_id: uuid.UUID,
+) -> tuple[list[str], dict[str, Any]]:
+    """Read the budget book in use. A comparison selection reads only that version.
 
-    Promotion keeps every version's rows so versions can be reviewed and compared later.
-    A comparison selection reads only that version.
+    Load keeps every version's rows. The latest load does not become the reporting book.
     """
     if "budget_version_id" not in columns:
         return [], {}
@@ -186,25 +189,19 @@ def _budget_version_predicates(db: Session, columns: set[str]) -> tuple[list[str
         return ["(budget_version_id is null or trim(cast(budget_version_id as text)) = '')"], {}
     if chosen:
         return ["cast(budget_version_id as text) = :budget_version_id"], {"budget_version_id": chosen}
-    if "period" not in columns or not table_exists(db, "budget_versions"):
-        return [], {}
-    return [
-        """(
-            cast(budget_version_id as text) in (
-                select cast(_bv.id as text) from budget_versions _bv
-                where cast(_bv.organization_id as text) = :organization_id and _bv.status = 'final'
-            )
-            or (
-                (budget_version_id is null or cast(budget_version_id as text) = '')
-                and not exists (
-                    select 1 from budget_versions _bv
-                    where cast(_bv.organization_id as text) = :organization_id
-                      and _bv.status = 'final'
-                      and cast(_bv.budget_year as text) = substr(cast(period as text), 1, 4)
-                )
-            )
-        )"""
-    ], {}
+    if table_exists(db, "organizations"):
+        active = db.execute(
+            text(
+                "select active_budget_version_id from organizations "
+                "where cast(id as text) = :organization_id"
+            ),
+            {"organization_id": str(organization_id)},
+        ).scalar()
+        if active:
+            return ["cast(budget_version_id as text) = :budget_version_id"], {
+                "budget_version_id": str(active)
+            }
+    return ["(budget_version_id is null or trim(cast(budget_version_id as text)) = '')"], {}
 
 
 def fetch_table_rows(db: Session, table_name: str, organization_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -233,7 +230,9 @@ def _fetch_table_rows(db: Session, table_name: str, organization_id: uuid.UUID) 
         if "version" in columns:
             clauses.append(_forecast_row_version_clause(params))
     elif table_name.lower().startswith("budget_"):
-        budget_clauses, budget_params = _budget_version_predicates(db, _table_columns(db, table_name))
+        budget_clauses, budget_params = _budget_version_predicates(
+            db, _table_columns(db, table_name), organization_id
+        )
         clauses.extend(budget_clauses)
         params.update(budget_params)
 

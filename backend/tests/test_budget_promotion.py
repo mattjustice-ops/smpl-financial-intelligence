@@ -209,7 +209,8 @@ def test_promotion_delete_touches_only_its_own_version(sqlite_session) -> None:
     ).scalar() == 3
 
 
-def test_reporting_reads_each_years_final_and_loaded_budget_otherwise(sqlite_session) -> None:
+def test_reporting_reads_the_budget_in_use_until_a_version_is_selected(sqlite_session) -> None:
+    from app.api.deps.request_context import reset_compare_versions, set_compare_versions
     from app.services.dashboard.query_utils import fetch_table_rows
 
     org = uuid.uuid4()
@@ -224,11 +225,14 @@ def test_reporting_reads_each_years_final_and_loaded_budget_otherwise(sqlite_ses
     _insert_bs(sqlite_session, org, draft, "2027-01", 3)
 
     rows = fetch_table_rows(sqlite_session, "budget_balance_sheet", org)
-    assert sorted((r["period"], r["cash"]) for r in rows) == [("2026-12", 26), ("2027-01", 2)]
-
-    sqlite_session.execute(text("update budget_versions set status = 'superseded' where id = :id"), {"id": final})
-    rows = fetch_table_rows(sqlite_session, "budget_balance_sheet", org)
     assert sorted((r["period"], r["cash"]) for r in rows) == [("2026-12", 26), ("2027-01", 99)]
+
+    tokens = set_compare_versions(None, final)
+    try:
+        selected = fetch_table_rows(sqlite_session, "budget_balance_sheet", org)
+    finally:
+        reset_compare_versions(tokens)
+    assert sorted((r["period"], r["cash"]) for r in selected) == [("2027-01", 2)]
 
 
 def _capture_loads(monkeypatch) -> dict[str, dict]:
@@ -366,7 +370,13 @@ def test_promotion_keeps_versions_and_supersedes_only_the_same_year(orm_session,
     bvs.promote_budget_version(db, org.id, fy27_b.id)
 
     statuses = {v.version_name: v.status for v in bvs.list_budget_versions(db, org.id)}
-    assert statuses == {"FY2027 Plan A": "superseded", "FY2027 Plan B": "final", "FY2028 Plan": "final"}
+    assert statuses == {"FY2027 Plan A": "final", "FY2027 Plan B": "final", "FY2028 Plan": "final"}
+    assert {v.version_name: v.promoted_at is not None for v in bvs.list_budget_versions(db, org.id)} == {
+        "FY2027 Plan A": True,
+        "FY2027 Plan B": True,
+        "FY2028 Plan": True,
+    }
+    assert org.active_budget_version_id is None
     assert calls["promoted"] == [fy27_a.id, fy28.id, fy27_b.id]
 
 
