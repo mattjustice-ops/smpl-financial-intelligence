@@ -10997,8 +10997,32 @@ function fcPaintScreenNote(text){
   note.hidden = false;
   note.innerHTML = '<span>' + esc(text) + '</span>' + save + '<button type="button" class="act-btn" onclick="fcShowLoadedForecast()">Show the forecast in use</button>';
 }
+function fcScreenMemoryKey(orgId){
+  return 'smpl.forecastEngine.screen.' + orgId;
+}
+function fcRememberScreen(orgId, versionId){
+  if (!orgId) return;
+  try { localStorage.setItem(fcScreenMemoryKey(orgId), versionId || 'loaded'); } catch (e) { /* private mode */ }
+}
+async function fcRestoreRememberedScreen(){
+  if (window._fcScreenRestored) return;
+  let orgId = null;
+  try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
+  if (!orgId) return;
+  window._fcScreenRestored = true;
+  let remembered = null;
+  try { remembered = localStorage.getItem(fcScreenMemoryKey(orgId)); } catch (e) { remembered = null; }
+  if (!remembered || remembered === 'loaded') return;
+  await fcShowForecastVersion(remembered);
+  if (!window._fcScreenVersion || String(window._fcScreenVersion.id) !== String(remembered)) {
+    fcRememberScreen(orgId, 'loaded');
+  }
+}
 function fcShowLoadedForecast(){
   window._fcScreenVersion = null;
+  if (window.SMPLOutlook && typeof window.SMPLOutlook.resolveOrgId === 'function') {
+    window.SMPLOutlook.resolveOrgId({ waitForParent: true }).then(function(orgId){ fcRememberScreen(orgId, 'loaded'); }).catch(function(){});
+  }
   _fcPlanSeed = null;
   if (window._fcPlanBeforeScreen) {
     fcApplyPlanState(window._fcPlanBeforeScreen);
@@ -11074,6 +11098,7 @@ async function fcShowForecastVersion(id){
       byPeriod: statements ? byPeriod : {},
       statements: statements > 0,
     };
+    fcRememberScreen(orgId, String(id));
     fcRestoreDraftPlan(levers);
     if (packet && packet.horizon && HORIZON[packet.horizon]) {
       hz = packet.horizon;
@@ -11123,6 +11148,9 @@ async function fcDeleteForecastVersion(id){
     if (window._fcScreenVersion && String(window._fcScreenVersion.id) === String(id)) {
       window._fcScreenVersion = null;
     }
+    let remembered = null;
+    try { remembered = localStorage.getItem(fcScreenMemoryKey(orgId)); } catch (e) { remembered = null; }
+    if (remembered === String(id)) fcRememberScreen(orgId, 'loaded');
     fcPaintScreenNote('Deleted "' + name + '". The forecast loaded in the warehouse is unchanged.');
     showTab('versions');
   } catch (err) {
@@ -11190,7 +11218,7 @@ if(getCloseMonth()) updLabels();
           window._fcScreenVersion = null;
           if (typeof fcPaintScreenNote === 'function') fcPaintScreenNote('');
         }
-        if (window._fcScreenVersion && window._fcScreenVersion.status === 'draft') {
+        if (window._fcScreenVersion) {
           if (typeof fcApplyForecastLevers === 'function') fcApplyForecastLevers(window._fcScreenVersion.levers);
           if (typeof fcRestoreDraftPlan === 'function') fcRestoreDraftPlan(window._fcScreenVersion.levers);
           if (typeof fcPinLeverSeedTo === 'function') fcPinLeverSeedTo(window._fcScreenVersion.levers);
@@ -11198,10 +11226,11 @@ if(getCloseMonth()) updLabels();
           fcSeedLevers();
         }
         var paint = function () {
-          if (window._fcScreenVersion && window._fcScreenVersion.status === 'draft') window._fcSnapshotLock = true;
+          if (window._fcScreenVersion) window._fcSnapshotLock = true;
           markScenarioDirty();
           window._fcSnapshotLock = false;
           refresh({ skipDirty: true });
+          if (typeof fcRestoreRememberedScreen === 'function') void fcRestoreRememberedScreen();
           if (window.SMPLProvenance) {
             try {
               window.SMPLProvenance.annotateDom(document);
@@ -11300,6 +11329,7 @@ if(getCloseMonth()) updLabels();
     }
     const draft=await draftRes.json();
     if (savedPacket) fcSavePaBinding(draft.id, savedPacket, orgId);
+    if (draft && draft.id) fcRememberScreen(orgId, String(draft.id));
     if (openDraft) {
       const savedByPeriod = fcIndexSavedForecast(tables, lv);
       window._fcScreenVersion = {
@@ -11356,6 +11386,7 @@ if(getCloseMonth()) updLabels();
   };
   window.SMPL_ON_ORG_READY=function(){
     window._fcDropScreenOnHydrate = true;
+    window._fcScreenRestored = false;
     void smplHydrate();
   };
   window.addEventListener('load',()=>{void smplHydrate();});

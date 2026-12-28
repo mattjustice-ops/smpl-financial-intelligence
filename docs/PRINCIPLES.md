@@ -80,6 +80,7 @@ Plan Assurance pace checks on the forecast overview compare the monthly average 
 | P34 | **A saved forecast income statement keeps subscription, recurring services, and implementation.** Total revenue is those three lines. A saved row that stored only the total does not put that total on subscription. The open draft rebuilds the three lines from that version's forecast rules when they equal the saved total. If they do not, the split stays blank and the gap is shown. |
 | P35 | **A line label links to where the assumption was built. The number opens the records for that month.** Subscription, recurring services, and implementation keep the Services or rate link. Cost of revenue, S&M, R&D, and G&A do not carry a Source tag. Click the amount for the month you want. |
 | P36 | **Approving a saved forecast or budget writes that version's reporting copy.** The copy is named `Forecast:<id>` or `Budget:<id>`. The board can open it. The book in use stays until that version is loaded into the warehouse. Approve does not treat the copy name as a scenario. |
+| P37 | **The forecast engine and the budget engine reopen on the version last shown or saved in that engine.** Showing a version, or saving a draft, keeps that version as the one the engine opens. Show the forecast in use, or Show the company budget, returns the engine to the book in use. The board still reads the book in use until that version is loaded into the warehouse. |
 
 ---
 
@@ -112,6 +113,7 @@ Plan Assurance pace checks on the forecast overview compare the monthly average 
 | G23 | Let a saved version, or an overview chart, read a different book than the one on screen | Show that version’s own plan and statements. Leave the warehouse book in use until promote. |
 | G24 | Fix a line or a version rule and leave the living docs on the old reading | Write the operating rule into `PRINCIPLES.md`, `DECISIONS.md`, and `data/DATA_MAP.md` in the same pass. |
 | G25 | Treat `Forecast:<id>` or `Budget:<id>` as a scenario name when writing the approved copy | Read that copy as its own ledger version. `Actual`, `Forecast`, and `Budget` stay the scenario names. |
+| G26 | Reopen the forecast or budget engine on the warehouse book after a version was shown or saved in that engine | Open the version last shown or saved in that engine. Leave the board on the book in use until Load into warehouse. |
 
 ---
 
