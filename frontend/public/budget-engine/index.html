@@ -4567,7 +4567,7 @@ function recSvcLeverHtml() {
   const max = Math.max(10, Math.ceil(pct * 2));
   const src = STATE.recSvcPctSub != null ? 'edited' : `${BUDGET_YEAR - 1} recurring services ÷ subscription`;
   return `
-      <div class="lever">
+      <div class="lever" id="is-lever-recsvc">
         <div class="lever-row"><span class="lever-lbl">Recurring services % of subscription</span><span class="lever-val" id="v-recsvc">${pct.toFixed(1)}%</span></div>
         <input type="range" min="0" max="${max}" step="0.1" value="${pct.toFixed(1)}" oninput="setRecSvcPct(+this.value)">
         <div style="font-size:9.5px;color:var(--text3);margin-top:4px">${src}</div>
@@ -4583,7 +4583,7 @@ function implLeverHtml() {
   const max = Math.max(10, Math.ceil(pct * 2));
   const src = STATE.implPctNb != null ? 'edited' : `${BUDGET_YEAR - 1} implementation ÷ NB ARR`;
   return `
-      <div class="lever">
+      <div class="lever" id="is-lever-impl">
         <div class="lever-row"><span class="lever-lbl">Implementation % of NB ARR</span><span class="lever-val" id="v-svc">${pct.toFixed(1)}%</span></div>
         <input type="range" min="0" max="${max}" step="0.1" value="${pct.toFixed(1)}" oninput="setImplPct(+this.value)">
         <div style="font-size:9.5px;color:var(--text3);margin-top:4px">${src}</div>
@@ -4659,13 +4659,13 @@ function cogsLeverHtml() {
   const src = STATE.cogsPctRev != null ? 'edited' : `${BUDGET_YEAR - 1} cost of revenue ÷ revenue`;
   if (pct == null) {
     return `
-      <div class="lever">
+      <div class="lever" id="is-lever-cogs">
         <div class="lever-row"><span class="lever-lbl">COGS % of revenue</span><span class="lever-val">not loaded</span></div>
         <div style="font-size:9.5px;color:var(--amber);margin-top:4px">${BUDGET_YEAR - 1} cost of revenue or revenue is not loaded; cost of revenue is not planned</div>
       </div>`;
   }
   return `
-      <div class="lever">
+      <div class="lever" id="is-lever-cogs">
         <div class="lever-row"><span class="lever-lbl">COGS % of revenue</span><span class="lever-val" id="v-cogs">${pct.toFixed(1)}%</span></div>
         <input type="range" min="0" max="${Math.max(40, Math.ceil(pct * 1.5))}" step="0.1" value="${pct.toFixed(1)}" oninput="setCogsPct(+this.value)">
         <div style="font-size:9.5px;color:var(--text3);margin-top:4px">${src}</div>
@@ -7418,13 +7418,13 @@ function renderIS() {
   const rows = [
     { type: 'sec', label: 'Revenue' },
     { k: 'sub', label: 'Subscription Revenue', fKey: 'sub', indent: true, origin: { tab: 'arr', scrollTo: 'rev-bridge', title: 'Open ARR → revenue bridge', chip: 'ARR → Rev bridge' } },
-    { k: 'recSvc', label: 'Recurring Services (Support & TAM)', fKey: 'recSvc', indent: true },
+    { k: 'recSvc', label: 'Recurring Services (Support & TAM)', fKey: 'recSvc', indent: true, origin: { tab: 'is', scrollTo: 'is-lever-recsvc', title: 'Open the recurring services rate', chip: 'rate' } },
     { k: 'recurring', label: 'Recurring Revenue', fKey: 'recurring', sub: true },
-    { k: 'impl', label: 'Implementation & Onboarding', fKey: 'impl', indent: true },
+    { k: 'impl', label: 'Implementation & Onboarding', fKey: 'impl', indent: true, origin: { tab: 'is', scrollTo: 'is-lever-impl', title: 'Open the implementation rate', chip: 'rate' } },
     { k: 'nonrec', label: 'Non-recurring Revenue', fKey: 'impl', sub: true },
     { k: 'revenue', label: 'Total Revenue', fKey: 'revenue', sub: true },
     { type: 'sec', label: 'Cost of Revenue' },
-    { k: 'cogs', label: 'Cost of Revenue', fKey: 'cogs', indent: true },
+    { k: 'cogs', label: 'Cost of Revenue', fKey: 'cogs', indent: true, origin: { tab: 'is', scrollTo: 'is-lever-cogs', title: 'Open the cost of revenue rate', chip: 'rate' } },
     { k: 'gp', label: 'Gross Profit', fKey: 'gp', sub: true },
     { k: 'gm', label: 'Gross Margin %', pct: true, indent: true },
     { type: 'sec', label: 'Operating Expenses' },
