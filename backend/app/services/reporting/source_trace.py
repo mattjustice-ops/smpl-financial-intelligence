@@ -120,6 +120,7 @@ def build_source_trace(
     grain: str,
     account_number: str = "",
     account_name: str = "",
+    department: str = "",
     include_entries: bool = False,
     offset: int = 0,
     deal_type: str = "",
@@ -131,6 +132,7 @@ def build_source_trace(
     grain = (grain or "account").strip() or "account"
     number = str(account_number or "").strip()
     name = str(account_name or "").strip()
+    dept = str(department or "").strip()
     movement = deal_type.strip()
     if movement not in DEAL_TYPES:
         movement = ""
@@ -147,17 +149,12 @@ def build_source_trace(
             note="This month has not closed, so there is no ledger for this line. The forecast amount is the engine's build, not a list of journal entries.",
         )
     if forecast and grain == "account":
-        return _empty(
-            period,
-            grain,
-            forecast=True,
-            note="This month has not closed, so there are no journal entries. Bookings in a forecast month are the opportunities in the pipeline.",
-        )
+        return _forecast_account_trace(db, organization_id, period, number, name, dept)
     deals = _load_deals(db, organization_id, period, closed=not forecast)
     # A balance sheet line is the balance through the month, so its journals run through that month.
     through = grain in BS_GRAINS
     groups = _account_groups(db, organization_id, period, through=through)
-    matched = [row for row in groups if _keeps(row, grain, number, name)]
+    matched = [row for row in groups if _keeps(row, grain, number, name) and _same_department(row, dept)]
     accounts = _merge(matched)
     carried = None
     if grain == "equity" and not number and not name:
@@ -180,7 +177,9 @@ def build_source_trace(
     entries = None
     entry_count = 0
     if len(accounts) == 1 and accounts[0].get("ledger", True):
-        only = accounts[0]
+        only = dict(accounts[0])
+        if dept:
+            only["department"] = dept
         entry_count = only["count"]
         signed = bool(only["revenue"] or only.get("credit"))
         vendors = _vendors(db, organization_id, period, only, revenue=signed, through=through)
@@ -479,6 +478,65 @@ def _account_note(accounts: list[dict[str, Any]], entries: list[dict[str, Any]] 
     return "This account is the line."
 
 
+def _same_department(row: dict[str, Any], department: str) -> bool:
+    if not department:
+        return True
+    return str(row.get("department") or "").strip() == department
+
+
+def _forecast_account_trace(
+    db: Session,
+    organization_id: uuid.UUID,
+    period: str,
+    number: str,
+    name: str,
+    department: str,
+) -> dict[str, Any]:
+    """Forecast ledger rows for one account. An open month has no journal."""
+    groups = _account_groups(db, organization_id, period, version="forecast")
+    matched = [
+        row for row in groups
+        if _keeps(row, "account", number, name) and _same_department(row, department)
+    ]
+    accounts = []
+    for row in matched:
+        dept = str(row.get("department") or "").strip()
+        label = str(row.get("account_name") or "").strip() or "Account"
+        accounts.append(
+            {
+                "number": str(row.get("account_number") or "").strip(),
+                "name": f"{label} · {dept}" if dept else label,
+                "amount": round(float(row.get("amount") or 0.0), 2),
+                "count": int(row.get("count") or 0),
+                "revenue": False,
+                "credit": False,
+                "ledger": False,
+            }
+        )
+    accounts.sort(key=lambda row: (row["name"], row["number"]))
+    note = (
+        "This month has not closed, so there are no journal entries. "
+        "These rows are the forecast ledger for this account."
+        if accounts
+        else "This month has not closed, and the forecast ledger has no row for this account."
+    )
+    return {
+        "period": period,
+        "forecast": True,
+        "grain": "account",
+        "note": note,
+        "accounts": accounts or None,
+        "account_total": round(sum(row["amount"] for row in accounts), 2) if accounts else None,
+        "vendors": None,
+        "vendor_note": "",
+        "entries": None,
+        "entry_count": 0,
+        "entries_available": False,
+        "entry_offset": 0,
+        "bookings": None,
+    }
+
+
 def _keeps(row: dict[str, Any], grain: str, number: str, name: str) -> bool:
     if grain == "account":
         if number:
@@ -750,7 +808,7 @@ def _period_predicate(through: bool) -> str:
 
 
 def _account_groups(
-    db: Session, organization_id: uuid.UUID, period: str, *, through: bool = False
+    db: Session, organization_id: uuid.UUID, period: str, *, through: bool = False, version: str = "actual"
 ) -> list[dict[str, Any]]:
     if not table_exists(db, "gl_actuals"):
         return []
@@ -765,12 +823,12 @@ def _account_groups(
     group = ", ".join(str(index + 1) for index in range(len(present)))
     where = ["organization_id = :org", _period_predicate(through)]
     if "version" in columns:
-        where.append("lower(coalesce(version, '')) = 'actual'")
+        where.append("lower(coalesce(version, '')) = :version")
     if "load_name" in columns:
         where.append(ONE_BOOK_SQL)
     rows = db.execute(
         text(f"select {select} from gl_actuals where {' and '.join(where)} group by {group}"),
-        {"org": str(organization_id), "period": period},
+        {"org": str(organization_id), "period": period, "version": version},
     ).mappings()
     out = []
     for raw in rows:
@@ -784,8 +842,14 @@ def _account_groups(
 
 def _account_clause(account: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if account.get("number"):
-        return "account_number = :account", {"account": account["number"]}
-    return "account_name = :account", {"account": account.get("name") or ""}
+        clause, params = "account_number = :account", {"account": account["number"]}
+    else:
+        clause, params = "account_name = :account", {"account": account.get("name") or ""}
+    department = str(account.get("department") or "").strip()
+    if department:
+        clause += " and department = :department"
+        params["department"] = department
+    return clause, params
 
 
 def _vendors(

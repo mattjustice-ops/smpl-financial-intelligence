@@ -236,6 +236,7 @@
     params.set("grain", opts.grain || "account");
     if (opts.accountNumber) params.set("account_number", opts.accountNumber);
     if (opts.accountName) params.set("account_name", opts.accountName);
+    if (opts.department) params.set("department", opts.department);
     if (opts.dealType) params.set("deal_type", opts.dealType);
     if (opts.dealOffset) params.set("deal_offset", String(opts.dealOffset));
     if (opts.includeEntries) {

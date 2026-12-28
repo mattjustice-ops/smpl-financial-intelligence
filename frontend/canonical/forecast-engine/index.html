@@ -501,7 +501,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
 <script src="/shared/smpl-outlook.js?v=47"></script>
-<script src="/shared/source-trace.js?v=3"></script>
+<script src="/shared/source-trace.js?v=4"></script>
 <script src="/shared/smpl-provenance.js?v=7"></script>
 <script src="/shared/smpl-pipeline.js?v=5"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
@@ -6997,11 +6997,22 @@ function fcPlAttr(s) {
   return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function fcPlSpendInput(key, period, amt, edited) {
-  const title = edited ? 'Edited — replaces the GL amount. Re-enter the GL amount to clear.' : 'Edit $M';
-  return `<input class="hc-hire" style="width:58px;color:var(--amber)${edited ? ';font-weight:700;text-decoration:underline' : ''}" value="${((amt || 0) / 1e6).toFixed(3)}" title="${title}"
+function fcPlSpendInput(key, period, amt, edited, gl) {
+  const parts = fcPlSplitKey(key);
+  const glText = gl == null ? '' : ` Forecast GL ${parts.team} ${parts.account} is $${Math.round(Number(gl) || 0).toLocaleString('en-US')}.`;
+  const title = (edited ? 'Edited — replaces the GL amount. Re-enter the GL amount to clear.' : 'Edit $M.') + glText + ' This cell is millions. 0.880 is $880,000.';
+  return `<input class="hc-hire" style="width:58px;color:var(--amber)${edited ? ';font-weight:700;text-decoration:underline' : ''}" value="${((amt || 0) / 1e6).toFixed(3)}" title="${fcPlAttr(title)}"
     data-key="${fcPlAttr(key)}" onchange="updateFcPlSpend(this.dataset.key,'${period}',this.value)"
     onclick="event.stopPropagation()">`;
+}
+
+function fcPlJs(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+function fcPlAccountSource(period, team, account) {
+  const title = `${team} ${account} ${period}`;
+  return `<button type="button" class="lock-tag lock-link" title="Records behind ${fcPlAttr(title)}" onclick="event.stopPropagation();SMPLSourceTrace.open({period:'${period}',grain:'account',accountName:'${fcPlJs(account)}',department:'${fcPlJs(team)}',title:'${fcPlJs(title)}'})">Source</button>`;
 }
 
 function fcPlMonthHeaders(periods) {
@@ -7047,7 +7058,7 @@ function renderPnL(area) {
 
   let html = `<div class="slide">
     <div class="slide-title">P&amp;L by team · Act + Fcst</div>
-    <div class="slide-sub">Labor follows the Headcount plan. Software, travel, and the other discretionary accounts are the general ledger — edit a forecast month here. Actual months stay the closed ledger. These totals are the Income Statement's S&amp;M, R&amp;D and G&amp;A.</div>
+    <div class="slide-sub">Labor follows the Headcount plan. Software, travel, and the other discretionary accounts are the general ledger — edit a forecast month here, in $M. Each department account is its own row, listed by department, one department and then the next. Actual months stay the closed ledger. Source on a row opens that department and account. These totals are the Income Statement's S&amp;M, R&amp;D and G&amp;A.</div>
     <div class="hc-toolbar">
       ${tabs.map(t => `<button type="button" class="hc-tog${dept === t.key ? ' on' : ''}" onclick="setFcPlDept('${t.key}')">${t.label}</button>`).join('')}
       ${editCount ? `<button type="button" class="hc-tog" onclick="resetFcPlSpend()">Clear ${editCount} account edit${editCount === 1 ? '' : 's'}</button>` : ''}
@@ -7106,53 +7117,63 @@ function renderPnL(area) {
 
   const spec = FC_PL_DEPTS.find(d => d.key === dept);
   const lineKey = spec.line;
-  const laborAcct = {};
-  const discAcct = {};
+  const laborRows = [];
+  const discRows = [];
+  const rowById = {};
   allP.forEach(p => {
     const teams = plAll[p].lines[lineKey].teams;
     Object.keys(teams).forEach(team => {
       if (fcHcMapDept(team) !== dept) return;
       Object.keys(teams[team].accounts).forEach(acct => {
-        const bucket = fcPlIsLabor(acct) ? laborAcct : discAcct;
-        if (!bucket[acct]) bucket[acct] = {};
-        bucket[acct][p] = teams[team].accounts[acct];
+        const id = team + '|' + acct;
+        if (!rowById[id]) {
+          rowById[id] = { team, acct, byP: {} };
+          (fcPlIsLabor(acct) ? laborRows : discRows).push(rowById[id]);
+        }
+        rowById[id].byP[p] = teams[team].accounts[acct];
       });
     });
   });
-  const byFy = bucket => Object.keys(bucket).sort((a, b) => {
-    const sa = allP.reduce((s, p) => s + ((bucket[a][p] && bucket[a][p].amt) || 0), 0);
-    const sb = allP.reduce((s, p) => s + ((bucket[b][p] && bucket[b][p].amt) || 0), 0);
-    return Math.abs(sb) - Math.abs(sa) || a.localeCompare(b);
+  const byAccount = rows => rows.slice().sort((a, b) => a.acct.localeCompare(b.acct));
+  const deptOrder = ((FC_HC_DEPTS.find(d => d.key === dept) || {}).srcDepts || []).slice();
+  const teamsSeen = [];
+  laborRows.concat(discRows).forEach(row => {
+    if (teamsSeen.indexOf(row.team) < 0) teamsSeen.push(row.team);
   });
-  const acctAmt = (bucket, acct, p) => (bucket[acct] && bucket[acct][p] ? bucket[acct][p].amt : 0);
+  teamsSeen.sort((a, b) => {
+    const ia = deptOrder.indexOf(a);
+    const ib = deptOrder.indexOf(b);
+    return (ia < 0 ? deptOrder.length : ia) - (ib < 0 ? deptOrder.length : ib) || a.localeCompare(b);
+  });
+  const rowAmt = (row, p) => (row.byP[p] ? row.byP[p].amt : 0);
+  const rowLabel = row => `${fcPlAttr(row.acct)} · ${fcPlAttr(row.team)} ${fcPlAccountSource(close, row.team, row.acct)}`;
   const fyDept = fySum(p => fcPlDeptTotal(plAll[p], dept));
 
   html += `
     <div class="hc-banner"><strong>${spec.label}</strong> · FY ${fM(fyDept)}.
-      Labor is the loaded payroll, and it moves when Headcount changes. Amber cells are discretionary forecast accounts ($M) — software, travel, and the rest. Actual months are locked.</div>
-    <div class="hc-legend"><i></i> Amber = discretionary forecast account ($M); underlined = edited.</div>
+      Labor is the loaded payroll, and it moves when Headcount changes. Rows are listed by department, one department and then the next. Each department account is its own row. Amber cells are discretionary forecast accounts in $M — 0.880 is $880,000. An actual amount under $1,000 is shown in dollars. Actual months are locked. Source opens that department and account.</div>
+    <div class="hc-legend"><i></i> Amber = discretionary forecast account ($M); underlined = edited. ${originTag('Headcount', 'headcount', { title: 'Open Headcount' })}</div>
     <div class="hc-wrap"><table class="hc-tbl"><thead><tr><th class="line-h">Line</th>${fcPlMonthHeaders(allP)}</tr></thead><tbody>`;
 
-  html += secRow(`Labor ${originTag('Headcount', 'headcount', { title: 'Open Headcount' })}`);
-  byFy(laborAcct).forEach(acct => {
-    html += moneyRow(fcPlAttr(acct), p => acctAmt(laborAcct, acct, p));
-  });
-  html += moneyRow('Headcount plan vs loaded payroll', p => fcPlHcDelta(p)[dept] || 0, 'adj');
-  html += moneyRow('Labor total', p => byFy(laborAcct).reduce((s, acct) => s + acctAmt(laborAcct, acct, p), 0) + (fcPlHcDelta(p)[dept] || 0), 'tot');
-
-  html += secRow('Discretionary');
-  byFy(discAcct).forEach(acct => {
-    html += `<tr><td>${fcPlAttr(acct)}</td>`;
-    allP.forEach(p => {
-      const a = discAcct[acct][p];
-      const editable = a && p > close && plAll[p].source === 'gl';
-      html += editable
-        ? `<td class="fc-c">${fcPlSpendInput(a.key, p, a.amt, a.edited)}</td>`
-        : `<td class="${cellCls(p)}">${fM(a ? a.amt : 0)}</td>`;
+  teamsSeen.forEach(team => {
+    byAccount(laborRows.filter(row => row.team === team)).forEach(row => {
+      html += moneyRow(rowLabel(row), p => rowAmt(row, p));
     });
-    html += `<td class="fy-c">${fM(fySum(p => acctAmt(discAcct, acct, p)))}</td></tr>`;
+    byAccount(discRows.filter(row => row.team === team)).forEach(row => {
+      html += `<tr><td>${rowLabel(row)}</td>`;
+      allP.forEach(p => {
+        const a = row.byP[p];
+        const editable = a && p > close && plAll[p].source === 'gl';
+        html += editable
+          ? `<td class="fc-c">${fcPlSpendInput(a.key, p, a.amt, a.edited, a.gl)} ${fcPlAccountSource(p, row.team, row.acct)}</td>`
+          : `<td class="${cellCls(p)}">${fM(a ? a.amt : 0)}</td>`;
+      });
+      html += `<td class="fy-c">${fM(fySum(p => rowAmt(row, p)))}</td></tr>`;
+    });
   });
-  html += moneyRow('Discretionary total', p => byFy(discAcct).reduce((s, acct) => s + acctAmt(discAcct, acct, p), 0), 'tot');
+  html += moneyRow(`Headcount plan vs loaded payroll ${originTag('Headcount', 'headcount', { title: 'Open Headcount' })}`, p => fcPlHcDelta(p)[dept] || 0, 'adj');
+  html += moneyRow('Labor total', p => laborRows.reduce((s, row) => s + rowAmt(row, p), 0) + (fcPlHcDelta(p)[dept] || 0), 'tot');
+  html += moneyRow('Discretionary total', p => discRows.reduce((s, row) => s + rowAmt(row, p), 0), 'tot');
   html += moneyRow(`${spec.label} total`, p => fcPlDeptTotal(plAll[p], dept), 'tot');
   html += '</tbody></table></div></div>';
   area.innerHTML = html;

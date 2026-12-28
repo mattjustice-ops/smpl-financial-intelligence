@@ -76,9 +76,7 @@ Plan Assurance pace checks on the forecast overview compare the monthly average 
 | P27 | **Our goal is standardization. Not making things work with new sources and pasting over old ones. We need to find the key/core data that we can run our platform on.** We cannot switch sources on a monthly basis, pull from another location to make one of our tabs work. |
 | P28 | **One source, the same fields, every month.** Headcount actuals are the payroll register: the people, every closed month. Budget headcount is the budget employee file and the budget headcount plan. Forecast headcount is the forecast employee file and the forecast headcount plan. Payroll dollars are the GL, every month. A column that is filled for one month is not a source for that column. |
 | P29 | **If it is not what we want, we do not build it and we do not suggest it.** The chart, the table, and the sentence are one comparison. When they are not, stop and name the comparison. A pull request is only for a result we would stand behind in review. |
-| P30 | **ARR movement lines are the same on every surface and every saved version.** New Business is new logo. Winback is Reactivation. First-year expansion is Expansion. First-year contraction is Contraction. No-start is Churn. GRR and NRR stay on Customer Success. |
-| P31 | **Show in engine opens that saved version on the screen only.** The board keeps the book already in use until approval and promote. Overview charts follow the version on screen. |
-| P32 | **A consistency fix updates the living docs in the same pass.** The operating rule goes in `PRINCIPLES.md`, `DECISIONS.md`, and `data/DATA_MAP.md`. |
+| P33 | **A P&L team row is one department and one account.** Engineering and Product stay separate even when the account name is the same. The rows are listed by department, one department and then the next. The row total is those loaded GL amounts. A forecast edit stays on the row that was edited. The forecast cell is millions. Source opens that department and account: the closed ledger for an actual month, and the forecast ledger for an open month. |
 
 ---
 
