@@ -7923,7 +7923,7 @@ function buildYoyCompare() {
       eop: BUD_P.map(p => plan[p].eop), nn: BUD_P.map(p => plan[p].nn), rev: BUD_P.map(p => is[p].revenue),
       hc: BUD_P.map(p => hc[p].headsTotal), ebitda: BUD_P.map(p => is[p].ebitda), cogs: BUD_P.map(p => is[p].cogs),
       opex: BUD_P.map(p => is[p].opex),
-      mkt: BUD_P.map(p => gtm[p].spend), mqls: BUD_P.map(p => gtm[p].mqls), cash: BUD_P.map(p => fy27Cfs[p].ending_cash),
+      mkt: BUD_P.map(p => gtm[p].spend), mqls: BUD_P.map(p => gtm[p].mqlBought), cash: BUD_P.map(p => fy27Cfs[p].ending_cash),
     },
   ];
   years.forEach((y) => { if (y.id !== 'fy27') y.missing = budgetYoyMissing(y); });
@@ -8113,7 +8113,7 @@ function renderOverview() {
   const fyNn = BUD_P.reduce((s, p) => s + plan[p].nn, 0);
   const gtmSized = BUD_P.every(p => gtm[p].mqls != null && gtm[p].rates && gtm[p].rates.cpl != null);
   const fyMkt = gtmSized ? BUD_P.reduce((s, p) => s + gtm[p].spend, 0) : null;
-  const fyMqls = gtmSized ? BUD_P.reduce((s, p) => s + gtm[p].mqls, 0) : null;
+  const fyMqls = BUD_P.every(p => gtm[p].mqlBought != null) ? BUD_P.reduce((s, p) => s + gtm[p].mqlBought, 0) : null;
   const fyPay = BUD_P.reduce((s, p) => s + hc[p].payrollTotal, 0);
   const fyRev = BUD_P.reduce((s, p) => s + is[p].revenue, 0);
   const fyOpex = BUD_P.reduce((s, p) => s + is[p].opex, 0);
@@ -8159,7 +8159,7 @@ function renderOverview() {
       <div class="kpi"><div class="kpi-lbl">FY EBITDA</div><div class="kpi-val" style="color:${fyEbitda>=0?'var(--teal)':'var(--amber)'}">${fmtM(fyEbitda)}</div></div>
       <div class="kpi"><div class="kpi-lbl">FY OpEx</div><div class="kpi-val">${fmtM(fyOpex)}</div></div>
       <div class="kpi"><div class="kpi-lbl">FY marketing</div><div class="kpi-val">${fmtM(fyMkt)}</div>${gtmSized ? '' : '<div style="font-size:9px;color:var(--text3);margin-top:2px">not sized: see GTM flags</div>'}</div>
-      <div class="kpi"><div class="kpi-lbl">FY MQLs</div><div class="kpi-val">${fmtN(fyMqls)}</div>${gtmSized ? '' : '<div style="font-size:9px;color:var(--text3);margin-top:2px">not sized: see GTM flags</div>'}</div>
+      <div class="kpi"><div class="kpi-lbl">FY MQLs</div><div class="kpi-val">${fmtN(fyMqls)}</div>${fyMqls != null ? '' : '<div style="font-size:9px;color:var(--text3);margin-top:2px">not sized: see GTM flags</div>'}</div>
       <div class="kpi"><div class="kpi-lbl">Dec cash</div><div class="kpi-val">${fmtM(endCash)}</div><div style="font-size:9px;color:var(--text3);margin-top:2px">from Cash Flow</div></div>
       <div class="kpi"><div class="kpi-lbl">Opening → Dec HC</div><div class="kpi-val" style="font-size:15px">${fmtN(janHc)} → ${fmtN(hc[BUD_P[11]].headsTotal)}</div></div>
       <div class="kpi"><div class="kpi-lbl">FY payroll</div><div class="kpi-val">${fmtM(fyPay)}</div></div>
@@ -8209,7 +8209,7 @@ function renderOverview() {
       </div>
       <div class="ov-card">
         <div class="ov-card-title">MQLs</div>
-        <div class="ov-card-sub">${grainQ ? 'Quarter total' : 'Monthly'} · funnel required</div>
+        <div class="ov-card-sub">${grainQ ? 'Quarter total' : 'Monthly'} · plan MQLs</div>
         <div class="chart-wrap"><canvas id="ovMqlC"></canvas></div>
       </div>
       <div class="ov-card">
