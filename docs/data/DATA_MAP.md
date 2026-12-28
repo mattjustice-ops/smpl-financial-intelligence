@@ -41,7 +41,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 | Commentary grains / freeze packs | Close insight / freeze artifacts | Board Why, MD&A | Evidence-only; other-accounts foots. One section, one subject, one dollar voice (P26). ARR movements are not restated under revenue. |
 | Statement line records | Ledger, pipeline, or the assumption tab that built the line | Board, Forecast engine, Budget engine | Click the amount for that month to open the records. A label link goes to where the assumption was built. A Source tag on the line label is not the path. |
 | Approved forecast or budget copy | `gl_actuals` and the forecast or budget statement tables, version `Forecast:<id>` or `Budget:<id>` | Board comparison dropdown | Approve writes this copy beside the versions already in reporting. Load into warehouse keeps that copy as its own warehouse version. Reporting selects which version is on screen. The copy is its own ledger version. It is not the live Forecast or Budget scenario. |
-| Engine version on screen | Saved forecast or budget version | Forecast engine, Budget engine | The engine reopens on the version last shown or saved there. The board still reads the book in use until reporting selects another version. |
+| Engine version on screen | Saved forecast or budget version | Forecast engine, Budget engine | The engine reopens on the version last shown or saved there. The forecast engine header names that version. The board still reads the book in use until reporting selects another version. |
 
 ---
 
