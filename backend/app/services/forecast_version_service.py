@@ -266,6 +266,7 @@ def approve_forecast_version(
         tables=tables_payload,
         forecast_version_id=version.id,
         as_of_period=version.as_of_period,
+        row_version=f"Forecast:{version.id}",
     )
     post_engine_ledger(
         db,

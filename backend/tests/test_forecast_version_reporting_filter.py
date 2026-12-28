@@ -294,3 +294,64 @@ def test_promote_strips_actual_rows(db_session) -> None:
     assert rows[0]["version"] == "Forecast"
     assert rows[0]["forecast_version_id"] == str(version_id)
     assert rows[0]["new_arr"] == "20"
+
+
+def test_approved_copy_stays_off_the_loaded_book(db_session) -> None:
+    org_id = uuid.uuid4()
+    approved = uuid.uuid4()
+    db_session.add(Organization(id=org_id, name="Loaded Co", status="active", plan="growth"))
+    db_session.execute(
+        text(
+            """
+            insert into forecast_mrr_waterfall
+            (organization_id, forecast_version_id, version, period, new_arr)
+            values
+            (:org, null, 'Forecast', '2026-10', 10),
+            (:org, :approved, :copy, '2026-10', 40)
+            """
+        ),
+        {"org": str(org_id), "approved": str(approved), "copy": f"Forecast:{approved}"},
+    )
+    db_session.commit()
+
+    rows = fetch_table_rows(db_session, "forecast_mrr_waterfall", org_id)
+    assert len(rows) == 1
+    assert float(rows[0]["new_arr"]) == 10.0
+
+    tokens = set_compare_versions(str(approved), None)
+    try:
+        copy_rows = fetch_table_rows(db_session, "forecast_mrr_waterfall", org_id)
+    finally:
+        reset_compare_versions(tokens)
+    assert len(copy_rows) == 1
+    assert float(copy_rows[0]["new_arr"]) == 40.0
+
+
+def test_approve_writes_the_copy_beside_the_live_forecast(db_session) -> None:
+    org_id = uuid.uuid4()
+    version_id = uuid.uuid4()
+    captured: dict[str, list[dict[str, str]]] = {}
+
+    def _capture(session, organization_id, *, table_name, rows, filename=None, **_kwargs):  # noqa: ANN001
+        captured[table_name] = rows
+        return len(rows)
+
+    import app.services.demo_csv.loader as loader
+
+    original = loader.load_physical_table_rows
+    loader.load_physical_table_rows = _capture  # type: ignore[assignment]
+    try:
+        promote_forecast_tables(
+            db_session,
+            org_id,
+            tables={"forecast_mrr_waterfall": [{"version": "Forecast", "period": "2026-10", "new_arr": "20"}]},
+            forecast_version_id=version_id,
+            as_of_period="2026-09",
+            row_version=f"Forecast:{version_id}",
+        )
+    finally:
+        loader.load_physical_table_rows = original  # type: ignore[assignment]
+
+    rows = captured["forecast_mrr_waterfall"]
+    assert rows[0]["version"] == f"Forecast:{version_id}"
+    assert rows[0]["forecast_version_id"] == str(version_id)

@@ -435,9 +435,9 @@ def _history_version_clauses(
     clauses, version_params = _forecast_version_predicates(db, table, organization_id, columns)
     params.update(version_params)
     if "version" in columns:
-        clauses.append(
-            "(version is null or trim(cast(version as text)) = '' or lower(trim(cast(version as text))) = 'forecast')"
-        )
+        from app.services.dashboard.query_utils import _forecast_row_version_clause
+
+        clauses.append(_forecast_row_version_clause(params))
     return clauses
 
 

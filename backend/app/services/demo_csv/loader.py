@@ -1360,10 +1360,16 @@ def promote_forecast_tables(
     tables: dict[str, list[dict[str, str]]],
     forecast_version_id: uuid.UUID,
     as_of_period: str,
+    row_version: str | None = None,
 ) -> dict[str, int]:
-    """Write promoted forecast rows into physical warehouse tables."""
+    """Write forecast rows into physical warehouse tables.
+
+    Load into warehouse writes the live ``Forecast`` book. Approve writes the
+    reporting copy as ``Forecast:<id>`` so it sits beside the book in use.
+    """
     org_key = str(organization_id)
     version_key = str(forecast_version_id)
+    stored_version = row_version or "Forecast"
     loaded: dict[str, int] = {}
     for table_name, raw_rows in tables.items():
         if table_name not in PROMOTABLE_FORECAST_TABLES:
@@ -1379,7 +1385,7 @@ def promote_forecast_tables(
             row.setdefault("organization_id", org_key)
             row["forecast_version_id"] = version_key
             row.setdefault("as_of_period", as_of_period)
-            row["version"] = "Forecast"
+            row["version"] = stored_version
             rows.append(row)
         if rows:
             loaded[table_name] = load_physical_table_rows(
