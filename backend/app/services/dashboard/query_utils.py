@@ -106,6 +106,21 @@ def preferred_table(db: Session, scenario_name: str, suffix: str, fallback: str 
     return None
 
 
+def _forecast_row_version_clause(params: dict[str, Any]) -> str:
+    """Live Forecast rows, plus the approved copy when that version is selected."""
+    from app.api.deps.request_context import get_compare_forecast_version
+
+    clause = (
+        "(version is null or trim(cast(version as text)) = '' "
+        "or lower(trim(cast(version as text))) = 'forecast'"
+    )
+    chosen = get_compare_forecast_version()
+    if chosen and chosen != "loaded":
+        params["forecast_copy_version"] = f"forecast:{chosen}".lower()
+        clause += " or lower(trim(cast(version as text))) = :forecast_copy_version"
+    return clause + ")"
+
+
 def _forecast_version_predicates(
     db: Session,
     table_name: str,
@@ -132,52 +147,27 @@ def _forecast_version_predicates(
     from app.services.forecast_version_service import resolve_reporting_forecast_version_id
 
     version_id = resolve_reporting_forecast_version_id(db, organization_id)
-    if version_id is not None:
-        params["forecast_version_id"] = str(version_id)
-        # Prefer rows stamped with the reporting version. Unstamped legacy rows are
-        # only used when that version has not been written into the table yet.
-        clauses.append(
-            f"""(
-                cast(forecast_version_id as text) = :forecast_version_id
-                or (
-                    (forecast_version_id is null or cast(forecast_version_id as text) = '')
-                    and not exists (
-                        select 1 from "{table_name}" _fv
-                        where _fv.organization_id = :organization_id
-                          and cast(_fv.forecast_version_id as text) = :forecast_version_id
-                    )
-                )
-            )"""
-        )
+    if version_id is None:
+        # An approved copy is not the book in use. With no loaded final version,
+        # reporting stays on the unstamped Forecast rows.
+        clauses.append("(forecast_version_id is null or trim(cast(forecast_version_id as text)) = '')")
         return clauses, params
-
-    # No final version in registry — still pin to the newest version id present
-    # in this table (by forecast_versions.promoted_at / created_at).
-    newest = db.execute(
-        text(
-            f"""
-            select cast(fv.id as text) as version_id
-            from forecast_versions fv
-            where fv.organization_id = :organization_id
-              and cast(fv.id as text) in (
-                  select distinct cast(forecast_version_id as text)
-                  from "{table_name}"
-                  where organization_id = :organization_id
-                    and forecast_version_id is not null
-                    and cast(forecast_version_id as text) <> ''
-              )
-            order by
-              case when fv.promoted_at is null then 1 else 0 end,
-              fv.promoted_at desc,
-              fv.created_at desc
-            limit 1
-            """
-        ),
-        {"organization_id": str(organization_id)},
-    ).scalar()
-    if newest:
-        params["forecast_version_id"] = str(newest)
-        clauses.append("cast(forecast_version_id as text) = :forecast_version_id")
+    params["forecast_version_id"] = str(version_id)
+    # Prefer rows stamped with the reporting version. Unstamped legacy rows are
+    # only used when that version has not been written into the table yet.
+    clauses.append(
+        f"""(
+            cast(forecast_version_id as text) = :forecast_version_id
+            or (
+                (forecast_version_id is null or cast(forecast_version_id as text) = '')
+                and not exists (
+                    select 1 from "{table_name}" _fv
+                    where _fv.organization_id = :organization_id
+                      and cast(_fv.forecast_version_id as text) = :forecast_version_id
+                )
+            )
+        )"""
+    )
     return clauses, params
 
 
@@ -241,10 +231,7 @@ def _fetch_table_rows(db: Session, table_name: str, organization_id: uuid.UUID) 
         params.update(version_params)
         # Actual-labeled rows in forecast_* tables double Combined MRR/ARR math.
         if "version" in columns:
-            clauses.append(
-                "(version is null or trim(cast(version as text)) = '' "
-                "or lower(trim(cast(version as text))) = 'forecast')"
-            )
+            clauses.append(_forecast_row_version_clause(params))
     elif table_name.lower().startswith("budget_"):
         budget_clauses, budget_params = _budget_version_predicates(db, _table_columns(db, table_name))
         clauses.extend(budget_clauses)
