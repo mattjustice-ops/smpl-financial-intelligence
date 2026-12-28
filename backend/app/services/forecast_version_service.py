@@ -15,6 +15,7 @@ from app.models.forecast_version import ForecastVersion
 from app.models.organization import Organization
 from app.services.auth.service import AuthService
 from app.services.demo_csv.loader import PROMOTABLE_FORECAST_TABLES, promote_forecast_tables
+from app.services.forecast_waterfall_movements import normalize_forecast_waterfall_tables
 from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger, snapshot_gl_version
 from app.services.organizations import get_organization_or_404
 from app.services.reporting.org_reporting_settings import resolve_org_reporting_window
@@ -318,7 +319,8 @@ def stored_forecast_tables(version: ForecastVersion) -> dict[str, list[dict[str,
         if not isinstance(rows, list):
             continue
         out[table_name] = [row for row in rows if isinstance(row, dict)]
-    return out
+    levers = version.levers if isinstance(getattr(version, "levers", None), dict) else None
+    return normalize_forecast_waterfall_tables(out, levers)
 
 
 def _extract_tables_from_version(version: ForecastVersion) -> dict[str, list[dict[str, str]]]:
@@ -326,13 +328,20 @@ def _extract_tables_from_version(version: ForecastVersion) -> dict[str, list[dic
     raw_tables = results.get("tables") if isinstance(results, dict) else None
     if not isinstance(raw_tables, dict):
         return {}
-    out: dict[str, list[dict[str, str]]] = {}
+    out: dict[str, list[dict[str, Any]]] = {}
     for table_name, rows in raw_tables.items():
         if table_name not in PROMOTABLE_FORECAST_TABLES or not isinstance(rows, list):
             continue
-        out[table_name] = [
+        out[table_name] = [row for row in rows if isinstance(row, dict)]
+    levers = version.levers if isinstance(getattr(version, "levers", None), dict) else None
+    normalized = normalize_forecast_waterfall_tables(out, levers)
+    extracted: dict[str, list[dict[str, str]]] = {}
+    for table_name, rows in normalized.items():
+        if table_name not in PROMOTABLE_FORECAST_TABLES:
+            continue
+        extracted[table_name] = [
             {str(k): "" if v is None else str(v) for k, v in row.items()}
             for row in rows
             if isinstance(row, dict)
         ]
-    return out
+    return extracted

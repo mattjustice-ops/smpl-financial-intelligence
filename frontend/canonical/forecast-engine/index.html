@@ -10569,8 +10569,65 @@ function fcScreenStmt(p, kind){
   if (!row || !fcRowHasNumber(row[kind])) return null;
   return row[kind];
 }
-function fcIndexSavedForecast(tables){
+function fcSavedLever(levers, key){
+  if (!levers || levers[key] == null || levers[key] === '') return 1;
+  const n = Number(levers[key]);
+  if (!isFinite(n)) return 1;
+  return n > 2 ? n / 100 : n;
+}
+function fcSavedOpportunityMoves(tables){
   const byPeriod = {};
+  (tables && tables.forecast_opportunities || []).forEach(function(row){
+    const period = fcPeriodKey(row.forecast_period || row.period);
+    const kind = row.opportunity_type;
+    const amount = fcNum(row.weighted_arr);
+    if (!period || amount == null) return;
+    if (kind !== 'New Business' && kind !== 'Expansion' && kind !== 'Reactivation' && kind !== 'Contraction') return;
+    if (!byPeriod[period]) byPeriod[period] = { 'New Business': 0, Expansion: 0, Reactivation: 0, Contraction: 0 };
+    byPeriod[period][kind] += amount;
+  });
+  return byPeriod;
+}
+/** Older drafts stored Customer Success lines. Winback is Reactivation on every saved version. */
+function fcSavedArrMovements(row, moves, levers){
+  const period = fcPeriodKey(row && row.period);
+  const month = period && moves ? moves[period] : null;
+  const saved = {
+    beginning_arr: fcNum(row.beginning_arr),
+    new_business_arr: fcNum(row.new_business_arr),
+    expansion_arr: fcNum(row.expansion_arr),
+    reactivation_arr: fcNum(row.reactivation_arr),
+    contraction_arr: fcNum(row.contraction_arr),
+    churn_arr: fcNum(row.churn_arr),
+    net_new_arr: fcNum(row.net_new_arr),
+    ending_arr: fcNum(row.ending_arr),
+  };
+  if (!month) return saved;
+  const moveNb = month['New Business'] * fcSavedLever(levers, 'nb');
+  const moveExp = month.Expansion * fcSavedLever(levers, 'exp');
+  const moveReact = month.Reactivation;
+  const moveCont = Math.abs(month.Contraction);
+  const close = function(a, b){ return a != null && b != null && Math.abs(a - b) < 1; };
+  if (close(saved.new_business_arr, moveNb) && close(saved.expansion_arr, moveExp) && close(saved.reactivation_arr, moveReact) && close(saved.contraction_arr, moveCont)) {
+    return saved;
+  }
+  const oldDisplay = (saved.reactivation_arr == null || saved.reactivation_arr + 1 < moveReact)
+    || (saved.expansion_arr != null && saved.expansion_arr + 1 < moveExp)
+    || (saved.contraction_arr != null && saved.contraction_arr + 1 < moveCont);
+  if (!oldDisplay || saved.beginning_arr == null || saved.ending_arr == null) return saved;
+  const churn = saved.beginning_arr + moveNb + moveExp + moveReact - moveCont - saved.ending_arr;
+  if (churn < -1) return saved;
+  saved.new_business_arr = Math.round(moveNb * 100) / 100;
+  saved.expansion_arr = Math.round(moveExp * 100) / 100;
+  saved.reactivation_arr = Math.round(moveReact * 100) / 100;
+  saved.contraction_arr = Math.round(moveCont * 100) / 100;
+  saved.churn_arr = Math.round(Math.max(churn, 0) * 100) / 100;
+  saved.net_new_arr = Math.round((saved.ending_arr - saved.beginning_arr) * 100) / 100;
+  return saved;
+}
+function fcIndexSavedForecast(tables, levers){
+  const byPeriod = {};
+  const moves = fcSavedOpportunityMoves(tables);
   function put(period, kind, row){
     const p = fcPeriodKey(period);
     if (!p || !row) return;
@@ -10608,11 +10665,12 @@ function fcIndexSavedForecast(tables){
     });
   });
   (tables.forecast_mrr_waterfall || []).forEach(function(r){
-    const churn = fcNum(r.churn_arr);
+    const mapped = fcSavedArrMovements(r, moves, levers);
+    const churn = mapped.churn_arr;
     put(r.period, 'arr', {
-      arr_bop: fcNum(r.beginning_arr), arr_nb: fcNum(r.new_business_arr), arr_exp: fcNum(r.expansion_arr),
-      arr_react: fcNum(r.reactivation_arr), arr_cont: fcNum(r.contraction_arr), arr_churn: churn, arr_nr_churn: churn,
-      arr_ren: fcNum(r.renewal_arr), arr_nn: fcNum(r.net_new_arr), arr_eop: fcNum(r.ending_arr),
+      arr_bop: mapped.beginning_arr, arr_nb: mapped.new_business_arr, arr_exp: mapped.expansion_arr,
+      arr_react: mapped.reactivation_arr, arr_cont: mapped.contraction_arr, arr_churn: churn, arr_nr_churn: churn,
+      arr_ren: fcNum(r.renewal_arr), arr_nn: mapped.net_new_arr, arr_eop: mapped.ending_arr,
       grr: fcNum(r.gross_retention_rate), nrr: fcNum(r.net_dollar_retention_rate), is_actual: false,
     });
   });
@@ -10834,11 +10892,11 @@ async function fcShowForecastVersion(id){
     if (!res.ok) throw new Error('The saved plan did not load (HTTP ' + res.status + ').');
     const packet = await res.json();
     const tables = packet && packet.tables && typeof packet.tables === 'object' ? packet.tables : {};
-    const byPeriod = fcIndexSavedForecast(tables);
-    const statements = fcSavedStatementCount(byPeriod);
     const levers = packet && packet.levers && typeof packet.levers === 'object'
       ? packet.levers
       : (known && known.levers ? known.levers : null);
+    const byPeriod = fcIndexSavedForecast(tables, levers);
+    const statements = fcSavedStatementCount(byPeriod);
     if (!window._fcScreenVersion && !window._fcPlanBeforeScreen) {
       window._fcPlanBeforeScreen = fcCapturePlanState();
     }
@@ -11095,7 +11153,7 @@ if(getCloseMonth()) updLabels();
     const draft=await draftRes.json();
     if (savedPacket) fcSavePaBinding(draft.id, savedPacket, orgId);
     if (openDraft) {
-      const savedByPeriod = fcIndexSavedForecast(tables);
+      const savedByPeriod = fcIndexSavedForecast(tables, lv);
       window._fcScreenVersion = {
         id: String(draft.id),
         name: draft.version_name || name,
