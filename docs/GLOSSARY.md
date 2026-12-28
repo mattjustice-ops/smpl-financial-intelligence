@@ -28,6 +28,7 @@ Terms as used by the platform and principles layer.
 | Waterfall | ARR/MRR or pipeline roll-forward by movement type. |
 | Forecast P&L account row | One department and one GL account on the forecast engine P&L. Each department is its own block. The forecast cell is millions. |
 | Forecast revenue split | Subscription, recurring services, and implementation on a forecast income statement. Total revenue is those three lines. |
+| Line source | The records behind one amount. Click the number for that month. A label link goes to where the assumption was built. |
 | Close Engine / Table Update / Freeze | Customer close compile → grain/insight packs → month freeze artifacts. |
 | CURRENT.md / spine rung | Only active commentary build goal. |
 | rXX (r60, r64, …) | **Retired** offline demo-rebuild version tags. Prefer org + close month + DW. |

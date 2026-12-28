@@ -78,6 +78,7 @@ Plan Assurance pace checks on the forecast overview compare the monthly average 
 | P29 | **If it is not what we want, we do not build it and we do not suggest it.** The chart, the table, and the sentence are one comparison. When they are not, stop and name the comparison. A pull request is only for a result we would stand behind in review. |
 | P33 | **A P&L team row is one department and one account.** Engineering and Product stay separate even when the account name is the same. Each department is its own block, with that department's labor total, discretionary total, and department total. The group totals stay at the bottom. A forecast edit stays on the row that was edited. The forecast cell is millions. A forecast discretionary cell stays editable when that month has no GL amount. The cell starts at zero until a value is entered. |
 | P34 | **A saved forecast income statement keeps subscription, recurring services, and implementation.** Total revenue is those three lines. A saved row that stored only the total does not put that total on subscription. The open draft rebuilds the three lines from that version's forecast rules when they equal the saved total. If they do not, the split stays blank and the gap is shown. |
+| P35 | **A line label links to where the assumption was built. The number opens the records for that month.** Subscription, recurring services, and implementation keep the Services or rate link. Cost of revenue, S&M, R&D, and G&A do not carry a Source tag. Click the amount for the month you want. |
 
 ---
 

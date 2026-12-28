@@ -200,7 +200,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 
 /* Three-statement tables — match Board Platform 3-Statement tab */
 .ts-tbl{width:100%;border-collapse:collapse;font-size:11px;table-layout:fixed;background:var(--bg3);border:0.5px solid var(--border);border-radius:12px}
-.ts-tbl col.ts-label-col{width:240px}
+.ts-tbl col.ts-label-col{width:280px}
 .ts-tbl th{padding:5px 8px;font-size:9.5px;font-weight:500;color:var(--text3);white-space:nowrap;border-bottom:1px solid var(--border2);text-align:right}
 .ts-tbl th:first-child{text-align:left;width:240px;min-width:240px;max-width:240px;white-space:nowrap}
 .ts-tbl th:not(:first-child){min-width:80px}
@@ -1185,7 +1185,7 @@ function buildStmtTable(allP, cfg, rows, getPeriodData, options) {
   const colorMode = options.colorMode || 'is';
   const extraCols = options.fyTotal ? 1 : 0;
   const dataColCount = allP.length + extraCols;
-  const labelW = 240;
+  const labelW = 280;
   const dataW = 82;
   const tableMinW = labelW + dataColCount * dataW;
   const colSpan = allP.length + 1 + extraCols;
@@ -1206,7 +1206,7 @@ function buildStmtTable(allP, cfg, rows, getPeriodData, options) {
       const shown = stmtFmtVal(v);
       const inner = r.dealType
         ? `<button type="button" class="src-num" title="Deals behind this amount" onclick="event.stopPropagation();SMPLSourceTrace.open({period:'${p}',grain:'opportunities',dealType:'${r.dealType}',title:'${String(r.lbl).replace(/'/g,'')}'})">${shown}</button>`
-        : shown;
+        : fcStmtSrcNum(p, r.trace, r.lbl, shown);
       return `<td class="${colCls} ${colorCls}">${inner}</td>`;
     }).join('');
     let fyCell = '';
@@ -7075,8 +7075,8 @@ function renderPnL(area) {
   const colspan = allP.length + 2;
   const cellCls = p => (p > close ? 'fc-c' : 'act-c');
   const fySum = fn => allP.reduce((s, p) => s + (Number(fn(p)) || 0), 0);
-  const moneyRow = (label, fn, cls, attrs) => `<tr class="${cls || ''}"${attrs || ''}><td>${label}</td>`
-    + allP.map(p => `<td class="${cellCls(p)}">${fM(Number(fn(p)) || 0)}</td>`).join('')
+  const moneyRow = (label, fn, cls, attrs, trace) => `<tr class="${cls || ''}"${attrs || ''}><td>${label}</td>`
+    + allP.map(p => `<td class="${cellCls(p)}">${fcStmtSrcNum(p, trace, String(label).replace(/<[^>]+>/g, ''), fM(Number(fn(p)) || 0))}</td>`).join('')
     + `<td class="fy-c">${fM(fySum(fn))}</td></tr>`;
   const secRow = label => `<tr class="sec"><td colspan="${colspan}">${label}</td></tr>`;
   const moLabel = p => `${MO12[parseInt(p.slice(5), 10) - 1]} ${p.slice(2, 4)}`;
@@ -7124,7 +7124,7 @@ function renderPnL(area) {
     html += secRow('Revenue &amp; gross profit');
     html += moneyRow(`Total revenue${originTag('Services', 'revenue', { scrollTo: 'rev-row-total', title: 'Open the Services tab' })}`,
       rev, 'tot', ' id="pl-row-revenue"');
-    html += moneyRow('Cost of revenue', p => isAll[p].cogs);
+    html += moneyRow('Cost of revenue', p => isAll[p].cogs, '', '', 'cogs');
     html += moneyRow('Gross profit', p => isAll[p].gross_profit, 'tot');
     html += `<tr><td>Gross margin %</td>${allP.map(p => `<td class="${cellCls(p)}">${rev(p) ? fP((isAll[p].gross_profit || 0) / rev(p)) : '—'}</td>`).join('')}<td class="fy-c">${fyRev ? fP(fyGp / fyRev) : '—'}</td></tr>`;
 
@@ -7132,9 +7132,9 @@ function renderPnL(area) {
     FC_PL_DEPTS.forEach(d => {
       html += moneyRow(`${d.label}${originTag('open', 'pnl', { plDept: d.key, title: 'Open ' + d.label })}`, p => fcPlDeptTotal(plAll[p], d.key));
     });
-    html += moneyRow('S&amp;M', p => plAll[p].sm, 'tot', ' id="pl-row-sm"');
-    html += moneyRow('R&amp;D', p => plAll[p].rd, 'tot', ' id="pl-row-rd"');
-    html += moneyRow('G&amp;A', p => plAll[p].ga, 'tot', ' id="pl-row-ga"');
+    html += moneyRow('S&amp;M', p => plAll[p].sm, 'tot', ' id="pl-row-sm"', 'sm');
+    html += moneyRow('R&amp;D', p => plAll[p].rd, 'tot', ' id="pl-row-rd"', 'rd');
+    html += moneyRow('G&amp;A', p => plAll[p].ga, 'tot', ' id="pl-row-ga"', 'ga');
     if (lineDefs.some(l => l.key === 'unmapped')) html += moneyRow('Unmapped', p => plAll[p].unmapped);
     html += moneyRow('Total OpEx', p => plAll[p].opex, 'tot');
 
@@ -7190,7 +7190,11 @@ function renderPnL(area) {
   teamsSeen.forEach(team => {
     html += secRow(fcPlAttr(team));
     byAccount(laborRows.filter(row => row.team === team)).forEach(row => {
-      html += moneyRow(fcPlAttr(row.acct), p => rowAmt(row, p));
+      html += `<tr><td>${fcPlAttr(row.acct)}</td>`;
+      allP.forEach(p => {
+        html += `<td class="${cellCls(p)}">${fcStmtSrcNum(p, 'account', row.acct, fM(rowAmt(row, p)), { department: row.team, accountName: row.acct })}</td>`;
+      });
+      html += `<td class="fy-c">${fM(fySum(p => rowAmt(row, p)))}</td></tr>`;
     });
     html += moneyRow(`${fcPlAttr(team)} labor total`, p => deptLabor(team, p), 'tot');
     byAccount(discRows.filter(row => row.team === team)).forEach(row => {
@@ -7202,7 +7206,7 @@ function renderPnL(area) {
           const key = (a && a.key) || Object.keys(row.byP).map(m => row.byP[m].key).find(Boolean) || `${lineKey}|${row.team}|${row.acct}`;
           html += `<td class="fc-c">${fcPlSpendInput(key, p, a ? a.amt : 0, a ? a.edited : false, a ? a.gl : 0)}</td>`;
         } else {
-          html += `<td class="${cellCls(p)}">${fM(a ? a.amt : 0)}</td>`;
+          html += `<td class="${cellCls(p)}">${fcStmtSrcNum(p, 'account', row.acct, fM(a ? a.amt : 0), { department: row.team, accountName: row.acct })}</td>`;
         }
       });
       html += `<td class="fy-c">${fM(fySum(p => rowAmt(row, p)))}</td></tr>`;
@@ -7218,10 +7222,16 @@ function renderPnL(area) {
   area.innerHTML = html;
 }
 
-function fcSourceTag(grain, title) {
-  const period = getCloseMonth();
-  if (!period) return '';
-  return `<button type="button" class="lock-tag lock-link" title="Records behind ${period}, the latest actual month" onclick="event.stopPropagation();SMPLSourceTrace.open({period:'${period}',grain:'${grain}',title:'${title}'})">Source</button>`;
+function fcStmtSrcNum(period, grain, title, shown, extra) {
+  if (!grain || shown == null || shown === '—') return shown;
+  const close = getCloseMonth();
+  const openForecast = grain === 'sub_rev' || grain === 'rec_svc_rev' || grain === 'impl_rev' || grain === 'opportunities' || grain === 'account';
+  if (period > close && !openForecast) return shown;
+  extra = extra || {};
+  const safeTitle = String(title || '').replace(/'/g, '');
+  const dept = extra.department ? `,department:'${String(extra.department).replace(/'/g, "\\'")}'` : '';
+  const acct = extra.accountName ? `,accountName:'${String(extra.accountName).replace(/'/g, "\\'")}'` : '';
+  return `<button type="button" class="src-num" title="Records for ${period}" onclick="event.stopPropagation();SMPLSourceTrace.open({period:'${period}',grain:'${grain}'${acct}${dept},title:'${safeTitle}'})">${shown}</button>`;
 }
 
 function renderIS(area){
@@ -7248,30 +7258,33 @@ function renderIS(area){
 
   const rows=[
     {type:'sec',lbl:'Revenue'},
-    {lbl:'Subscription Revenue',compute:fcRowSub,indent:true,id:'is-row-sub',
-      tag:originTag('Services','revenue',{scrollTo:'rev-row-sub',title:'Open subscription on the Services tab'}) + fcSourceTag('sub_rev','Subscription Revenue')},
-    {lbl:'Recurring Services',compute:fcRowRecSvc,indent:true,id:'is-row-rsvc',
-      tag:originTag('Services','revenue',{scrollTo:'rev-row-rsvc',title:'Open recurring services on the Services tab'}) + fcSourceTag('rec_svc_rev','Recurring Services')},
+    {lbl:'Subscription Revenue',compute:fcRowSub,indent:true,id:'is-row-sub',trace:'sub_rev',
+      tag:originTag('Services','revenue',{scrollTo:'rev-row-sub',title:'Open subscription on the Services tab'})},
+    {lbl:'Recurring Services',compute:fcRowRecSvc,indent:true,id:'is-row-rsvc',trace:'rec_svc_rev',
+      tag:originTag('Services','revenue',{scrollTo:'rev-row-rsvc',title:'Open recurring services on the Services tab'})},
     {lbl:'Recurring Revenue',compute:r=>{var sub=fcRowSub(r),rec=fcRowRecSvc(r);return sub==null||rec==null?null:sub+rec;},type:'sub',id:'is-row-recurring'},
-    {lbl:'Implementation & Onboarding',compute:fcRowImpl,indent:true,id:'is-row-impl',
-      tag:originTag('Services','revenue',{scrollTo:'rev-row-impl',title:'Open implementation on the Services tab'}) + fcSourceTag('impl_rev','Implementation & Onboarding')},
+    {lbl:'Implementation & Onboarding',compute:fcRowImpl,indent:true,id:'is-row-impl',trace:'impl_rev',
+      tag:originTag('Services','revenue',{scrollTo:'rev-row-impl',title:'Open implementation on the Services tab'})},
     {lbl:'Non-recurring Revenue',compute:fcRowImpl,type:'sub'},
     {lbl:'Total Revenue',key:'revenue',type:'sub',fy:true,id:'is-row-revenue',
       tag:originTag('Services','revenue',{scrollTo:'rev-row-total',title:'Open total revenue on the Services tab'})},
     {type:'sec',lbl:'Cost of Revenue'},
-    {lbl:'Cost of Revenue',key:'cogs',inv:true,indent:true,tag:fcSourceTag('cogs','Cost of Revenue')},
+    {lbl:'Cost of Revenue',key:'cogs',inv:true,indent:true,trace:'cogs'},
     {lbl:'Gross Profit',key:'gross_profit',type:'sub',fy:true},
     {lbl:'Gross Margin %',compute:r=>r.gross_profit/r.revenue,pct:true,indent:true,color:false},
     {type:'sec',lbl:'Operating Expenses'},
-    {lbl:'Sales & Marketing',key:'sm',inv:true,fy:true,indent:true,tag:fcSourceTag('sm','Sales & Marketing')},
-    {lbl:'Research & Development',key:'rd',inv:true,fy:true,indent:true,tag:fcSourceTag('rd','Research & Development')},
-    {lbl:'General & Administrative',key:'ga',inv:true,fy:true,indent:true,tag:fcSourceTag('ga','General & Administrative')},
+    {lbl:'Sales & Marketing',key:'sm',inv:true,fy:true,indent:true,trace:'sm',
+      tag:originTag('P&amp;L','pnl',{plDept:'sm',title:'Open S&M on the P&L'})},
+    {lbl:'Research & Development',key:'rd',inv:true,fy:true,indent:true,trace:'rd',
+      tag:originTag('P&amp;L','pnl',{plDept:'rd',title:'Open R&D on the P&L'})},
+    {lbl:'General & Administrative',key:'ga',inv:true,fy:true,indent:true,trace:'ga',
+      tag:originTag('P&amp;L','pnl',{plDept:'ga',title:'Open G&A on the P&L'})},
     {lbl:'Total OpEx',key:'total_opex',type:'sub',inv:true,fy:true},
     {lbl:'EBITDA',key:'ebitda',type:'sub',fy:true},
     {lbl:'EBITDA Margin %',compute:r=>r.ebitda/r.revenue,pct:true,indent:true,color:false},
     {type:'sec',lbl:'Below-the-Line'},
-    {lbl:'Depreciation & Amortization',key:'da',inv:true,indent:true},
-    {lbl:'Interest Expense',key:'interest',inv:true,indent:true},
+    {lbl:'Depreciation & Amortization',key:'da',inv:true,indent:true,trace:'da'},
+    {lbl:'Interest Expense',key:'interest',inv:true,indent:true,trace:'interest'},
     {lbl:'Operating Income',key:'op_income',type:'sub',indent:true},
     {lbl:'Pretax Income',key:'pretax',indent:true},
     {lbl:'Tax Expense',key:'tax',inv:true,indent:true},
@@ -7610,20 +7623,20 @@ function renderBS(area){
   });
   const rows=[
     {type:'sec',lbl:'Assets'},
-    {lbl:'Cash & Cash Equivalents',key:'cash',indent:true},
-    {lbl:'Accounts Receivable',key:'ar',indent:true},
-    {lbl:'Prepaids & Other Current',key:'prepaids',indent:true},
+    {lbl:'Cash & Cash Equivalents',key:'cash',indent:true,trace:'cash'},
+    {lbl:'Accounts Receivable',key:'ar',indent:true,trace:'ar'},
+    {lbl:'Prepaids & Other Current',key:'prepaids',indent:true,trace:'prepaids'},
     {lbl:'Total Current Assets',compute:function(d){return (d.cash||0)+(d.ar||0)+(d.prepaids||0);},type:'sub'},
-    {lbl:'PPE (Net)',key:'ppe',indent:true},
+    {lbl:'PPE (Net)',key:'ppe',indent:true,trace:'ppe'},
     {lbl:'Total Assets',compute:bsTotalAssets,type:'tot'},
     {type:'sec',lbl:'Liabilities'},
-    {lbl:'Accounts Payable',key:'ap',indent:true},
-    {lbl:'Deferred Revenue',key:'dr',indent:true},
-    {lbl:'Debt',key:'debt',indent:true},
+    {lbl:'Accounts Payable',key:'ap',indent:true,trace:'ap'},
+    {lbl:'Deferred Revenue',key:'dr',indent:true,trace:'deferred_rev'},
+    {lbl:'Debt',key:'debt',indent:true,trace:'debt'},
     {lbl:'Other Liabilities',key:'other_liab',indent:true},
     {lbl:'Total Liabilities',compute:bsTotalLiabilities,type:'sub'},
     {type:'sec',lbl:"Shareholders' Equity"},
-    {lbl:'Total Equity',key:'equity',type:'tot'},
+    {lbl:'Total Equity',key:'equity',type:'tot',trace:'equity'},
     {lbl:'Total Liabilities & Equity',compute:function(d){
       return d.equity!=null?(bsTotalLiabilities(d)||0)+Number(d.equity):null;
     },type:'tot'},
@@ -8050,7 +8063,7 @@ function ensureFcGtmHistOpps() {
 }
 
 
-function fcGtmMoneyCells(periods, getter, { editable, onchange, cls, units, fy: fyMode } = {}) {
+function fcGtmMoneyCells(periods, getter, { editable, onchange, cls, units, fy: fyMode, trace, title } = {}) {
   const toDisp = (v) => {
     const n = Number(v) || 0;
     if (units === 'm') return Math.round((n / 1e6) * 100) / 100;
@@ -8073,7 +8086,7 @@ function fcGtmMoneyCells(periods, getter, { editable, onchange, cls, units, fy: 
       return `<td class="${c}"><input class="hc-hire" style="width:52px;max-width:100%" type="number" min="0" step="${step}" value="${toDisp(v)}"
         onchange="${onchange(p)}" title="${tip}"></td>`;
     }
-    return `<td class="${c}">${fmt(v)}</td>`;
+    return `<td class="${c}">${fcStmtSrcNum(p, trace, title || '', fmt(v))}</td>`;
   }).join('');
   const vals = periods.map(getter);
   let fy;
@@ -8180,10 +8193,10 @@ function renderRevenue(area) {
   let body = `<thead><tr><th class="line-h">Line</th>${fcGtmMonthHeaders(periods)}</tr></thead><tbody>`;
 
   body += sec('1 · Recurring services — support &amp; TAMs · subscription from ARR · Act = books · Fcst = subscription × %', recEdited ? resetBtn('resetFcRecSvcPct') : '');
-  body += row('Subscription revenue', fcGtmMoneyCells(periods, sub),
+  body += row('Subscription revenue', fcGtmMoneyCells(periods, sub, { trace: 'sub_rev', title: 'Subscription revenue' }),
     { id: 'rev-row-sub', tag: originTag('ARR', 'arr', { scrollTo: 'rev-bridge', title: 'Open the ARR revenue bridge' }) + isTag('is-row-sub', 'Subscription Revenue') });
   body += row('Recurring services % of subscription', recPctCells, { cls: 'adj' });
-  body += row('Recurring services revenue', fcGtmMoneyCells(periods, recSvc),
+  body += row('Recurring services revenue', fcGtmMoneyCells(periods, recSvc, { trace: 'rec_svc_rev', title: 'Recurring services' }),
     { cls: 'tot', id: 'rev-row-rsvc', tag: isTag('is-row-rsvc', 'Recurring Services') });
   body += row('Total recurring revenue', fcGtmMoneyCells(periods, recurring),
     { cls: 'tot', tag: isTag('is-row-recurring', 'Recurring Revenue') });
@@ -8193,7 +8206,7 @@ function renderRevenue(area) {
   body += row('New logos — total', fcGtmNumCells(periods, logos, countFmt), { cls: 'tot' });
   segs.forEach(seg => { body += row(`Fee per new logo — ${seg}`, feeCells(seg), { cls: 'adj' }); });
   segs.forEach(seg => { body += row(`Implementation — ${seg}`, fcGtmMoneyCells(periods, p => segImpl(p, seg))); });
-  body += row('Implementation &amp; onboarding revenue', fcGtmMoneyCells(periods, impl),
+  body += row('Implementation &amp; onboarding revenue', fcGtmMoneyCells(periods, impl, { trace: 'impl_rev', title: 'Implementation & onboarding' }),
     { cls: 'tot', id: 'rev-row-impl', tag: isTag('is-row-impl', 'Implementation &amp; Onboarding') });
 
   body += sec('Total revenue');
@@ -8275,7 +8288,7 @@ function renderPipeline(area){
     fcGtmSelectedMonth = fcP[0] || periods[periods.length - 1] || periods[0];
   }
   const sourceForecast = fcGtmSelectedMonth > getCloseMonth();
-  html += `<div class="slide-sub"><button type="button" class="lock-tag lock-link" onclick="SMPLSourceTrace.open({period:'${fcGtmSelectedMonth}',grain:'opportunities',title:'${sourceForecast ? 'Pipeline' : 'Closed bookings'}'})">Source for ${fcGtmSelectedMonth}</button> ${sourceForecast ? 'Forecast month: the opportunities in the pipeline. There are no journal entries.' : 'Actual month: the deals that closed. Recognized revenue for the month stays on the ledger.'}</div>`;
+  html += `<div class="slide-sub">${sourceForecast ? 'Forecast month: the opportunities in the pipeline. There are no journal entries.' : 'Actual month: the deals that closed. Recognized revenue for the month stays on the ledger.'} Click a Closed / Won amount to open the deals for that month.</div>`;
   html += `<div class="hc-banner" style="margin-top:4px">Marketing first · then pipeline &amp; outstanding opportunities below
     · Loaded funnel, ${fcGtmRatesLabel(rates)}: cost per MQL <strong>${rates.cpl != null ? '$' + Math.round(rates.cpl).toLocaleString() : 'not loaded'}</strong>
     · MQL→Opp <strong>${fmtPct(rates.mqlOpp)}</strong> · win rate on pipeline <strong>${fmtPct(rates.winRate)}</strong>
@@ -8354,14 +8367,14 @@ function renderPipeline(area){
   const bookRows = [
     { label: 'Open pipe — start of month', f: p => bookByP[p].begin, fy: 'first' },
     { label: 'Pipeline created', f: p => bookByP[p].created },
-    { label: 'Closed / Won', f: p => bookByP[p].won },
+    { label: 'Closed / Won', f: p => bookByP[p].won, trace: 'opportunities' },
     { label: 'Closed / Lost', f: p => bookByP[p].lost },
     { label: 'Slipped out', f: p => bookByP[p].slipped },
     { label: 'Open pipe — end of month', f: p => bookByP[p].end, tot: true, fy: 'last' },
   ];
   bookRows.forEach(row => {
     const cls = row.tot ? ' tot' : '';
-    body += `<tr class="${cls}"><td>${row.label}</td>${fcGtmMoneyCells(periods, row.f, { fy: row.fy })}</tr>`;
+    body += `<tr class="${cls}"><td>${row.label}</td>${fcGtmMoneyCells(periods, row.f, { fy: row.fy, trace: row.trace, title: row.label })}</tr>`;
   });
   body += `<tr class="sec"><td colspan="${colSpan}">Contract events — lever-adjusted (attainment / churn / renewal) · Act = booked ARR · Fcst = CRM weighted $</td></tr>`;
   const pipeRows = [
