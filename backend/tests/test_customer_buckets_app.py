@@ -512,15 +512,51 @@ def test_mda_slide_lists_new_business_lines_and_retention_base() -> None:
 
 def test_three_statement_retention_uses_customer_success_base() -> None:
     metrics = _normalize_mrr_metrics(_aggregate_mrr_by_period([BUCKET_ROW])["2026-06"])
-    assert metrics["arr_nb"] == 70
+    # Lines follow the movement columns: new logo, and winback on Reactivation.
+    assert metrics["arr_nb"] == 80
+    assert metrics["arr_exp"] == 60
+    assert metrics["arr_react"] == 10
+    assert metrics["arr_cont"] == 20
+    assert metrics["arr_churn"] == 60
     assert metrics["grr"] == pytest.approx((800 - 15 - 20) / 800)
     assert metrics["nrr"] == pytest.approx((800 + 45 - 15 - 20) / 800)
-    assert metrics["arr_nn"] == pytest.approx(80)  # ties to ending - beginning
+    assert metrics["arr_nn"] == pytest.approx(70)
 
     legacy = {k: v for k, v in BUCKET_ROW.items() if k in ("period", "beginning_arr", "new_business_arr",
                                                             "expansion_arr", "contraction_arr", "churn_arr",
                                                             "reactivation_arr", "ending_arr")}
     whole = _normalize_mrr_metrics(_aggregate_mrr_by_period([legacy])["2026-06"])
     assert "arr_cs_bop" not in whole
+    assert whole["arr_nb"] == 90
     assert whole["grr"] == pytest.approx((1000 - 20 - 60) / 1000)
     assert whole["arr_nn"] == pytest.approx(80)
+
+
+def test_forecast_reactivation_includes_winback_when_customer_success_reactivation_is_zero() -> None:
+    """A forecast month whose returns are all winbacks still shows those dollars on Reactivation."""
+    row = {
+        "period": "2026-10",
+        "beginning_arr": "1000",
+        "new_business_arr": "100",
+        "expansion_arr": "40",
+        "contraction_arr": "10",
+        "churn_arr": "20",
+        "reactivation_arr": "25",
+        "ending_arr": "1135",
+        "new_logo_arr": "100",
+        "winback_arr": "25",
+        "first_year_expansion_arr": "0",
+        "first_year_contraction_arr": "0",
+        "no_start_arr": "0",
+        "new_business_bucket_arr": "125",
+        "customer_success_beginning_arr": "800",
+        "customer_success_expansion_arr": "40",
+        "customer_success_contraction_arr": "10",
+        "customer_success_churn_arr": "20",
+        "customer_success_reactivation_arr": "0",
+    }
+    metrics = _normalize_mrr_metrics(_aggregate_mrr_by_period([row])["2026-10"])
+    assert metrics["arr_nb"] == 100
+    assert metrics["arr_react"] == 25
+    assert metrics["arr_nn"] == pytest.approx(135)
+    assert metrics["nrr"] == pytest.approx((800 + 40 - 10 - 20) / 800)

@@ -168,18 +168,27 @@ IS_KEY_MAP = dict(IS_FIELD_SPECS)
 BS_KEY_MAP = dict(BS_FIELD_SPECS)
 CFS_KEY_MAP = dict(CFS_FIELD_SPECS)
 
-# Customer bucket columns come first: New Business is the bucket total and expansion, contraction, churn and
-# reactivation are Customer Success only (bucket_columns.py).
+# Waterfall lines follow the movement columns. New Business is the new-logo amount.
+# Winback is Reactivation. First-year expansion is Expansion. First-year contraction is
+# Contraction. No-start is Churn. Customer Success columns stay on the retention base.
 MRR_FIELD_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("arr_bop", ("beginning_arr", "beginning_mrr")),
-    ("arr_nb", ("new_business_bucket_arr", "new_business_arr", "new_mrr")),
-    ("arr_exp", ("customer_success_expansion_arr", "expansion_arr", "expansion_mrr")),
-    ("arr_cont", ("customer_success_contraction_arr", "contraction_arr", "contraction_mrr")),
-    ("arr_churn", ("customer_success_churn_arr", "churn_arr", "churn_mrr")),
-    ("arr_react", ("customer_success_reactivation_arr", "reactivation_arr", "reactivation_mrr")),
+    ("arr_nb", ("new_logo_arr", "new_business_arr", "new_mrr")),
+    ("arr_exp", ("expansion_arr", "expansion_mrr")),
+    ("arr_cont", ("contraction_arr", "contraction_mrr")),
+    ("arr_churn", ("churn_arr", "churn_mrr")),
+    ("arr_react", ("reactivation_arr", "reactivation_mrr")),
     ("arr_nn", ("net_new_arr", "net_new_mrr")),
     ("arr_eop", ("ending_arr", "ending_mrr")),
     ("arr_cs_bop", ("customer_success_beginning_arr",)),
+)
+# Retention stays on Customer Success when those columns are loaded. The waterfall
+# lines above include winback, first-year expansion, first-year contraction, and no-start.
+MRR_RETENTION_SPECS: tuple[tuple[str, str], ...] = (
+    ("arr_cs_exp", "customer_success_expansion_arr"),
+    ("arr_cs_cont", "customer_success_contraction_arr"),
+    ("arr_cs_churn", "customer_success_churn_arr"),
+    ("arr_cs_react", "customer_success_reactivation_arr"),
 )
 
 ARR_WATERFALL_ROW_KEYS: tuple[str, ...] = (
@@ -362,12 +371,20 @@ def _aggregate_mrr_by_period(rows: list[dict[str, Any]]) -> dict[str, dict[str, 
         for key, aliases in MRR_FIELD_SPECS:
             if key == "arr_cs_bop" and not bucketed:
                 continue
-            if not bucketed:
+            if bucketed and key == "arr_nb":
+                aliases = ("new_logo_arr",)
+            elif not bucketed:
                 aliases = tuple(a for a in aliases if a not in BUCKET_COLUMNS)
             val = _dec(value_any(raw, *aliases))
             if val is None:
                 continue
             bucket[key] = bucket.get(key, 0.0) + val
+        if bucketed:
+            for key, column in MRR_RETENTION_SPECS:
+                val = _dec(value_any(raw, column))
+                if val is None:
+                    continue
+                bucket[key] = bucket.get(key, 0.0) + val
     return totals
 
 
@@ -394,12 +411,22 @@ def _normalize_mrr_metrics(raw: dict[str, float | None]) -> dict[str, float | No
     else:
         metrics["arr_nn"] = None
 
+    # Customer Success columns, when loaded, are the retention movements. The waterfall
+    # lines include winback and the first-year movements, which stay out of GRR and NRR.
+    if metrics.get("arr_cs_bop") is not None:
+        ret_exp = metrics.get("arr_cs_exp")
+        ret_react = metrics.get("arr_cs_react")
+        ret_cont = abs(metrics["arr_cs_cont"]) if metrics.get("arr_cs_cont") is not None else None
+        ret_churn = abs(metrics["arr_cs_churn"]) if metrics.get("arr_cs_churn") is not None else None
+    else:
+        ret_exp, ret_react, ret_cont, ret_churn = exp, react, cont, churn
+
     metrics["grr"] = None
     metrics["nrr"] = None
-    if base and base > 0 and cont is not None and churn is not None:
-        metrics["grr"] = (base - cont - churn) / base
-        if exp is not None and react is not None:
-            metrics["nrr"] = (base + exp + react - cont - churn) / base
+    if base and base > 0 and ret_cont is not None and ret_churn is not None:
+        metrics["grr"] = (base - ret_cont - ret_churn) / base
+        if ret_exp is not None and ret_react is not None:
+            metrics["nrr"] = (base + ret_exp + ret_react - ret_cont - ret_churn) / base
     return metrics
 
 
