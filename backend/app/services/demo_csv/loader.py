@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, text
+from sqlalchemy import func, inspect, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy import delete
@@ -757,6 +757,9 @@ def _delete_org_rows(
     table_name: str,
     replace_budget_version_id: Optional[str] = None,
     replace_forecast_version_id: Optional[str] = None,
+    replace_live_forecast: bool = False,
+    replace_forecast_copy_version: Optional[str] = None,
+    replace_forecast_periods: Optional[list[str]] = None,
     as_of_period: Optional[str] = None,
 ) -> None:
     """Delete the org's rows; with ``replace_budget_version_id``, only that budget version's rows.
@@ -764,8 +767,48 @@ def _delete_org_rows(
     A close-month load leaves rows already named for a different month.
     Tables with a ``period`` column only replace that month — a July marketing
     pack must not wipe FY24–Jun funnel history.
+    Load into warehouse replaces the live Forecast months this version writes
+    and leaves ``Forecast:<id>`` copies. Approve replaces that copy and leaves
+    the live Forecast book.
     """
     q_table = _quote_ident(table_name)
+    if replace_live_forecast:
+        bind = session.get_bind()
+        columns = {column["name"] for column in inspect(bind).get_columns(table_name)} if bind is not None else set()
+        month_col = "forecast_period" if table_name == "forecast_opportunities" and "forecast_period" in columns else (
+            "period" if "period" in columns else ("forecast_period" if "forecast_period" in columns else None)
+        )
+        clauses = [
+            "organization_id = :organization_id",
+            "(version is null or trim(cast(version as text)) = '' "
+            "or lower(trim(cast(version as text))) = 'forecast')",
+        ]
+        params: dict[str, object] = {"organization_id": str(organization_id)}
+        periods = [period for period in (replace_forecast_periods or []) if period]
+        if month_col and periods:
+            placeholders = []
+            for index, period in enumerate(periods):
+                key = f"forecast_period_{index}"
+                placeholders.append(f":{key}")
+                params[key] = period
+            clauses.append(f"substr(cast({_quote_ident(month_col)} as text), 1, 7) in ({', '.join(placeholders)})")
+        session.execute(
+            text(f"delete from {q_table} where " + " and ".join(clauses)),
+            params,
+        )
+        return
+    if replace_forecast_copy_version is not None:
+        session.execute(
+            text(
+                f"delete from {q_table} where organization_id = :organization_id "
+                "and lower(trim(cast(version as text))) = :copy_version"
+            ),
+            {
+                "organization_id": str(organization_id),
+                "copy_version": replace_forecast_copy_version.lower(),
+            },
+        )
+        return
     if replace_forecast_version_id is not None:
         session.execute(
             text(
@@ -836,6 +879,9 @@ def _load_physical_version_csv(
     rows: list[dict[str, str]],
     replace_budget_version_id: Optional[str] = None,
     replace_forecast_version_id: Optional[str] = None,
+    replace_live_forecast: bool = False,
+    replace_forecast_copy_version: Optional[str] = None,
+    replace_forecast_periods: Optional[list[str]] = None,
     as_of_period: Optional[str] = None,
 ) -> int:
     columns = _sync_physical_version_table(session, table_name=table_name, headers=headers)
@@ -868,6 +914,9 @@ def _load_physical_version_csv(
         table_name=table_name,
         replace_budget_version_id=replace_budget_version_id,
         replace_forecast_version_id=replace_forecast_version_id,
+        replace_live_forecast=replace_live_forecast,
+        replace_forecast_copy_version=replace_forecast_copy_version,
+        replace_forecast_periods=replace_forecast_periods,
         as_of_period=as_of_period,
     )
     if not rows:
@@ -1335,6 +1384,9 @@ def load_physical_table_rows(
     filename: str | None = None,
     replace_budget_version_id: str | None = None,
     replace_forecast_version_id: str | None = None,
+    replace_live_forecast: bool = False,
+    replace_forecast_copy_version: str | None = None,
+    replace_forecast_periods: list[str] | None = None,
 ) -> int:
     """Replace org-scoped rows (only that budget version's rows when given) in a versioned physical table."""
     if not rows:
@@ -1350,6 +1402,9 @@ def load_physical_table_rows(
         rows=rows,
         replace_budget_version_id=replace_budget_version_id,
         replace_forecast_version_id=replace_forecast_version_id,
+        replace_live_forecast=replace_live_forecast,
+        replace_forecast_copy_version=replace_forecast_copy_version,
+        replace_forecast_periods=replace_forecast_periods,
     )
 
 
@@ -1388,12 +1443,20 @@ def promote_forecast_tables(
             row["version"] = stored_version
             rows.append(row)
         if rows:
+            live_book = stored_version.lower() == "forecast"
+            periods = sorted({
+                str(row.get("forecast_period") or row.get("period") or "")[:7]
+                for row in rows
+                if str(row.get("forecast_period") or row.get("period") or "")[:7]
+            })
             loaded[table_name] = load_physical_table_rows(
                 session,
                 organization_id,
                 table_name=table_name,
                 rows=rows,
-                replace_forecast_version_id=version_key,
+                replace_live_forecast=live_book,
+                replace_forecast_copy_version=None if live_book else stored_version,
+                replace_forecast_periods=periods if live_book else None,
             )
     return loaded
 

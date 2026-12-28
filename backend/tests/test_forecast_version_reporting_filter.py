@@ -177,6 +177,73 @@ def test_compare_selection_reads_that_forecast_only(db_session) -> None:
     assert float(loaded[0]["new_arr"]) == 10.0
 
 
+def test_warehouse_load_replaces_the_live_forecast_and_keeps_the_copy(db_session) -> None:
+    org_id = uuid.uuid4()
+    approved = uuid.uuid4()
+    db_session.execute(
+        text(
+            """
+            insert into forecast_mrr_waterfall
+            (organization_id, forecast_version_id, version, period, new_arr)
+            values
+            (:org, null, 'Forecast', '2026-07', 7),
+            (:org, null, 'Forecast', '2026-10', 10),
+            (:org, :approved, :copy, '2026-10', 40)
+            """
+        ),
+        {"org": str(org_id), "approved": str(approved), "copy": f"Forecast:{approved}"},
+    )
+    db_session.commit()
+
+    _delete_org_rows(
+        db_session,
+        org_id,
+        table_name="forecast_mrr_waterfall",
+        replace_live_forecast=True,
+        replace_forecast_periods=["2026-10"],
+    )
+    db_session.commit()
+    remaining = db_session.execute(
+        text("select version, period, new_arr from forecast_mrr_waterfall where organization_id = :org"),
+        {"org": str(org_id)},
+    ).all()
+    assert {(row[0], row[1], row[2]) for row in remaining} == {
+        ("Forecast", "2026-07", 7),
+        (f"Forecast:{approved}", "2026-10", 40),
+    }
+
+
+def test_approve_replace_keeps_the_live_forecast(db_session) -> None:
+    org_id = uuid.uuid4()
+    approved = uuid.uuid4()
+    db_session.execute(
+        text(
+            """
+            insert into forecast_mrr_waterfall
+            (organization_id, forecast_version_id, version, period, new_arr)
+            values
+            (:org, null, 'Forecast', '2026-10', 10),
+            (:org, :approved, :copy, '2026-10', 40)
+            """
+        ),
+        {"org": str(org_id), "approved": str(approved), "copy": f"Forecast:{approved}"},
+    )
+    db_session.commit()
+
+    _delete_org_rows(
+        db_session,
+        org_id,
+        table_name="forecast_mrr_waterfall",
+        replace_forecast_copy_version=f"Forecast:{approved}",
+    )
+    db_session.commit()
+    remaining = db_session.execute(
+        text("select version, new_arr from forecast_mrr_waterfall where organization_id = :org"),
+        {"org": str(org_id)},
+    ).all()
+    assert {(row[0], row[1]) for row in remaining} == {("Forecast", 10)}
+
+
 def test_forecast_load_keeps_other_versions(db_session) -> None:
     org_id = uuid.uuid4()
     kept = uuid.uuid4()
