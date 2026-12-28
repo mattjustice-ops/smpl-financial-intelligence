@@ -22,7 +22,7 @@ Last verified pass: **2026-12-07** (principles-layer Part 2). **2026-12-15:** pr
 | [PRINCIPLES.md](./PRINCIPLES.md) | **current** | Operating foundation |
 | [DECISIONS.md](./DECISIONS.md) | **current** | Dated decisions |
 | [GLOSSARY.md](./GLOSSARY.md) | **current** | Internal terms |
-| [OPEN_ITEMS.md](./OPEN_ITEMS.md) | **current** | Holes + deferred work |
+| [OPEN_ITEMS.md](./OPEN_ITEMS.md) | **current** | Holes + deferred work. **2026-12-28:** W19–W22 record forecast opportunity review, pipeline usability and the ARR gap, entered churn and contraction, and a later what-if on those same inputs. |
 | [DOC_STATUS.md](./DOC_STATUS.md) | **current** | This file |
 | [data/DATA_MAP.md](./data/DATA_MAP.md) | **current** (starter) | Expand with verified feeds |
 | [data/FIELDS.md](./data/FIELDS.md) | **current** (starter) | Expand with schemas |
