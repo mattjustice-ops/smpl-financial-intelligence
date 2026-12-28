@@ -46,8 +46,8 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 | Engine | Writes | Board reads |
 |---|---|---|
 | Close / GL load | Actual GL rows. Schedules are not written here. | Yes — primary Actual path. Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped. |
-| Forecast engine | Forecast scenario tables / GL lines for **open months**. A saved version stores that copy’s statements, waterfall, and opportunities. | Yes — after approval and promote. Show in engine does not write the warehouse. Overview charts read the version on screen. Must also generate commission-related outputs from bookings/pipeline/quotas (**F2** in OPEN_ITEMS) |
-| Budget engine | Budget scenario tables including commission schedule + deferred roll-forward. A saved version stores that copy’s plan. | Yes — after approval and promote. Show in engine does not write the warehouse. Overview charts read the version on screen, including plan MQLs. |
+| Forecast engine | Forecast scenario tables / GL lines for **open months** | Yes — after write to DW. Plan Assurance pace checks compare closed months through the loaded close with the remaining forecast months. Must also generate commission-related outputs from bookings/pipeline/quotas (**F2** in OPEN_ITEMS) |
+| Budget engine | Budget scenario tables including commission schedule + deferred roll-forward | Yes — after write to DW |
 
 ---
 

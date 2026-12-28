@@ -37,29 +37,9 @@ The executive discussion is one comparison. The opening is one paragraph. Each s
 
 Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.
 
-## ARR movement lines
+## Forecast risk checks follow the close
 
-Every surface uses the same lines, every month, including a new forecast year:
-
-| Line | What belongs there |
-|---|---|
-| New Business | New logo only |
-| Expansion | Customer Success expansion and first-year expansion |
-| Reactivation | Customer Success reactivation and winback |
-| Contraction | Customer Success contraction and first-year contraction |
-| Churn | Customer Success churn and no-start |
-
-GRR and NRR stay on the Customer Success book. A saved forecast version shows these same lines. An older draft that stored Customer Success reactivation only is read back onto these lines from that version’s own opportunities. Ending ARR on that version stays the ending saved on it.
-
-## Forecast and budget versions
-
-Show in engine opens that saved copy on the screen. It does not load the warehouse. The board, reporting, and commentary keep reading the forecast or budget already in use until that version is approved and promoted. Save writes that version only. Save on an approved version clears the approval. Promote requires approval. More than one version for the same year can be approved. The latest approval date does not become the book in use.
-
-The overview charts in the forecast engine and the budget engine show the version on screen. Current-year ARR, statements, cash, marketing, MQLs, and headcount follow that version. Closed forecast months stay actuals. Prior years stay loaded history. Budget overview MQLs are the plan MQLs, including a typed channel count.
-
-## Documentation on a consistency fix
-
-When a fix changes how a line, a version, or a comparison is supposed to work, the same pass updates `PRINCIPLES.md`, `DECISIONS.md`, and `data/DATA_MAP.md`. The operating rule is written down before the pull request.
+Plan Assurance pace checks on the forecast overview compare the monthly average of closed months through the loaded close with the monthly average of the remaining forecast months. A September close compares January–September actuals with October–December forecast. January–June versus July–December is a calendar split. It is not the forecast window.
 
 ---
 

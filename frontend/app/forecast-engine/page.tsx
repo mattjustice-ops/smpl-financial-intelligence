@@ -21,7 +21,7 @@ export default function ForecastEnginePage() {
     );
   }
 
-  const src = "/forecast-engine/index.html?embedded=1&v=110";
+  const src = "/forecast-engine/index.html?embedded=1&v=111";
 
   return (
     <EmbeddedModuleChrome

@@ -25,12 +25,8 @@ Terms as used by the platform and principles layer.
 | StandardPackage | Canonical commentary publish shape for board/MDA writers. |
 | Tie-out | Checks that numbers foot; failing checks block or flag loads. |
 | Usage meters / vendor usage | Unit × unit-cost feeds for metered CoR / related accounts. |
-| Waterfall | ARR/MRR or pipeline roll-forward by movement type. New Business is new logo. Winback is Reactivation. First-year expansion is Expansion. First-year contraction is Contraction. No-start is Churn. |
-| Book in use | The forecast or budget already loaded in the warehouse. The board reads this book until another approved version is promoted. |
-| Saved version | A named forecast or budget copy. Show in engine opens it on the screen only. It is not the book in use until promote. |
-| Approval | The reporting gate on a saved version. An approved version can appear on the board dropdown. Approval does not replace the book in use. Save on an approved version clears the approval. |
-| Promote | Loads an approved version into the warehouse as the book in use. Promote requires approval. The latest approval date does not promote a version. |
-| Movement lines | The ARR waterfall lines in P30. Customer Success columns stay the retention base for GRR and NRR. |
+| Waterfall | ARR/MRR or pipeline roll-forward by movement type. |
+| Forecast window | The months after the loaded close. Plan Assurance pace checks compare those months with the closed months, on a monthly average. |
 | Close Engine / Table Update / Freeze | Customer close compile → grain/insight packs → month freeze artifacts. |
 | CURRENT.md / spine rung | Only active commentary build goal. |
 | rXX (r60, r64, …) | **Retired** offline demo-rebuild version tags. Prefer org + close month + DW. |

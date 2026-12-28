@@ -1,6 +1,7 @@
 /**
- * Overview half comparisons are January–June vs July–December.
- * Closed months are not the first half, and open months are not the second half.
+ * Overview pace checks follow the loaded close:
+ * closed months through the close vs the remaining forecast months,
+ * on a monthly average. Calendar January–June vs July–December is not the forecast window.
  * Run: node frontend/scripts/verify-forecast-overview-halves.mjs
  */
 import { readFileSync } from "fs";
@@ -15,8 +16,9 @@ const checks = [];
 const check = (label, ok) => checks.push([label, !!ok]);
 
 check("canonical copy = public copy", readFileSync(path.join(root, files[1]), "utf8") === html);
-check("half sums are not sliced at the close", !html.includes("nn.slice(0, actN)") && !html.includes("nn.slice(actN)"));
-check("risk copy does not call actuals H1", !html.includes("H1 actuals") && !html.includes("H2 forecast pace"));
+check("pace windows are not calendar halves", !html.includes("fcCalendarHalfSums") && !html.includes("H2 · Jul–Dec"));
+check("risk copy does not freeze Jul–Dec as the forecast window", !html.includes("H2 marketing outruns") && !html.includes("H2 runs ahead of H1"));
+check("horizon chrome is not frozen at Jul–Dec", !html.includes("Jan–Jun Actual · Jul–Dec Forecast"));
 
 function extract(name) {
   const start = html.indexOf(`function ${name}(`);
@@ -29,49 +31,73 @@ function extract(name) {
   return null;
 }
 
-const names = ["fcSumSeries", "fcYoyPct", "fcCalendarHalfSums", "fcHalfMixLabel", "runFcHistoryOutlierReview"];
+const names = [
+  "fcSumSeries",
+  "fcYoyPct",
+  "fcMeanSeries",
+  "fcMonthRangeLabel",
+  "fcCloseWindowSums",
+  "runFcHistoryOutlierReview",
+  "fcHorizonForClose",
+];
 const code = names.map(extract);
-check("half functions present", code.every(Boolean));
+check("close-window functions present", code.every(Boolean));
 
 if (code.every(Boolean)) {
+  const months = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, "0")}`);
   const sandbox = {
-    ALL_P: Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, "0")}`),
-    getCloseMonth: () => "2026-08",
-    getCloseMoLabel: () => "Aug",
-    CLOSE_MO_LABEL: "Aug",
+    ALL_P: months,
+    ACT_P: months.slice(0, 9),
+    FC_P: months.slice(9),
+    MO12: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+    CLOSE_MO_IDX: 8,
+    getCloseMonth: () => "2026-09",
+    getCloseMoLabel: () => "Sep",
+    CLOSE_MO_LABEL: "Sep",
     fM: (v) => String(v),
   };
   vm.createContext(sandbox);
-  vm.runInContext(code.join("\n") +
-    "\n;this.fcCalendarHalfSums = fcCalendarHalfSums; this.fcHalfMixLabel = fcHalfMixLabel; this.runFcHistoryOutlierReview = runFcHistoryOutlierReview;", sandbox);
+  vm.runInContext(
+    code.join("\n") +
+      "\n;this.fcCloseWindowSums = fcCloseWindowSums; this.fcMonthRangeLabel = fcMonthRangeLabel; this.runFcHistoryOutlierReview = runFcHistoryOutlierReview; this.fcHorizonForClose = fcHorizonForClose;",
+    sandbox,
+  );
 
-  const flat = sandbox.fcCalendarHalfSums(Array(12).fill(10));
-  check("twelve equal months split six and six", flat.h1 === 60 && flat.h2 === 60);
-  const frontLoaded = sandbox.fcCalendarHalfSums([8, 8, 8, 8, 8, 8, 8, 8, 1, 1, 1, 1]);
-  check("August close does not dump July and August into H1", frontLoaded.h1 === 48 && frontLoaded.h2 === 20);
-  check("H1 through June is all actuals when the close is August", sandbox.fcHalfMixLabel(0, 6) === "Jan–Jun · actuals");
-  check("H2 names the actual months inside it", sandbox.fcHalfMixLabel(6, 12) === "Jul–Dec · actuals through Aug, then forecast");
+  const series = [10, 10, 10, 10, 10, 10, 10, 10, 10, 20, 20, 20];
+  const win = sandbox.fcCloseWindowSums(series);
+  check("September close keeps July through September in the closed window", win.closed === 90 && win.closedN === 9);
+  check("September close forecasts October through December only", win.forecast === 60 && win.forecastN === 3);
+  check("pace uses the monthly average, so nine closed months and three forecast months can compare", win.closedAvg === 10 && win.forecastAvg === 20);
+  check("September close labels the forecast window Oct–Dec", sandbox.fcMonthRangeLabel(sandbox.FC_P) === "Oct–Dec");
+  check("September close selects the 9 + 3 horizon", sandbox.fcHorizonForClose() === "9p3");
+
+  sandbox.getCloseMonth = () => "2026-08";
+  sandbox.CLOSE_MO_IDX = 7;
+  const aug = sandbox.fcCloseWindowSums([8, 8, 8, 8, 8, 8, 8, 8, 1, 1, 1, 1]);
+  check("August close keeps July and August with the closed months", aug.closed === 64 && aug.forecast === 4);
 
   const quiet = sandbox.runFcHistoryOutlierReview(
-    { label: "H1 · Jan–Jun", source: "Jan–Jun · actuals", nn: 60, nb: 60, rev: 60, ebitda: 60, mkt: 60, endArr: 100, endCash: 10 },
-    { label: "H2 · Jul–Dec", source: "Jul–Dec · forecast", nn: 60, nb: 60, rev: 60, ebitda: 60, mkt: 60 },
+    { range: "Jan–Sep", label: "Jan–Sep · actuals", source: "Jan–Sep · actuals through Sep", n: 9, nn: 10, nb: 10, rev: 10, ebitda: 10, mkt: 10, endArr: 100, endCash: 10 },
+    { range: "Oct–Dec", label: "Oct–Dec · forecast", source: "Oct–Dec · forecast", n: 3, nn: 10, nb: 10, rev: 10, ebitda: 10, mkt: 10 },
     { decArr: 100, targetArr: 100 },
-    { nnH2vsH1: 0, nbH2vsH1: 0, revH2vsH1: 0, ebitdaH2vsH1: 0, mktH2vsH1: 0, arrVsPlan: 0, arrFromClose: 0 },
+    { nnForecastVsClosed: 0, nbForecastVsClosed: 0, revForecastVsClosed: 0, ebitdaForecastVsClosed: 0, mktForecastVsClosed: 0, arrVsPlan: 0, arrFromClose: 0 },
     { minCash: 10, cashFloor: 5, pipelineCoverage: 3, pipelineMin: 2 },
   );
-  check("a flat year is not a high or medium pace risk",
+  check("a flat monthly pace is not a high or medium pace risk",
     !quiet.some(f => f.id && f.id.startsWith("pace_") && (f.severity === "high" || f.severity === "medium")));
 
   const steep = sandbox.runFcHistoryOutlierReview(
-    { label: "H1 · Jan–Jun", source: "Jan–Jun · actuals", nn: 100, nb: 100, rev: 100, ebitda: 100, mkt: 100, endArr: 100, endCash: 10 },
-    { label: "H2 · Jul–Dec", source: "Jul–Dec · forecast", nn: 160, nb: 160, rev: 160, ebitda: 160, mkt: 160 },
+    { range: "Jan–Sep", label: "Jan–Sep · actuals", source: "Jan–Sep · actuals through Sep", n: 9, nn: 10, nb: 10, rev: 10, ebitda: 10, mkt: 10, endArr: 100, endCash: 10 },
+    { range: "Oct–Dec", label: "Oct–Dec · forecast", source: "Oct–Dec · forecast", n: 3, nn: 16, nb: 16, rev: 16, ebitda: 16, mkt: 16 },
     { decArr: 100, targetArr: 100 },
-    { nnH2vsH1: 0.6, nbH2vsH1: 0.6, revH2vsH1: 0.6, ebitdaH2vsH1: 0.6, mktH2vsH1: 0.6, arrVsPlan: 0, arrFromClose: 0 },
+    { nnForecastVsClosed: 0.6, nbForecastVsClosed: 0.6, revForecastVsClosed: 0.6, ebitdaForecastVsClosed: 0.6, mktForecastVsClosed: 0.6, arrVsPlan: 0, arrFromClose: 0 },
     { minCash: 10, cashFloor: 5, pipelineCoverage: 3, pipelineMin: 2 },
   );
   const revFlag = steep.find(f => f.id === "pace_rev");
-  check("a real half-versus-half jump still flags",
-    revFlag && revFlag.severity === "high" && revFlag.title.indexOf("runs ahead of H1") >= 0 && revFlag.title.indexOf("actuals") < 0);
+  check("a real forecast-versus-close jump still flags",
+    revFlag && revFlag.severity === "high" && revFlag.title.indexOf("Oct–Dec forecast runs ahead of Jan–Sep actuals") >= 0);
+  check("the flag does not call the forecast window H2",
+    revFlag && revFlag.title.indexOf("H2") < 0 && revFlag.detail.indexOf("Jul–Dec") < 0);
 }
 
 let failed = 0;
@@ -80,7 +106,7 @@ for (const [label, ok] of checks) {
   if (!ok) failed++;
 }
 if (failed) {
-  console.error(`\n${failed} overview half check(s) failed`);
+  console.error(`\n${failed} overview close-window check(s) failed`);
   process.exit(1);
 }
-console.log("\nall overview half checks passed");
+console.log("\nall overview close-window checks passed");
