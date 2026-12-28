@@ -2,7 +2,7 @@
 
 **Status:** Starter — settled routes only. Expand as feeds are verified.  
 **Rule:** Board / Reporting / Commentary read the **DW**. Engines may formula, then **write DW**.  
-**Last updated:** 2026-12-16.
+**Last updated:** 2026-12-28.
 
 Full field catalog: [FIELDS.md](./FIELDS.md) (also starter).  
 Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
@@ -25,7 +25,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 | Feed | DW | Surface | Notes |
 |---|---|---|---|
 | Actual GL detail (customer / demo load) | `gl_actuals` (Actual) | Financial statements, cash flow, cash forecast, Management P&L, MD&A, Board, marketing **spend** | Primary actuals source. Same classification every month. A vendor-payment file, a cash-flow CSV, or a recognition schedule does not replace the GL for one month. |
-| Forecast / Budget GL detail | `gl_actuals` and/or `forecast_gl_detail` (as loaded/synced) | Drilldown / engines | Scenario-tagged; not a substitute for Actual books |
+| Forecast / Budget GL detail | `gl_actuals` and/or `forecast_gl_detail` (as loaded/synced) | Drilldown / engines, Forecast P&L by team | Scenario-tagged; not a substitute for Actual books. The forecast P&L shows one row per department and account. Source on that row opens the forecast ledger for an open month. A saved forecast version that did not store account detail still reads this warehouse forecast GL, plus that draft's account edits. |
 | ARR / MRR movements | Opportunities and the subscription book. The waterfall is the compiled schedule | Board ARR, commentary, Forecast/Budget bridges | Show the schedule only when each movement equals the matching deals and the ending equals the contracts open that day. A smoothed or gap-filled waterfall is not the source. Trace: New Business is new logo only. Winback is Reactivation. First-year expansion is Expansion. First-year contraction is Contraction. No-start is Churn. A bucket whose customer rows do not foot stays a gap (D19). Do not split new-logo rows to force the tie. |
 | Marketing volumes (funnel, MQLs, channels) | Marketing / funnel tables | GTM, commentary volumes | **Volumes only** — dollars from GL 6300–6340 |
 | Vendor usage meters | Vendor usage marts | CoR bottom-up where metered | Display when loaded; don’t invent usage |
