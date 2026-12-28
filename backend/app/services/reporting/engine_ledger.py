@@ -269,6 +269,29 @@ def snapshot_gl_version(
     return int(result.rowcount or 0)
 
 
+def _existing_balances(session: Session, organization_id: uuid.UUID, version: str) -> dict[str, dict[str, float]]:
+    """Balances already on this ledger.
+
+    ``Actual``, ``Forecast``, and ``Budget`` are scenario names. An approved copy is
+    ``Forecast:<id>`` or ``Budget:<id>`` and is read as that ledger version. A copy that
+    has not been written yet is empty.
+    """
+    key = str(version or "")
+    scenario = key.lower()
+    if scenario in ("actual", "forecast", "budget"):
+        built, _flow = gl_balance_sheet_and_cash_flow_by_period(session, organization_id, scenario)
+        return built
+    from app.services.reporting.gl_balance_sheet import build_balance_sheet_and_cash_flow, fetch_gl_bs_rows
+    from app.services.reporting.gl_income_statement import fetch_gl_pl_rows
+
+    bs_rows = fetch_gl_bs_rows(session, organization_id, key)
+    pl_rows = fetch_gl_pl_rows(session, organization_id, key)
+    if not bs_rows and not pl_rows:
+        return {}
+    built, _flow = build_balance_sheet_and_cash_flow(bs_rows, pl_rows)
+    return built
+
+
 def post_engine_ledger(
     session: Session,
     organization_id: uuid.UUID,
@@ -295,7 +318,7 @@ def post_engine_ledger(
         built, _flow = gl_balance_sheet_and_cash_flow_by_period(session, organization_id, "actual")
     if opening_month not in built:
         raise ValueError(f"No {opening_month} balance sheet to start the {version} ledger from.")
-    existing, _existing_flow = gl_balance_sheet_and_cash_flow_by_period(session, organization_id, version.lower())
+    existing = _existing_balances(session, organization_id, version)
     kept: dict[str, dict[str, Decimal]] = {}
     for period in months:
         have = existing.get(period)
