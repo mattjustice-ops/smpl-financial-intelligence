@@ -156,6 +156,10 @@ check('overview MQLs are the plan total, including typed channel counts',
   /mqls: BUD_P\.map\(p => gtm\[p\]\.mqlBought\)/.test(be)
   && /plan MQLs/.test(be)
   && !/mqls: BUD_P\.map\(p => gtm\[p\]\.mqls\)/.test(be));
+check('overview budget-year charts read the plan on screen',
+  /function buildYoyCompare\(\) \{\r?\n  const plan = computeBudgetArr\(\);\r?\n  const is = computeIsPlan\(\);\r?\n  const hc = computeHcPlan\(\);\r?\n  const gtm = computeGtmPlan\(\);/.test(be)
+  && /hc: BUD_P\.map\(p => hc\[p\]\.headsTotal\)/.test(be)
+  && /mqls: BUD_P\.map\(p => gtm\[p\]\.mqlBought\)/.test(be));
 check('cost per MQL is channel spend ÷ that channel\'s MQLs', near(moved.channels['Paid Search'].cpl, moved.channels['Paid Search'].spend / 40));
 check('mix is channel spend ÷ the program total', near(moved.channels['Paid Search'].mix, moved.channels['Paid Search'].spend / moved.spend));
 ctx.STATE.gtmSpendByChannel = {};

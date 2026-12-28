@@ -5267,6 +5267,10 @@ function fcOvMissing(series) {
 function buildFcYoyCompare() {
   const year = parseInt(YEAR, 10);
   const isOf = p => getDisplayIS(p);
+  let hcPlan = null;
+  try {
+    if (typeof computeFcHcPlan === 'function' && typeof fcHcHasData === 'function' && fcHcHasData()) hcPlan = computeFcHcPlan();
+  } catch (e) { hcPlan = null; }
   const cur = {
     eop: ALL_P.map(p => {
       const a = getForecastARR(p);
@@ -5286,23 +5290,23 @@ function buildFcYoyCompare() {
       try { return typeof fcGtmAllocate === 'function' ? Number(fcGtmAllocate(p).spendTot) : null; } catch (e) { return null; }
     }),
     mqls: ALL_P.map(p => {
-      // Overview MQLs are loaded funnel only — never spend ÷ CPL.
+      // Current-year MQLs are the plan on screen. Closed months stay the loaded funnel.
+      // Never spend ÷ CPL.
       try {
-        const SO = window.SMPLOutlook;
-        if (SO && typeof SO.getLoadedFunnel === 'function') {
-          const loaded = SO.getLoadedFunnel(p, getCloseMonth());
-          if (loaded && loaded.mqls != null) return Number(loaded.mqls);
-        }
-        return null;
+        if (typeof fcGtmAllocate !== 'function') return null;
+        const sum = fcGtmAllocate(p).mqlSum;
+        return sum == null ? null : Number(sum);
       } catch (e) { return null; }
     }),
     cash: ALL_P.map(p => {
       const cfs = getDisplayCFS(p) || {};
       return cfs.end_cash != null ? Number(cfs.end_cash) : null;
     }),
-    // Overview headcount is the Forecast roster (WORKFORCE.heads_total), not the
-    // editable HC plan and not Budget plan heads.
-    hc: ALL_P.map(p => fcWfMonthValue(fcWorkforce().heads_total, p)),
+    // Current-year headcount is the headcount plan on screen. Closed months stay the roster.
+    hc: ALL_P.map(p => {
+      if (hcPlan && hcPlan[p] && hcPlan[p].headsTotal != null) return hcPlan[p].headsTotal;
+      return fcWfMonthValue(fcWorkforce().heads_total, p);
+    }),
   };
 
   const closeLbl = typeof getCloseMoLabel === 'function' ? getCloseMoLabel() : CLOSE_MO_LABEL;
@@ -5681,7 +5685,7 @@ function renderOverview(area) {
       </div>
       <div class="ov-card">
         <div class="ov-card-title">MQLs</div>
-        <div class="ov-card-sub">${grainQ ? 'Quarter total' : 'Monthly'} · loaded funnel only</div>
+        <div class="ov-card-sub">${grainQ ? 'Quarter total' : 'Monthly'} · plan MQLs</div>
         <div class="chart-wrap"><canvas id="ovMqlC"></canvas></div>
       </div>
       <div class="ov-card">
