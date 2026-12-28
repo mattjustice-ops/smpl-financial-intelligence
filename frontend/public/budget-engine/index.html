@@ -13593,11 +13593,15 @@ window.saveBudgetVersion = async function(status, opts) {
       paintBudgetScreenNote(updatedLine);
       const statusEl = document.getElementById('statusLine');
       if (statusEl) statusEl.textContent = updatedLine;
+      try { rememberBudgetScreen(await window.SMPLOutlook.resolveOrgId({ waitForParent: true }), String(openDraft.id)); } catch (e) { /* the update already landed */ }
       alert(updatedLine);
       refresh();
       return;
     }
     if (wh.id && entry) { entry.serverId = wh.id; persistBudgetVersions(); }
+    if (wh && wh.id) {
+      try { rememberBudgetScreen(await window.SMPLOutlook.resolveOrgId({ waitForParent: true }), String(wh.id)); } catch (e) { /* the save already landed */ }
+    }
     if (status === 'final' && (wh.reason === 'promote' || wh.reason === 'draft')) {
       entry.status = 'draft';
       priorFinals.forEach(v => { v.status = 'final'; });
@@ -13689,8 +13693,34 @@ async function promoteSavedBudgetVersion(serverId) {
   return { ok: true, promoted: true, id: serverId };
 }
 
+function budgetScreenMemoryKey(orgId) {
+  return 'smpl.budgetEngine.screen.' + orgId;
+}
+function rememberBudgetScreen(orgId, versionId) {
+  if (!orgId) return;
+  try { localStorage.setItem(budgetScreenMemoryKey(orgId), versionId || 'loaded'); } catch (e) { /* private mode */ }
+}
+async function restoreRememberedBudgetScreen() {
+  if (window._budgetScreenRestored) return;
+  if (!window.SMPLOutlook || typeof window.SMPLOutlook.resolveOrgId !== 'function') return;
+  let orgId = null;
+  try { orgId = await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
+  if (!orgId) return;
+  window._budgetScreenRestored = true;
+  let remembered = null;
+  try { remembered = localStorage.getItem(budgetScreenMemoryKey(orgId)); } catch (e) { remembered = null; }
+  if (!remembered || remembered === 'loaded') return;
+  await showSavedBudgetVersion(remembered);
+  if (!_viewingBudgetVersion || String(_viewingBudgetVersion.id) !== String(remembered)) {
+    rememberBudgetScreen(orgId, 'loaded');
+  }
+}
+
 async function showBudgetInUse() {
   _viewingBudgetVersion = null;
+  if (window.SMPLOutlook && typeof window.SMPLOutlook.resolveOrgId === 'function') {
+    window.SMPLOutlook.resolveOrgId({ waitForParent: true }).then(function(orgId){ rememberBudgetScreen(orgId, 'loaded'); }).catch(function(){});
+  }
   resetBudgetWorkspace();
   let restored = false;
   try {
@@ -13739,6 +13769,7 @@ async function showSavedBudgetVersion(serverId) {
     return;
   }
   _viewingBudgetVersion = { id: v.id, name: v.version_name, status: v.status || 'draft' };
+  rememberBudgetScreen(orgId, String(v.id));
   reseedPlanFromHistory('show-version');
   restoreSavedBudgetAssumptions(v.levers);
   seedHcDefaults();
@@ -14030,6 +14061,7 @@ async function init() {
       : 'Base plan · growth ' + STATE.yoyEndingArrGrowthPct.toFixed(1) + '% from the loaded trajectory (rev ' + BUDGET_PLAN_REV + '; YoY lever rebalances waterfall)');
   }
   refresh();
+  try { await restoreRememberedBudgetScreen(); } catch (e) { console.warn('[budget-engine] remembered version', e); }
   try { await syncCompanyWorkingPlan(); } catch (e) { console.warn('[budget-engine] company file', e); }
   if (!_companyPlanPoll) {
     _companyPlanPoll = setInterval(() => { pollCompanyWorkingPlan().catch(() => {}); }, 4000);
