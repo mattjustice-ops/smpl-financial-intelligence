@@ -26,6 +26,7 @@ Terms as used by the platform and principles layer.
 | Tie-out | Checks that numbers foot; failing checks block or flag loads. |
 | Usage meters / vendor usage | Unit × unit-cost feeds for metered CoR / related accounts. |
 | Waterfall | ARR/MRR or pipeline roll-forward by movement type. |
+| Forecast P&L account row | One department and one GL account on the forecast engine P&L. Each department is its own block. The forecast cell is millions. |
 | Forecast revenue split | Subscription, recurring services, and implementation on a forecast income statement. Total revenue is those three lines. |
 | Close Engine / Table Update / Freeze | Customer close compile → grain/insight packs → month freeze artifacts. |
 | CURRENT.md / spine rung | Only active commentary build goal. |
