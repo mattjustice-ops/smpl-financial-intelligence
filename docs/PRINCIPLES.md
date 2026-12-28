@@ -37,6 +37,10 @@ The executive discussion is one comparison. The opening is one paragraph. Each s
 
 Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.
 
+## Forecast risk checks follow the close
+
+Plan Assurance pace checks on the forecast overview compare the monthly average of closed months through the loaded close with the monthly average of the remaining forecast months. A September close compares January–September actuals with October–December forecast. January–June versus July–December is a calendar split. It is not the forecast window.
+
 ---
 
 ## Principles
@@ -101,6 +105,9 @@ Import only saves the files or loads data. Table Update is the step that builds 
 | G19 | Restate a fact in a second commentary section, or in a second dollar format | One section, one subject, one voice. |
 | G20 | Use a file because one month on it is complete, and leave the other months blank or fill them from somewhere else | The source has to carry the same fields every month. Headcount actuals stay on the payroll register. Payroll dollars stay on the GL. A month missing those fields is a missing load in `OPEN_ITEMS.md`. |
 | G21 | Build or suggest a comparison we would not want to review | Stop. Name the comparison first. The people chart is one labor walk from budget to actual (`OPEN_ITEMS.md` D24). Do not put a different walk in the pull request and then decide it was the wrong one. |
+| G22 | Park winback in New Business, or show Reactivation from Customer Success reactivation only | Use the movement lines in P30 on the board, both engines, and every saved version. |
+| G23 | Let a saved version, or an overview chart, read a different book than the one on screen | Show that version’s own plan and statements. Leave the warehouse book in use until promote. |
+| G24 | Fix a line or a version rule and leave the living docs on the old reading | Write the operating rule into `PRINCIPLES.md`, `DECISIONS.md`, and `data/DATA_MAP.md` in the same pass. |
 
 ---
 

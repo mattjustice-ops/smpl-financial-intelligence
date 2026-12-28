@@ -447,12 +447,12 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
     <span class="period-badge" id="warehouseStatus">Loading warehouse…</span>
     <select class="period-badge" id="forecastVersionBadge" aria-label="Forecast version"><option value="loaded">Forecast</option></select>
     <select class="period-badge" id="budgetVersionBadge" aria-label="Budget version"><option value="loaded">Budget</option></select>
-    <div class="hz-tabs" id="hzTabs" title="Jan–Jun Actual · Jul–Dec Forecast">
+    <div class="hz-tabs" id="hzTabs" title="Actual through close · forecast after close">
       <button class="hz-tab" onclick="setHz('3p9',this)">3 + 9</button>
-      <button class="hz-tab on" onclick="setHz('6p6',this)">6 + 6</button>
+      <button class="hz-tab" onclick="setHz('6p6',this)">6 + 6</button>
       <button class="hz-tab" onclick="setHz('9p3',this)">9 + 3</button>
     </div>
-    <span class="hz-label" id="hzLabel">Jan–Jun Actual · Jul–Dec Forecast</span>
+    <span class="hz-label" id="hzLabel">Actual through close · forecast after close</span>
     <select class="skin-select" id="skinSelect" onchange="SMPLSkin.apply(this.value, function(){ if(document.getElementById('slideArea')?.children.length) showTab(curTab); })" aria-label="Design skin">
       <option value="canvas">Canvas</option>
       <option value="smpl">SMPL</option>
@@ -501,7 +501,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
 <script src="/shared/smpl-outlook.js?v=47"></script>
-<script src="/shared/source-trace.js?v=3"></script>
+<script src="/shared/source-trace.js?v=4"></script>
 <script src="/shared/smpl-provenance.js?v=7"></script>
 <script src="/shared/smpl-pipeline.js?v=5"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
@@ -1095,23 +1095,43 @@ function outlookDataReady(){
 }
 var hz='6p6', curTab='overview', reqActive={}, charts={};
 const HORIZON={};
+function fcHorizonForClose(){
+  if (CLOSE_MO_IDX === 2) return '3p9';
+  if (CLOSE_MO_IDX === 8) return '9p3';
+  return '6p6';
+}
 function fcBuildHorizon(){
   if(!Array.isArray(ALL_P)||!ALL_P.length) return;
   HORIZON['3p9']={act:ALL_P.slice(0,3),fc:ALL_P.slice(3),label:'Jan-Mar Actual · Apr-Dec Forecast'};
   HORIZON['6p6']={act:ACT_P,fc:FC_P,label:`Jan-${CLOSE_MO_LABEL} Actual · ${FC_START_LABEL}-Dec Forecast`};
   HORIZON['9p3']={act:ALL_P.slice(0,9),fc:ALL_P.slice(9),label:'Jan-Sep Actual · Oct-Dec Forecast'};
 }
+function fcPaintHorizonChrome(){
+  const key = HORIZON[hz] ? hz : fcHorizonForClose();
+  hz = key;
+  const lbl=document.getElementById('hzLabel');
+  if(lbl && HORIZON[hz]) lbl.textContent=HORIZON[hz].label;
+  const tabs=document.getElementById('hzTabs');
+  if(tabs && HORIZON[hz]) tabs.title=HORIZON[hz].label;
+  document.querySelectorAll('.hz-tab').forEach(b=>{
+    const t=(b.textContent||'').replace(/\s/g,'');
+    const id=t==='3+9'?'3p9':t==='9+3'?'9p3':'6p6';
+    b.classList.toggle('on', id===hz);
+  });
+}
 fcBuildHorizon();
+if (typeof CLOSE_MO_IDX === 'number') {
+  hz = fcHorizonForClose();
+  fcPaintHorizonChrome();
+}
 
 /** Re-point every month list at the loaded close month (called after a live load). */
 function fcApplyCloseMonth(cm){
   if(!cm || cm===CLOSE_MONTH) return false;
   fcSetCloseConstants(cm);
   fcBuildHorizon();
-  const lbl=document.getElementById('hzLabel');
-  if(lbl && HORIZON[hz]) lbl.textContent=HORIZON[hz].label;
-  const tabs=document.getElementById('hzTabs');
-  if(tabs && HORIZON[hz]) tabs.title=HORIZON[hz].label;
+  hz = fcHorizonForClose();
+  fcPaintHorizonChrome();
   return true;
 }
 const DEPT_COLORS={Sales:'#185FA5',Marketing:'#BA7517','R&D':'#1D9E75',Product:'#534AB7','Customer Success':'#0F6E56',Support:'#888780','G&A':'#A32D2D',Finance:'#64748B'};
@@ -4333,66 +4353,81 @@ function fcYoyPct(curr, prior) {
   return (curr - prior) / Math.abs(prior);
 }
 
-/** Calendar halves. Six months each — not closed months vs open months. */
-function fcCalendarHalfSums(series) {
-  const vals = series || [];
+function fcMeanSeries(arr) {
+  let s = 0, n = 0;
+  for (const v of arr || []) {
+    if (v != null && !isNaN(v)) { s += v; n += 1; }
+  }
+  return n ? s / n : null;
+}
+
+function fcMonthRangeLabel(periods) {
+  if (!periods || !periods.length) return '—';
+  const a = MO12[parseInt(String(periods[0]).slice(5), 10) - 1];
+  const b = MO12[parseInt(String(periods[periods.length - 1]).slice(5), 10) - 1];
+  return periods.length === 1 ? a : `${a}–${b}`;
+}
+
+/** Closed months through the loaded close, and the remaining forecast months. */
+function fcCloseWindowSums(series) {
+  const close = getCloseMonth();
+  const closed = [];
+  const forecast = [];
+  (ALL_P || []).forEach((p, i) => {
+    const v = (series || [])[i];
+    if (p <= close) closed.push(v);
+    else forecast.push(v);
+  });
   return {
-    h1: fcSumSeries(vals.slice(0, 6)),
-    h2: fcSumSeries(vals.slice(6, 12)),
+    closed: fcSumSeries(closed),
+    forecast: fcSumSeries(forecast),
+    closedAvg: fcMeanSeries(closed),
+    forecastAvg: fcMeanSeries(forecast),
+    closedN: closed.length,
+    forecastN: forecast.length,
   };
 }
 
-/** Which months inside a calendar half are locked actuals, and which are still forecast. */
-function fcHalfMixLabel(fromIdx, toIdx) {
-  const months = ALL_P.slice(fromIdx, toIdx);
-  const close = getCloseMonth();
-  const act = months.filter(p => p <= close).length;
-  const open = months.length - act;
-  const range = fromIdx === 0 ? 'Jan–Jun' : 'Jul–Dec';
-  if (!open) return `${range} · actuals`;
-  if (!act) return `${range} · forecast`;
-  const closeLbl = typeof getCloseMoLabel === 'function' ? getCloseMoLabel() : CLOSE_MO_LABEL;
-  return `${range} · actuals through ${closeLbl}, then forecast`;
-}
-
 /**
- * Outlier review: calendar H1 (Jan–Jun) vs calendar H2 (Jul–Dec), six months each,
- * plus Dec vs base plan. Months through the close are actuals; later months are forecast.
+ * Outlier review: monthly average of closed months through the close vs monthly
+ * average of the remaining forecast months, plus Dec vs base plan.
  */
-function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
+function runFcHistoryOutlierReview(closed, forecast, fy, deltas, plan) {
   const findings = [];
   const pp = (r) => r == null ? '—' : `${(r * 100).toFixed(1)}%`;
   let inLine = 0;
   const push = (f) => findings.push(f);
   const noteInLine = () => { inLine += 1; };
+  const closedRange = (closed && closed.range) || 'closed months';
+  const forecastRange = (forecast && forecast.range) || 'forecast months';
 
   const paceChecks = [
-    { id: 'nn', label: 'Net new ARR', h1: h1.nn, h2: h2.nn, d: deltas.nnH2vsH1, highPp: 40, medPp: 20 },
-    { id: 'rev', label: 'Revenue', h1: h1.rev, h2: h2.rev, d: deltas.revH2vsH1, highPp: 35, medPp: 18 },
-    { id: 'ebitda', label: 'EBITDA', h1: h1.ebitda, h2: h2.ebitda, d: deltas.ebitdaH2vsH1, highPp: 50, medPp: 25 },
-    { id: 'mkt', label: 'Marketing spend', h1: h1.mkt, h2: h2.mkt, d: deltas.mktH2vsH1, highPp: 40, medPp: 20 },
-    { id: 'nb', label: 'New Business ARR', h1: h1.nb, h2: h2.nb, d: deltas.nbH2vsH1, highPp: 45, medPp: 22 },
+    { id: 'nn', label: 'Net new ARR', closed: closed.nn, forecast: forecast.nn, d: deltas.nnForecastVsClosed, highPp: 40, medPp: 20 },
+    { id: 'rev', label: 'Revenue', closed: closed.rev, forecast: forecast.rev, d: deltas.revForecastVsClosed, highPp: 35, medPp: 18 },
+    { id: 'ebitda', label: 'EBITDA', closed: closed.ebitda, forecast: forecast.ebitda, d: deltas.ebitdaForecastVsClosed, highPp: 50, medPp: 25 },
+    { id: 'mkt', label: 'Marketing spend', closed: closed.mkt, forecast: forecast.mkt, d: deltas.mktForecastVsClosed, highPp: 40, medPp: 20 },
+    { id: 'nb', label: 'New Business ARR', closed: closed.nb, forecast: forecast.nb, d: deltas.nbForecastVsClosed, highPp: 45, medPp: 22 },
   ];
   paceChecks.forEach(m => {
-    if (m.d == null || m.h1 == null) return;
+    if (m.d == null || m.closed == null || !forecast.n) return;
     const stepPp = m.d * 100;
     const abs = Math.abs(stepPp);
     if (abs >= m.highPp) {
       push({
         id: `pace_${m.id}`,
         severity: abs >= m.highPp + 15 ? 'high' : 'medium',
-        title: `${m.label}: H2 ${stepPp > 0 ? 'runs ahead of' : 'runs behind'} H1`,
-        detail: `Jul–Dec ${fM(m.h2, 1)} vs Jan–Jun ${fM(m.h1, 1)} (${stepPp > 0 ? '+' : ''}${stepPp.toFixed(1)}%).`,
-        citation: `Jan–Jun vs Jul–Dec · six months each · ${m.label}`,
+        title: `${m.label}: ${forecastRange} forecast ${stepPp > 0 ? 'runs ahead of' : 'runs behind'} ${closedRange} actuals`,
+        detail: `${forecastRange} monthly average ${fM(m.forecast, 1)} vs ${closedRange} ${fM(m.closed, 1)} (${stepPp > 0 ? '+' : ''}${stepPp.toFixed(1)}%).`,
+        citation: `${closedRange} actuals vs ${forecastRange} forecast · monthly average · ${m.label}`,
         lens: 'intra_year',
       });
     } else if (abs >= m.medPp) {
       push({
         id: `pace_tilt_${m.id}`,
         severity: 'info',
-        title: `${m.label}: mild H1 to H2 shift`,
-        detail: `Jul–Dec vs Jan–Jun ${pp(m.d)}.`,
-        citation: `Jan–Jun vs Jul–Dec · ${m.label}`,
+        title: `${m.label}: mild shift from ${closedRange} actuals to ${forecastRange} forecast`,
+        detail: `${forecastRange} vs ${closedRange} ${pp(m.d)}.`,
+        citation: `${closedRange} vs ${forecastRange} · ${m.label}`,
         lens: 'intra_year',
       });
     } else {
@@ -4426,7 +4461,7 @@ function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
         id: 'close_to_dec',
         severity: Math.abs(g) >= 18 ? 'high' : 'medium',
         title: `Close→Dec ARR move ${g > 0 ? 'steep' : 'compressed'}`,
-        detail: `${fM(h1.endArr, 1)} at close → Dec ${fM(fy.decArr, 1)} (${g > 0 ? '+' : ''}${g.toFixed(1)}%).`,
+        detail: `${fM(closed.endArr, 1)} at close → Dec ${fM(fy.decArr, 1)} (${g > 0 ? '+' : ''}${g.toFixed(1)}%).`,
         citation: 'Ending ARR at close vs Dec forecast',
         lens: 'intra_year',
       });
@@ -4448,13 +4483,13 @@ function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
     noteInLine();
   }
 
-  if (deltas.mktH2vsH1 != null && deltas.nnH2vsH1 != null && deltas.mktH2vsH1 > deltas.nnH2vsH1 + 0.20) {
+  if (deltas.mktForecastVsClosed != null && deltas.nnForecastVsClosed != null && deltas.mktForecastVsClosed > deltas.nnForecastVsClosed + 0.20) {
     push({
       id: 'cross_mkt_nn',
       severity: 'medium',
-      title: 'H2 marketing outruns net-new ARR versus H1',
-      detail: `Marketing Jul–Dec vs Jan–Jun ${pp(deltas.mktH2vsH1)}; net new ${pp(deltas.nnH2vsH1)}.`,
-      citation: 'Jan–Jun vs Jul–Dec · program spend vs net new ARR',
+      title: `${forecastRange} marketing outruns net-new ARR versus ${closedRange} actuals`,
+      detail: `Marketing ${forecastRange} vs ${closedRange} ${pp(deltas.mktForecastVsClosed)}; net new ${pp(deltas.nnForecastVsClosed)}.`,
+      citation: `${closedRange} vs ${forecastRange} · program spend vs net new ARR`,
       lens: 'cross_metric',
     });
   }
@@ -4476,7 +4511,7 @@ function runFcHistoryOutlierReview(h1, h2, fy, deltas, plan) {
     id: 'fc_review_basis',
     severity: 'info',
     title: 'Review basis',
-    detail: `Scanned ${h1.label} vs ${h2.label}. ${h1.source}. ${h2.source}. Also checked Dec vs base plan, the cash floor, and pipeline cover.`,
+    detail: `Scanned ${closed.label} vs ${forecast.label}. ${closed.source}. ${forecast.source}. Also checked Dec vs base plan, the cash floor, and pipeline cover.`,
     citation: 'runFcHistoryOutlierReview · buildFcAssuranceHistoryPacket',
     lens: 'meta',
   });
@@ -4526,30 +4561,44 @@ function buildFcAssuranceHistoryPacket(planPacket) {
     return a && a.arr_eop != null ? Number(a.arr_eop) : null;
   });
 
-  const nnH = fcCalendarHalfSums(nn);
-  const nbH = fcCalendarHalfSums(nb);
-  const revH = fcCalendarHalfSums(rev);
-  const ebitdaH = fcCalendarHalfSums(ebitda);
-  const mktH = fcCalendarHalfSums(mkt);
-  const h1 = {
-    label: 'H1 · Jan–Jun',
-    source: fcHalfMixLabel(0, 6),
-    nn: nnH.h1,
-    nb: nbH.h1,
-    rev: revH.h1,
-    ebitda: ebitdaH.h1,
-    mkt: mktH.h1,
+  const nnH = fcCloseWindowSums(nn);
+  const nbH = fcCloseWindowSums(nb);
+  const revH = fcCloseWindowSums(rev);
+  const ebitdaH = fcCloseWindowSums(ebitda);
+  const mktH = fcCloseWindowSums(mkt);
+  const closedRange = fcMonthRangeLabel(ACT_P);
+  const forecastRange = fcMonthRangeLabel(FC_P);
+  const closed = {
+    range: closedRange,
+    label: `${closedRange} · actuals`,
+    source: `${closedRange} · actuals through ${closeLbl}`,
+    n: nnH.closedN,
+    nn: nnH.closedAvg,
+    nb: nbH.closedAvg,
+    rev: revH.closedAvg,
+    ebitda: ebitdaH.closedAvg,
+    mkt: mktH.closedAvg,
+    nnSum: nnH.closed,
+    revSum: revH.closed,
+    ebitdaSum: ebitdaH.closed,
+    mktSum: mktH.closed,
     endArr: actN ? eop[actN - 1] : null,
     endCash: actN ? cash[actN - 1] : null,
   };
-  const h2 = {
-    label: 'H2 · Jul–Dec',
-    source: fcHalfMixLabel(6, 12),
-    nn: nnH.h2,
-    nb: nbH.h2,
-    rev: revH.h2,
-    ebitda: ebitdaH.h2,
-    mkt: mktH.h2,
+  const forecast = {
+    range: forecastRange,
+    label: `${forecastRange} · forecast`,
+    source: FC_P.length ? `${forecastRange} · forecast` : 'No forecast months after the close',
+    n: nnH.forecastN,
+    nn: nnH.forecastAvg,
+    nb: nbH.forecastAvg,
+    rev: revH.forecastAvg,
+    ebitda: ebitdaH.forecastAvg,
+    mkt: mktH.forecastAvg,
+    nnSum: nnH.forecast,
+    revSum: revH.forecast,
+    ebitdaSum: ebitdaH.forecast,
+    mktSum: mktH.forecast,
     endArr: plan.decArr,
     endCash: plan.endCash,
   };
@@ -4566,16 +4615,16 @@ function buildFcAssuranceHistoryPacket(planPacket) {
     targetArr: plan.targetArr,
   };
   const deltas = {
-    nnH2vsH1: fcYoyPct(h2.nn, h1.nn),
-    nbH2vsH1: fcYoyPct(h2.nb, h1.nb),
-    revH2vsH1: fcYoyPct(h2.rev, h1.rev),
-    ebitdaH2vsH1: fcYoyPct(h2.ebitda, h1.ebitda),
-    mktH2vsH1: fcYoyPct(h2.mkt, h1.mkt),
+    nnForecastVsClosed: fcYoyPct(forecast.nn, closed.nn),
+    nbForecastVsClosed: fcYoyPct(forecast.nb, closed.nb),
+    revForecastVsClosed: fcYoyPct(forecast.rev, closed.rev),
+    ebitdaForecastVsClosed: fcYoyPct(forecast.ebitda, closed.ebitda),
+    mktForecastVsClosed: fcYoyPct(forecast.mkt, closed.mkt),
     arrVsPlan: fcYoyPct(plan.decArr, plan.targetArr),
-    arrFromClose: fcYoyPct(plan.decArr, h1.endArr),
+    arrFromClose: fcYoyPct(plan.decArr, closed.endArr),
   };
-  const findings = runFcHistoryOutlierReview(h1, h2, fy, deltas, plan);
-  return { closeMonth: close, closeLbl, h1, h2, fy, deltas, findings, plan };
+  const findings = runFcHistoryOutlierReview(closed, forecast, fy, deltas, plan);
+  return { closeMonth: close, closeLbl, closed, forecast, fy, deltas, findings, plan };
 }
 
 function buildDeterministicFcHistoryNarrative(hist) {
@@ -4584,13 +4633,13 @@ function buildDeterministicFcHistoryNarrative(hist) {
   const pp = (r) => r == null ? '—' : `${(r * 100).toFixed(1)}%`;
   const lines = [];
   lines.push(
-    `Jan–Jun vs Jul–Dec (six months each; ${h.h1.source}; ${h.h2.source}): close ending ARR ${fM(h.h1.endArr, 1)} → Dec ${fM(h.fy.decArr, 1)} (${pp(d.arrFromClose)}), ` +
-    `H1 net new ${fM(h.h1.nn, 1)} → H2 ${fM(h.h2.nn, 1)} (${pp(d.nnH2vsH1)}), revenue ${fM(h.h1.rev, 1)} → ${fM(h.h2.rev, 1)} (${pp(d.revH2vsH1)}).`,
+    `${h.closed.range} actuals vs ${h.forecast.range} forecast (monthly average; ${h.closed.source}; ${h.forecast.source}): close ending ARR ${fM(h.closed.endArr, 1)} → Dec ${fM(h.fy.decArr, 1)} (${pp(d.arrFromClose)}), ` +
+    `net new ${fM(h.closed.nn, 1)} → ${fM(h.forecast.nn, 1)} (${pp(d.nnForecastVsClosed)}), revenue ${fM(h.closed.rev, 1)} → ${fM(h.forecast.rev, 1)} (${pp(d.revForecastVsClosed)}).`,
   );
   lines.push(
     `Base plan Dec ${fM(h.fy.targetArr, 1)} vs forecast path ${fM(h.fy.decArr, 1)} (${pp(d.arrVsPlan)}). ` +
-    `Cash at close ${fM(h.h1.endCash, 1)} → Dec ${fM(h.fy.decCash, 1)}; H1 EBITDA ${fM(h.h1.ebitda, 1)} → H2 ${fM(h.h2.ebitda, 1)}; ` +
-    `marketing ${fM(h.h1.mkt, 1)} → ${fM(h.h2.mkt, 1)}. H1 is January through June and H2 is July through December. A month through the close stays actual; a later month stays forecast.`,
+    `Cash at close ${fM(h.closed.endCash, 1)} → Dec ${fM(h.fy.decCash, 1)}; EBITDA ${fM(h.closed.ebitda, 1)} → ${fM(h.forecast.ebitda, 1)}; ` +
+    `marketing ${fM(h.closed.mkt, 1)} → ${fM(h.forecast.mkt, 1)}. A month through the close stays actual; a later month stays forecast.`,
   );
   const flags = (h.findings || []).filter(f => f.severity === 'high' || f.severity === 'medium');
   const infos = (h.findings || []).filter(f => f.severity === 'info' && f.lens !== 'meta');
@@ -4796,9 +4845,9 @@ function buildFcAssuranceEvidenceAllowlist(opts) {
 
   if (hist) {
     [
-      hist.h1 && hist.h1.endArr, hist.h1 && hist.h1.nn, hist.h1 && hist.h1.rev, hist.h1 && hist.h1.ebitda,
-      hist.h1 && hist.h1.mkt, hist.h1 && hist.h1.endCash,
-      hist.h2 && hist.h2.nn, hist.h2 && hist.h2.rev, hist.h2 && hist.h2.ebitda, hist.h2 && hist.h2.mkt,
+      hist.closed && hist.closed.endArr, hist.closed && hist.closed.nn, hist.closed && hist.closed.rev, hist.closed && hist.closed.ebitda,
+      hist.closed && hist.closed.mkt, hist.closed && hist.closed.endCash,
+      hist.forecast && hist.forecast.nn, hist.forecast && hist.forecast.rev, hist.forecast && hist.forecast.ebitda, hist.forecast && hist.forecast.mkt,
       hist.fy && hist.fy.decArr, hist.fy && hist.fy.targetArr, hist.fy && hist.fy.decCash,
     ].forEach(v => fcAssurePushMoney(money, v));
     if (hist.deltas) {
@@ -5733,7 +5782,7 @@ function renderOverview(area) {
       FY net new ${fM(fyNn, 1)} ·
       Dec ARR ${fM(decArr, 1)} vs base ${fM(packet.targetArr, 1)} ·
       Dec cash ${fM(endCash, 1)}
-      <span style="color:var(--text3)"> · YoY lines should rhyme with history; a steep Jul–Dec vs Jan–Jun break shows up in the risk strip</span>
+      <span style="color:var(--text3)"> · YoY lines should rhyme with history; a steep break from closed-month pace to the remaining forecast shows up in the risk strip</span>
     </div>
   </div>`;
 
@@ -5943,7 +5992,7 @@ function renderARR(area){
       '<div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px">'+
         '<div>'+
           '<div class="card-title">ARR movement — '+CLOSE_MO_LABEL+' Actual to Dec Forecast</div>'+
-          '<div class="card-sub">Cumulative Jul–Dec pipeline movements (matches table below)</div>'+
+          '<div class="card-sub">Cumulative '+(FC_START_LABEL||'')+'–Dec pipeline movements (matches table below)</div>'+
         '</div>'+
         '<div style="display:flex;gap:16px;flex-wrap:wrap">'+
           '<div style="text-align:right"><div style="font-size:9.5px;color:var(--text2);font-weight:500">'+CLOSE_MO_LABEL+' Actual EOP</div><div style="font-family:var(--mono);font-size:16px;font-weight:500;color:var(--teal)">'+fM(bop_arr,1)+'</div></div>'+
@@ -6976,11 +7025,22 @@ function fcPlAttr(s) {
   return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function fcPlSpendInput(key, period, amt, edited) {
-  const title = edited ? 'Edited — replaces the GL amount. Re-enter the GL amount to clear.' : 'Edit $M';
-  return `<input class="hc-hire" style="width:58px;color:var(--amber)${edited ? ';font-weight:700;text-decoration:underline' : ''}" value="${((amt || 0) / 1e6).toFixed(3)}" title="${title}"
+function fcPlSpendInput(key, period, amt, edited, gl) {
+  const parts = fcPlSplitKey(key);
+  const glText = gl == null ? '' : ` Forecast GL ${parts.team} ${parts.account} is $${Math.round(Number(gl) || 0).toLocaleString('en-US')}.`;
+  const title = (edited ? 'Edited — replaces the GL amount. Re-enter the GL amount to clear.' : 'Edit $M.') + glText + ' This cell is millions. 0.880 is $880,000.';
+  return `<input class="hc-hire" style="width:58px;color:var(--amber)${edited ? ';font-weight:700;text-decoration:underline' : ''}" value="${((amt || 0) / 1e6).toFixed(3)}" title="${fcPlAttr(title)}"
     data-key="${fcPlAttr(key)}" onchange="updateFcPlSpend(this.dataset.key,'${period}',this.value)"
     onclick="event.stopPropagation()">`;
+}
+
+function fcPlJs(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+function fcPlAccountSource(period, team, account) {
+  const title = `${team} ${account} ${period}`;
+  return `<button type="button" class="lock-tag lock-link" title="Records behind ${fcPlAttr(title)}" onclick="event.stopPropagation();SMPLSourceTrace.open({period:'${period}',grain:'account',accountName:'${fcPlJs(account)}',department:'${fcPlJs(team)}',title:'${fcPlJs(title)}'})">Source</button>`;
 }
 
 function fcPlMonthHeaders(periods) {
@@ -7026,7 +7086,7 @@ function renderPnL(area) {
 
   let html = `<div class="slide">
     <div class="slide-title">P&amp;L by team · Act + Fcst</div>
-    <div class="slide-sub">Labor follows the Headcount plan. Software, travel, and the other discretionary accounts are the general ledger — edit a forecast month here. Actual months stay the closed ledger. These totals are the Income Statement's S&amp;M, R&amp;D and G&amp;A.</div>
+    <div class="slide-sub">Labor follows the Headcount plan. Software, travel, and the other discretionary accounts are the general ledger — edit a forecast month here, in $M. Each department account is its own row, listed by department, one department and then the next. Actual months stay the closed ledger. Source on a row opens that department and account. These totals are the Income Statement's S&amp;M, R&amp;D and G&amp;A.</div>
     <div class="hc-toolbar">
       ${tabs.map(t => `<button type="button" class="hc-tog${dept === t.key ? ' on' : ''}" onclick="setFcPlDept('${t.key}')">${t.label}</button>`).join('')}
       ${editCount ? `<button type="button" class="hc-tog" onclick="resetFcPlSpend()">Clear ${editCount} account edit${editCount === 1 ? '' : 's'}</button>` : ''}
@@ -7085,53 +7145,63 @@ function renderPnL(area) {
 
   const spec = FC_PL_DEPTS.find(d => d.key === dept);
   const lineKey = spec.line;
-  const laborAcct = {};
-  const discAcct = {};
+  const laborRows = [];
+  const discRows = [];
+  const rowById = {};
   allP.forEach(p => {
     const teams = plAll[p].lines[lineKey].teams;
     Object.keys(teams).forEach(team => {
       if (fcHcMapDept(team) !== dept) return;
       Object.keys(teams[team].accounts).forEach(acct => {
-        const bucket = fcPlIsLabor(acct) ? laborAcct : discAcct;
-        if (!bucket[acct]) bucket[acct] = {};
-        bucket[acct][p] = teams[team].accounts[acct];
+        const id = team + '|' + acct;
+        if (!rowById[id]) {
+          rowById[id] = { team, acct, byP: {} };
+          (fcPlIsLabor(acct) ? laborRows : discRows).push(rowById[id]);
+        }
+        rowById[id].byP[p] = teams[team].accounts[acct];
       });
     });
   });
-  const byFy = bucket => Object.keys(bucket).sort((a, b) => {
-    const sa = allP.reduce((s, p) => s + ((bucket[a][p] && bucket[a][p].amt) || 0), 0);
-    const sb = allP.reduce((s, p) => s + ((bucket[b][p] && bucket[b][p].amt) || 0), 0);
-    return Math.abs(sb) - Math.abs(sa) || a.localeCompare(b);
+  const byAccount = rows => rows.slice().sort((a, b) => a.acct.localeCompare(b.acct));
+  const deptOrder = ((FC_HC_DEPTS.find(d => d.key === dept) || {}).srcDepts || []).slice();
+  const teamsSeen = [];
+  laborRows.concat(discRows).forEach(row => {
+    if (teamsSeen.indexOf(row.team) < 0) teamsSeen.push(row.team);
   });
-  const acctAmt = (bucket, acct, p) => (bucket[acct] && bucket[acct][p] ? bucket[acct][p].amt : 0);
+  teamsSeen.sort((a, b) => {
+    const ia = deptOrder.indexOf(a);
+    const ib = deptOrder.indexOf(b);
+    return (ia < 0 ? deptOrder.length : ia) - (ib < 0 ? deptOrder.length : ib) || a.localeCompare(b);
+  });
+  const rowAmt = (row, p) => (row.byP[p] ? row.byP[p].amt : 0);
+  const rowLabel = row => `${fcPlAttr(row.acct)} · ${fcPlAttr(row.team)} ${fcPlAccountSource(close, row.team, row.acct)}`;
   const fyDept = fySum(p => fcPlDeptTotal(plAll[p], dept));
 
   html += `
     <div class="hc-banner"><strong>${spec.label}</strong> · FY ${fM(fyDept)}.
-      Labor is the loaded payroll, and it moves when Headcount changes. Amber cells are discretionary forecast accounts ($M) — software, travel, and the rest. Actual months are locked.</div>
-    <div class="hc-legend"><i></i> Amber = discretionary forecast account ($M); underlined = edited.</div>
+      Labor is the loaded payroll, and it moves when Headcount changes. Rows are listed by department, one department and then the next. Each department account is its own row. Amber cells are discretionary forecast accounts in $M — 0.880 is $880,000. An actual amount under $1,000 is shown in dollars. Actual months are locked. Source opens that department and account.</div>
+    <div class="hc-legend"><i></i> Amber = discretionary forecast account ($M); underlined = edited. ${originTag('Headcount', 'headcount', { title: 'Open Headcount' })}</div>
     <div class="hc-wrap"><table class="hc-tbl"><thead><tr><th class="line-h">Line</th>${fcPlMonthHeaders(allP)}</tr></thead><tbody>`;
 
-  html += secRow(`Labor ${originTag('Headcount', 'headcount', { title: 'Open Headcount' })}`);
-  byFy(laborAcct).forEach(acct => {
-    html += moneyRow(fcPlAttr(acct), p => acctAmt(laborAcct, acct, p));
-  });
-  html += moneyRow('Headcount plan vs loaded payroll', p => fcPlHcDelta(p)[dept] || 0, 'adj');
-  html += moneyRow('Labor total', p => byFy(laborAcct).reduce((s, acct) => s + acctAmt(laborAcct, acct, p), 0) + (fcPlHcDelta(p)[dept] || 0), 'tot');
-
-  html += secRow('Discretionary');
-  byFy(discAcct).forEach(acct => {
-    html += `<tr><td>${fcPlAttr(acct)}</td>`;
-    allP.forEach(p => {
-      const a = discAcct[acct][p];
-      const editable = a && p > close && plAll[p].source === 'gl';
-      html += editable
-        ? `<td class="fc-c">${fcPlSpendInput(a.key, p, a.amt, a.edited)}</td>`
-        : `<td class="${cellCls(p)}">${fM(a ? a.amt : 0)}</td>`;
+  teamsSeen.forEach(team => {
+    byAccount(laborRows.filter(row => row.team === team)).forEach(row => {
+      html += moneyRow(rowLabel(row), p => rowAmt(row, p));
     });
-    html += `<td class="fy-c">${fM(fySum(p => acctAmt(discAcct, acct, p)))}</td></tr>`;
+    byAccount(discRows.filter(row => row.team === team)).forEach(row => {
+      html += `<tr><td>${rowLabel(row)}</td>`;
+      allP.forEach(p => {
+        const a = row.byP[p];
+        const editable = a && p > close && plAll[p].source === 'gl';
+        html += editable
+          ? `<td class="fc-c">${fcPlSpendInput(a.key, p, a.amt, a.edited, a.gl)} ${fcPlAccountSource(p, row.team, row.acct)}</td>`
+          : `<td class="${cellCls(p)}">${fM(a ? a.amt : 0)}</td>`;
+      });
+      html += `<td class="fy-c">${fM(fySum(p => rowAmt(row, p)))}</td></tr>`;
+    });
   });
-  html += moneyRow('Discretionary total', p => byFy(discAcct).reduce((s, acct) => s + acctAmt(discAcct, acct, p), 0), 'tot');
+  html += moneyRow(`Headcount plan vs loaded payroll ${originTag('Headcount', 'headcount', { title: 'Open Headcount' })}`, p => fcPlHcDelta(p)[dept] || 0, 'adj');
+  html += moneyRow('Labor total', p => laborRows.reduce((s, row) => s + rowAmt(row, p), 0) + (fcPlHcDelta(p)[dept] || 0), 'tot');
+  html += moneyRow('Discretionary total', p => discRows.reduce((s, row) => s + rowAmt(row, p), 0), 'tot');
   html += moneyRow(`${spec.label} total`, p => fcPlDeptTotal(plAll[p], dept), 'tot');
   html += '</tbody></table></div></div>';
   area.innerHTML = html;

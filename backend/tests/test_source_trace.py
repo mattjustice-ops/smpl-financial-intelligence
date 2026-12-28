@@ -438,3 +438,36 @@ def test_equity_journals_keep_net_income_from_the_income_statement(db: Session):
     assert equity["account_total"] == 640
     assert "je-close" not in {row["id"] for row in (equity["entries"] or [])}
     assert "income statement" in equity["note"]
+
+
+def test_a_forecast_account_opens_to_that_department_forecast_ledger(db: Session):
+    db.execute(
+        text(
+            "insert into gl_actuals values (:org, 'Forecast', '2026-10', '6100', 'Software Tools', '', "
+            "'Operating Expense', '', '', 'Engineering', '', '', 'fc-eng', '', 4488.35, '')"
+        ),
+        {"org": str(ORG)},
+    )
+    db.execute(
+        text(
+            "insert into gl_actuals values (:org, 'Forecast', '2026-10', '6100', 'Software Tools', '', "
+            "'Operating Expense', '', '', 'Product', '', '', 'fc-prd', '', 793.76, '')"
+        ),
+        {"org": str(ORG)},
+    )
+
+    product = build_source_trace(
+        db,
+        ORG,
+        period="2026-10",
+        close="2026-09",
+        grain="account",
+        account_name="Software Tools",
+        department="Product",
+    )
+
+    assert product["forecast"] is True
+    assert product["account_total"] == 793.76
+    assert product["entries"] is None
+    assert [row["amount"] for row in product["accounts"]] == [793.76]
+    assert "no journal entries" in product["note"]
