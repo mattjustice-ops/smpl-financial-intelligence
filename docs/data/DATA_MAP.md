@@ -2,7 +2,7 @@
 
 **Status:** Starter — settled routes only. Expand as feeds are verified.  
 **Rule:** Board / Reporting / Commentary read the **DW**. Engines may formula, then **write DW**.  
-**Last updated:** 2026-12-16.
+**Last updated:** 2026-12-28.
 
 Full field catalog: [FIELDS.md](./FIELDS.md) (also starter).  
 Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
@@ -46,7 +46,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 | Engine | Writes | Board reads |
 |---|---|---|
 | Close / GL load | Actual GL rows. Schedules are not written here. | Yes — primary Actual path. Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped. |
-| Forecast engine | Forecast scenario tables / GL lines for **open months** | Yes — after write to DW. Must also generate commission-related outputs from bookings/pipeline/quotas (**F2** in OPEN_ITEMS) |
+| Forecast engine | Forecast scenario tables / GL lines for **open months** | Yes — after write to DW. Plan Assurance pace checks compare closed months through the loaded close with the remaining forecast months. Must also generate commission-related outputs from bookings/pipeline/quotas (**F2** in OPEN_ITEMS) |
 | Budget engine | Budget scenario tables including commission schedule + deferred roll-forward | Yes — after write to DW |
 
 ---

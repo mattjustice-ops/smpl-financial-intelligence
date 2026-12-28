@@ -37,6 +37,10 @@ The executive discussion is one comparison. The opening is one paragraph. Each s
 
 Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped.
 
+## Forecast risk checks follow the close
+
+Plan Assurance pace checks on the forecast overview compare the monthly average of closed months through the loaded close with the monthly average of the remaining forecast months. A September close compares January–September actuals with October–December forecast. January–June versus July–December is a calendar split. It is not the forecast window.
+
 ---
 
 ## Principles

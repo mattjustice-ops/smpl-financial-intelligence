@@ -26,6 +26,7 @@ Terms as used by the platform and principles layer.
 | Tie-out | Checks that numbers foot; failing checks block or flag loads. |
 | Usage meters / vendor usage | Unit × unit-cost feeds for metered CoR / related accounts. |
 | Waterfall | ARR/MRR or pipeline roll-forward by movement type. |
+| Forecast window | The months after the loaded close. Plan Assurance pace checks compare those months with the closed months, on a monthly average. |
 | Close Engine / Table Update / Freeze | Customer close compile → grain/insight packs → month freeze artifacts. |
 | CURRENT.md / spine rung | Only active commentary build goal. |
 | rXX (r60, r64, …) | **Retired** offline demo-rebuild version tags. Prefer org + close month + DW. |
