@@ -16,7 +16,7 @@ from app.models.organization import Organization
 from app.services.auth.service import AuthService
 from app.services.demo_csv.loader import PROMOTABLE_FORECAST_TABLES, promote_forecast_tables
 from app.services.forecast_waterfall_movements import normalize_forecast_waterfall_tables
-from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger, snapshot_gl_version
+from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger
 from app.services.organizations import get_organization_or_404
 from app.services.reporting.org_reporting_settings import resolve_org_reporting_window
 
@@ -61,27 +61,13 @@ def get_forecast_version(db: Session, organization_id: uuid.UUID, version_id: uu
 
 
 def get_active_forecast_version(db: Session, org: Organization) -> ForecastVersion | None:
-    """Return the org's active final forecast, else the most recently promoted final."""
-    if org.active_forecast_version_id is not None:
-        version = db.get(ForecastVersion, org.active_forecast_version_id)
-        if (
-            version is not None
-            and version.organization_id == org.id
-            and version.status == "final"
-        ):
-            return version
-    return db.scalars(
-        select(ForecastVersion)
-        .where(
-            ForecastVersion.organization_id == org.id,
-            ForecastVersion.status == "final",
-        )
-        .order_by(
-            ForecastVersion.promoted_at.desc().nulls_last(),
-            ForecastVersion.created_at.desc(),
-        )
-        .limit(1)
-    ).first()
+    """Return the forecast reporting is using. A later load does not become that book."""
+    if org.active_forecast_version_id is None:
+        return None
+    version = db.get(ForecastVersion, org.active_forecast_version_id)
+    if version is not None and version.organization_id == org.id:
+        return version
+    return None
 
 
 def forecast_compare_choices(db: Session, org: Organization) -> list[dict[str, Any]]:
@@ -119,7 +105,7 @@ def resolve_reporting_forecast_version_id(
     db: Session,
     organization_id: uuid.UUID,
 ) -> uuid.UUID | None:
-    """Forecast version UUID reporting should use (active / most recent final)."""
+    """Forecast version UUID reporting should use. None means the unstamped book in use."""
     org = db.get(Organization, organization_id)
     if org is None:
         return None
@@ -146,8 +132,8 @@ def save_forecast_draft(
 
     if version_id:
         version = get_forecast_version(db, organization_id, version_id)
-        if version.status == "final":
-            raise HTTPException(status_code=409, detail="Cannot edit a final forecast version.")
+        if version.status == "final" or version.promoted_at is not None:
+            raise HTTPException(status_code=409, detail="Cannot edit a forecast version that is loaded into the warehouse.")
         version.approved_at = None
     else:
         version = ForecastVersion(
@@ -179,12 +165,12 @@ def promote_forecast_version(
     organization_id: uuid.UUID,
     version_id: uuid.UUID,
 ) -> ForecastVersion:
-    org, _user_id = require_org_promoter(db, organization_id)
+    require_org_promoter(db, organization_id)
     get_organization_or_404(db, organization_id, module="forecast_engine")
     version = get_forecast_version(db, organization_id, version_id)
 
-    if version.status == "final":
-        raise HTTPException(status_code=409, detail="Version is already final.")
+    if version.promoted_at is not None or version.status == "final":
+        raise HTTPException(status_code=409, detail="This forecast version is already loaded into the warehouse.")
     if version.approved_at is None:
         raise HTTPException(status_code=409, detail="Approve this forecast version before promoting it.")
 
@@ -195,33 +181,19 @@ def promote_forecast_version(
             detail="No forecast table data on this version. Save a draft with table rows before promoting.",
         )
 
-    for prior in db.scalars(
-        select(ForecastVersion).where(
-            ForecastVersion.organization_id == organization_id,
-            ForecastVersion.status == "final",
-        )
-    ).all():
-        prior.status = "superseded"
-        db.add(prior)
-
-    outgoing = org.active_forecast_version_id
-    present = ledger_version_names(db, organization_id)
-    if outgoing:
-        snapshot_gl_version(db, organization_id, source="Forecast", snapshot=f"Forecast:{outgoing}")
-    elif "Forecast:loaded" not in present:
-        snapshot_gl_version(db, organization_id, source="Forecast", snapshot="Forecast:loaded")
-
+    copy_name = f"Forecast:{version.id}"
     loaded = promote_forecast_tables(
         db,
         organization_id,
         tables=tables_payload,
         forecast_version_id=version.id,
         as_of_period=version.as_of_period,
+        row_version=copy_name,
     )
     posted = post_engine_ledger(
         db,
         organization_id,
-        "Forecast",
+        copy_name,
         tables_payload,
         income_table="forecast_income_statement",
         balance_table="forecast_balance_sheet",
@@ -229,19 +201,17 @@ def promote_forecast_version(
     )
     if posted:
         loaded["gl_actuals"] = posted
-        snapshot_gl_version(db, organization_id, source="Forecast", snapshot=f"Forecast:{version.id}")
 
-    # The board runs its own checks when it loads. Rebuilding that package here
-    # blocked on marketing warnings and ran past the page's time limit.
+    # Keep this copy beside every version already in reporting. Do not change the book in use.
     version.status = "final"
     version.promoted_at = datetime.now(timezone.utc)
     version.table_manifest = sorted(loaded.keys())
     db.add(version)
-
-    org.active_forecast_version_id = version.id
-    db.add(org)
     db.commit()
     db.refresh(version)
+    from app.services.reporting.outlook_cache import forget_outlook
+
+    forget_outlook(organization_id)
     return version
 
 
@@ -299,7 +269,12 @@ def delete_forecast_version(
     if active is not None and active.id == version.id:
         raise HTTPException(
             status_code=409,
-            detail="This forecast is in use. The warehouse still reads it, so it stays until a different forecast is loaded.",
+            detail="This forecast is in use. The warehouse still reads it, so it stays.",
+        )
+    if version.promoted_at is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This forecast is loaded into the warehouse. Reporting can still select it, so it stays.",
         )
     name = version.version_name
     db.delete(version)

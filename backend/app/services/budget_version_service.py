@@ -16,7 +16,7 @@ from app.models.organization import Organization
 from app.services.auth.service import AuthService
 from app.services.budget_promotion_checks import budget_promotion_failures
 from app.services.demo_csv.loader import PROMOTABLE_BUDGET_TABLES, promote_budget_tables
-from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger, snapshot_gl_version
+from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger
 from app.services.organizations import get_organization_or_404
 from app.services.reporting.org_reporting_settings import resolve_org_reporting_window
 
@@ -61,27 +61,13 @@ def get_budget_version(db: Session, organization_id: uuid.UUID, version_id: uuid
 
 
 def get_active_budget_version(db: Session, org: Organization) -> BudgetVersion | None:
-    """Return the org's active final budget, else the most recently promoted final."""
-    if org.active_budget_version_id is not None:
-        version = db.get(BudgetVersion, org.active_budget_version_id)
-        if (
-            version is not None
-            and version.organization_id == org.id
-            and version.status == "final"
-        ):
-            return version
-    return db.scalars(
-        select(BudgetVersion)
-        .where(
-            BudgetVersion.organization_id == org.id,
-            BudgetVersion.status == "final",
-        )
-        .order_by(
-            BudgetVersion.promoted_at.desc().nulls_last(),
-            BudgetVersion.created_at.desc(),
-        )
-        .limit(1)
-    ).first()
+    """Return the budget reporting is using. A later load does not become that book."""
+    if org.active_budget_version_id is None:
+        return None
+    version = db.get(BudgetVersion, org.active_budget_version_id)
+    if version is not None and version.organization_id == org.id:
+        return version
+    return None
 
 
 def budget_compare_choices(db: Session, org: Organization) -> list[dict[str, Any]]:
@@ -147,8 +133,8 @@ def save_budget_draft(
 
     if version_id:
         version = get_budget_version(db, organization_id, version_id)
-        if version.status == "final":
-            raise HTTPException(status_code=409, detail="Cannot edit a final budget version.")
+        if version.status == "final" or version.promoted_at is not None:
+            raise HTTPException(status_code=409, detail="Cannot edit a budget version that is loaded into the warehouse.")
         version.approved_at = None
     else:
         version = BudgetVersion(
@@ -179,12 +165,12 @@ def promote_budget_version(
     organization_id: uuid.UUID,
     version_id: uuid.UUID,
 ) -> BudgetVersion:
-    org, _user_id = require_org_promoter(db, organization_id)
+    require_org_promoter(db, organization_id)
     get_organization_or_404(db, organization_id)
     version = get_budget_version(db, organization_id, version_id)
 
-    if version.status == "final":
-        raise HTTPException(status_code=409, detail="Version is already final.")
+    if version.promoted_at is not None or version.status == "final":
+        raise HTTPException(status_code=409, detail="This budget version is already loaded into the warehouse.")
     if version.approved_at is None:
         raise HTTPException(status_code=409, detail="Approve this budget version before promoting it.")
 
@@ -210,24 +196,7 @@ def promote_budget_version(
             },
         )
 
-    # One final per budget year; earlier versions stay saved for review and comparison.
-    for prior in db.scalars(
-        select(BudgetVersion).where(
-            BudgetVersion.organization_id == organization_id,
-            BudgetVersion.status == "final",
-            BudgetVersion.budget_year == version.budget_year,
-        )
-    ).all():
-        prior.status = "superseded"
-        db.add(prior)
-
-    outgoing = org.active_budget_version_id
-    present = ledger_version_names(db, organization_id)
-    if outgoing:
-        snapshot_gl_version(db, organization_id, source="Budget", snapshot=f"Budget:{outgoing}")
-    elif "Budget:loaded" not in present:
-        snapshot_gl_version(db, organization_id, source="Budget", snapshot="Budget:loaded")
-
+    copy_name = f"Budget:{version.id}"
     loaded = promote_budget_tables(
         db,
         organization_id,
@@ -238,7 +207,7 @@ def promote_budget_version(
     posted = post_engine_ledger(
         db,
         organization_id,
-        "Budget",
+        copy_name,
         tables_payload,
         income_table="budget_income_statement",
         balance_table="budget_balance_sheet",
@@ -246,15 +215,12 @@ def promote_budget_version(
     )
     if posted:
         loaded["gl_actuals"] = posted
-        snapshot_gl_version(db, organization_id, source="Budget", snapshot=f"Budget:{version.id}")
 
+    # Keep this copy beside every version already in reporting. Do not change the book in use.
     version.status = "final"
     version.promoted_at = datetime.now(timezone.utc)
     version.table_manifest = sorted(loaded.keys())
     db.add(version)
-
-    org.active_budget_version_id = version.id
-    db.add(org)
     db.commit()
     db.refresh(version)
     from app.services.reporting.outlook_cache import forget_outlook

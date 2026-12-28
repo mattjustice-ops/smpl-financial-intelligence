@@ -21,11 +21,13 @@ for (const rel of forecastFiles) {
   const html = readFileSync(path.join(root, rel), "utf8");
   must(html, "btn.textContent = 'Approving…'", rel + " approving label");
   must(html, "The board still reads the forecast already in use.", rel + " approve success");
-  must(html, "Load into warehouse is the step that makes this version the forecast in use.", rel + " load stays separate");
+  must(html, "Load into warehouse keeps this version in the warehouse so reporting can select it.", rel + " load stays separate");
+  must(html, "The forecast already in use stays.", rel + " load leaves the book");
 }
 
 must(budget, "btn.textContent = 'Approving…'", "budget approving label");
 must(budget, "The board still reads the budget already in use.", "budget approve success");
-must(budget, "Promote is the step that makes this version the budget in use.", "budget promote stays separate");
+must(budget, "Promote keeps this budget in the warehouse so reporting can select it.", "budget promote stays separate");
+must(budget, "The budget already in use stays.", "budget load leaves the book");
 
 console.log("approve feedback ok");

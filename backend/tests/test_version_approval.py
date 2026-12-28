@@ -213,3 +213,80 @@ def test_compare_choices_keep_approved_and_the_book_in_use(db_session, monkeypat
     assert approved_choice["approved"] is True
     in_use_choice = next(row for row in choices if row["name"] == "Book in use")
     assert in_use_choice["in_use"] is True
+
+
+def test_forecast_load_writes_the_copy_and_leaves_the_book(db_session, monkeypatch) -> None:
+    org = _org(db_session)
+    active_id = uuid.uuid4()
+    org.active_forecast_version_id = active_id
+    db_session.add(org)
+    monkeypatch.setattr(fvs, "require_org_promoter", lambda db, oid: (org, None))
+    monkeypatch.setattr(fvs, "get_organization_or_404", lambda db, oid, module=None: org)
+    calls: dict = {}
+
+    def _tables(db, organization_id, *, tables, forecast_version_id, as_of_period, row_version=None):  # noqa: ANN001
+        calls["row_version"] = row_version
+        return {"forecast_income_statement": 1}
+
+    def _ledger(db, organization_id, version, tables, **kwargs):  # noqa: ANN001
+        calls["ledger"] = version
+        return 1
+
+    monkeypatch.setattr(fvs, "promote_forecast_tables", _tables)
+    monkeypatch.setattr(fvs, "post_engine_ledger", _ledger)
+    monkeypatch.setattr("app.services.reporting.outlook_cache.forget_outlook", lambda oid: None)
+    version = ForecastVersion(
+        organization_id=org.id,
+        version_name="Q4 Final",
+        status="draft",
+        as_of_period="2026-09",
+        approved_at=datetime.now(timezone.utc),
+        results={"tables": {"forecast_income_statement": [{"period": "2026-10", "revenue": "1"}]}},
+    )
+    db_session.add(version)
+    db_session.commit()
+    loaded = fvs.promote_forecast_version(db_session, org.id, version.id)
+    assert loaded.promoted_at is not None
+    assert loaded.status == "final"
+    assert calls["row_version"] == f"Forecast:{version.id}"
+    assert calls["ledger"] == f"Forecast:{version.id}"
+    assert db_session.get(Organization, org.id).active_forecast_version_id == active_id
+
+
+def test_budget_load_writes_the_copy_and_leaves_the_book(db_session, monkeypatch) -> None:
+    org = _org(db_session)
+    active_id = uuid.uuid4()
+    org.active_budget_version_id = active_id
+    db_session.add(org)
+    monkeypatch.setattr(bvs, "require_org_promoter", lambda db, oid: (org, None))
+    monkeypatch.setattr(bvs, "get_organization_or_404", lambda db, oid: org)
+    monkeypatch.setattr(bvs, "budget_promotion_failures", lambda tables, year: [])
+    calls: dict = {}
+
+    def _tables(db, organization_id, *, tables, budget_version_id, as_of_period):  # noqa: ANN001
+        calls["tables"] = budget_version_id
+        return {"budget_income_statement": 1}
+
+    def _ledger(db, organization_id, version, tables, **kwargs):  # noqa: ANN001
+        calls["ledger"] = version
+        return 1
+
+    monkeypatch.setattr(bvs, "promote_budget_tables", _tables)
+    monkeypatch.setattr(bvs, "post_engine_ledger", _ledger)
+    monkeypatch.setattr("app.services.reporting.outlook_cache.forget_outlook", lambda oid: None)
+    version = BudgetVersion(
+        organization_id=org.id,
+        version_name="FY2027 Board",
+        status="draft",
+        as_of_period="2026-09",
+        budget_year=2027,
+        approved_at=datetime.now(timezone.utc),
+        results={"tables": {"budget_income_statement": [{"period": "2027-01", "revenue": "1"}]}},
+    )
+    db_session.add(version)
+    db_session.commit()
+    loaded = bvs.promote_budget_version(db_session, org.id, version.id)
+    assert loaded.promoted_at is not None
+    assert calls["tables"] == version.id
+    assert calls["ledger"] == f"Budget:{version.id}"
+    assert db_session.get(Organization, org.id).active_budget_version_id == active_id

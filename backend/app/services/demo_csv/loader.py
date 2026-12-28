@@ -757,6 +757,7 @@ def _delete_org_rows(
     table_name: str,
     replace_budget_version_id: Optional[str] = None,
     replace_forecast_version_id: Optional[str] = None,
+    replace_forecast_copy_version: Optional[str] = None,
     as_of_period: Optional[str] = None,
 ) -> None:
     """Delete the org's rows; with ``replace_budget_version_id``, only that budget version's rows.
@@ -764,8 +765,22 @@ def _delete_org_rows(
     A close-month load leaves rows already named for a different month.
     Tables with a ``period`` column only replace that month — a July marketing
     pack must not wipe FY24–Jun funnel history.
+    Approve and Load into warehouse replace that version's ``Forecast:<id>``
+    copy and leave the live Forecast book and every other copy.
     """
     q_table = _quote_ident(table_name)
+    if replace_forecast_copy_version is not None:
+        session.execute(
+            text(
+                f"delete from {q_table} where organization_id = :organization_id "
+                "and lower(trim(cast(version as text))) = :copy_version"
+            ),
+            {
+                "organization_id": str(organization_id),
+                "copy_version": replace_forecast_copy_version.lower(),
+            },
+        )
+        return
     if replace_forecast_version_id is not None:
         session.execute(
             text(
@@ -836,6 +851,7 @@ def _load_physical_version_csv(
     rows: list[dict[str, str]],
     replace_budget_version_id: Optional[str] = None,
     replace_forecast_version_id: Optional[str] = None,
+    replace_forecast_copy_version: Optional[str] = None,
     as_of_period: Optional[str] = None,
 ) -> int:
     columns = _sync_physical_version_table(session, table_name=table_name, headers=headers)
@@ -868,6 +884,7 @@ def _load_physical_version_csv(
         table_name=table_name,
         replace_budget_version_id=replace_budget_version_id,
         replace_forecast_version_id=replace_forecast_version_id,
+        replace_forecast_copy_version=replace_forecast_copy_version,
         as_of_period=as_of_period,
     )
     if not rows:
@@ -1335,6 +1352,7 @@ def load_physical_table_rows(
     filename: str | None = None,
     replace_budget_version_id: str | None = None,
     replace_forecast_version_id: str | None = None,
+    replace_forecast_copy_version: str | None = None,
 ) -> int:
     """Replace org-scoped rows (only that budget version's rows when given) in a versioned physical table."""
     if not rows:
@@ -1350,6 +1368,7 @@ def load_physical_table_rows(
         rows=rows,
         replace_budget_version_id=replace_budget_version_id,
         replace_forecast_version_id=replace_forecast_version_id,
+        replace_forecast_copy_version=replace_forecast_copy_version,
     )
 
 
@@ -1364,12 +1383,12 @@ def promote_forecast_tables(
 ) -> dict[str, int]:
     """Write forecast rows into physical warehouse tables.
 
-    Load into warehouse writes the live ``Forecast`` book. Approve writes the
-    reporting copy as ``Forecast:<id>`` so it sits beside the book in use.
+    Approve and Load into warehouse write the reporting copy as
+    ``Forecast:<id>`` so it sits beside every version already in reporting.
     """
     org_key = str(organization_id)
     version_key = str(forecast_version_id)
-    stored_version = row_version or "Forecast"
+    stored_version = row_version or f"Forecast:{forecast_version_id}"
     loaded: dict[str, int] = {}
     for table_name, raw_rows in tables.items():
         if table_name not in PROMOTABLE_FORECAST_TABLES:
@@ -1393,7 +1412,7 @@ def promote_forecast_tables(
                 organization_id,
                 table_name=table_name,
                 rows=rows,
-                replace_forecast_version_id=version_key,
+                replace_forecast_copy_version=stored_version,
             )
     return loaded
 
@@ -1406,10 +1425,10 @@ def promote_budget_tables(
     budget_version_id: uuid.UUID,
     as_of_period: str,
 ) -> dict[str, int]:
-    """Write promoted budget rows into physical warehouse tables (budget_*), stamped with the version.
+    """Write budget rows into physical warehouse tables (budget_*), stamped with the version.
 
-    Rows from other versions and the loaded Budget are kept so versions can be reviewed and compared;
-    reporting reads the current final per budget year (``dashboard.query_utils``).
+    Rows from other versions and the loaded Budget are kept so versions can be reviewed and compared.
+    Reporting reads the book in use until a version is selected.
     """
     org_key = str(organization_id)
     version_key = str(budget_version_id)
