@@ -16,6 +16,13 @@ const checks = [];
 const check = (label, ok) => checks.push([label, !!ok]);
 
 check("canonical copy = public copy", readFileSync(path.join(root, files[1]), "utf8") === html);
+check("overview MQLs follow the plan on screen",
+  html.includes("const sum = fcGtmAllocate(p).mqlSum;")
+  && html.includes("plan MQLs")
+  && !html.includes("Overview MQLs are loaded funnel only"));
+check("overview headcount follows the headcount plan on screen",
+  html.includes("hcPlan[p].headsTotal")
+  && !html.includes("Overview headcount is the Forecast roster"));
 for (const name of ["FC_GTM_ASSUMED_CPL", "FC_GTM_DEFAULT_ACV", "FC_GTM_DEFAULT_MQL_OPP", "FC_GTM_PIPE_COV", "oppClose",
   "defaultCpl", "updateFcGtmRate", "funnel required"]) {
   check(`no ${name}`, !html.includes(name));

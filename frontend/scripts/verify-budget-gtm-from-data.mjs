@@ -126,6 +126,8 @@ const plan = api.computeGtmPlan();
 const budNb = BUD_P.reduce((s, p) => s + ctx.computeBudgetArr()[p].nb, 0);
 const fyMqls = BUD_P.reduce((s, p) => s + plan[p].mqls, 0);
 check('FY MQLs = FY NB × last year\'s MQLs per NB dollar', near(fyMqls, budNb * FY.mqls / FY.nb, 1e-9), `${fyMqls} vs ${budNb * FY.mqls / FY.nb}`);
+check('with no channel edit, plan MQLs equal MQLs required',
+  BUD_P.every(p => near(plan[p].mqlBought, plan[p].mqls)));
 check('monthly MQLs follow last year\'s curve, not NB timing',
   BUD_P.every((p, i) => near(plan[p].mqls / fyMqls, funnel[PRIOR[i]].mqls / FY.mqls)));
 const fySpend = BUD_P.reduce((s, p) => s + plan[p].spend, 0);
@@ -148,6 +150,16 @@ check('the unedited channel absorbs the dollar move', near(moved.channels['Event
 check('an MQL edit does not change channel spend', near(moved.channels['Paid Search'].spend, jan.channels['Paid Search'].spend + 25000));
 check('a typed MQL replaces that channel only', moved.channels['Paid Search'].mqls === 40
   && near(moved.channels['Events and Webinars'].mqls, jan.mqls * (1 - searchShare)));
+check('the month total MQLs include the typed channel count',
+  near(moved.mqlBought, 40 + jan.mqls * (1 - searchShare)));
+check('overview MQLs are the plan total, including typed channel counts',
+  /mqls: BUD_P\.map\(p => gtm\[p\]\.mqlBought\)/.test(be)
+  && /plan MQLs/.test(be)
+  && !/mqls: BUD_P\.map\(p => gtm\[p\]\.mqls\)/.test(be));
+check('overview budget-year charts read the plan on screen',
+  /function buildYoyCompare\(\) \{\r?\n  const plan = computeBudgetArr\(\);\r?\n  const is = computeIsPlan\(\);\r?\n  const hc = computeHcPlan\(\);\r?\n  const gtm = computeGtmPlan\(\);/.test(be)
+  && /hc: BUD_P\.map\(p => hc\[p\]\.headsTotal\)/.test(be)
+  && /mqls: BUD_P\.map\(p => gtm\[p\]\.mqlBought\)/.test(be));
 check('cost per MQL is channel spend ÷ that channel\'s MQLs', near(moved.channels['Paid Search'].cpl, moved.channels['Paid Search'].spend / 40));
 check('mix is channel spend ÷ the program total', near(moved.channels['Paid Search'].mix, moved.channels['Paid Search'].spend / moved.spend));
 ctx.STATE.gtmSpendByChannel = {};
