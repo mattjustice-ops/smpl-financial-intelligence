@@ -108,8 +108,9 @@ def test_forecast_approve_writes_version_copy_and_leaves_the_book(db_session, mo
     monkeypatch.setattr(fvs, "get_organization_or_404", lambda db, oid, module=None: org)
     calls: dict = {}
 
-    def _tables(db, organization_id, *, tables, forecast_version_id, as_of_period):  # noqa: ANN001
+    def _tables(db, organization_id, *, tables, forecast_version_id, as_of_period, row_version=None):  # noqa: ANN001
         calls["tables"] = forecast_version_id
+        calls["row_version"] = row_version
         return {"forecast_income_statement": 1}
 
     def _ledger(db, organization_id, version, tables, **kwargs):  # noqa: ANN001
@@ -132,6 +133,7 @@ def test_forecast_approve_writes_version_copy_and_leaves_the_book(db_session, mo
     assert approved.approved_at is not None
     assert approved.status == "draft"
     assert calls["tables"] == version.id
+    assert calls["row_version"] == f"Forecast:{version.id}"
     assert calls["ledger"] == f"Forecast:{version.id}"
     assert db_session.get(Organization, org.id).active_forecast_version_id == active_id
 
