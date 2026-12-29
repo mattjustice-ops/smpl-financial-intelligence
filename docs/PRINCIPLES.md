@@ -83,6 +83,7 @@ Plan Assurance pace checks on the forecast overview compare the monthly average 
 | P37 | **The forecast engine and the budget engine reopen on the version last shown or saved in that engine.** Showing a version, or saving a draft, keeps that version as the one the engine opens. Show the forecast in use, or Show the company budget, returns the engine to the book in use. The board still reads the book in use until reporting selects another version. The forecast engine header names the version on screen. The forecast banner appears only when a draft has unsaved edits, a version fails to open, or a version has no saved statements. |
 | P38 | **A saved forecast marketing pipeline keeps the GTM MQLs on that version.** The saved rows use the same `marketing_channel` names as the actual marketing pipeline. The previously loaded marketing pipeline file does not replace the counts on that version. A missing MQL stays blank. |
 | P39 | **A saved forecast version keeps the department and account GL on that version.** Approve and Load write those rows onto the reporting copy. Statement totals stay only when that detail is missing or does not equal the saved income statement. A missing department row stays blank. |
+| P40 | **The forecast balance sheet shows the loaded deferred commissions and the loaded commissions earned.** Closed months read the actual commission schedule and roll-forward. Open months read the forecast commission schedule and roll-forward. A missing month stays blank. The screen does not recalculate commissions from bookings. |
 
 ---
 

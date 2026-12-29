@@ -474,6 +474,7 @@
       chg_dr: row.chg_dr,
       chg_ap: row.chg_ap,
       chg_pre: row.chg_prepaids,
+      chg_dc: row.chg_deferred_commissions != null ? row.chg_deferred_commissions : row.chg_dc,
       cfo: row.cfo,
       capex: row.capex,
       cfi: row.cfi,
@@ -517,6 +518,9 @@
       prepaids_and_other_current_assets: row.prepaids_and_other_current_assets != null
         ? row.prepaids_and_other_current_assets
         : row.prepaids,
+      deferred_commissions_current: row.deferred_commissions_current,
+      deferred_commissions_noncurrent: row.deferred_commissions_noncurrent,
+      other_assets: row.other_assets,
       property_and_equipment_net: row.property_and_equipment_net != null
         ? row.property_and_equipment_net
         : row.ppe,

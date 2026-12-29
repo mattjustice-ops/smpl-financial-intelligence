@@ -51,6 +51,7 @@ from app.services.reporting.pipeline_deals import (
     build_pipeline_book,
     closed_new_business_acv,
 )
+from app.services.reporting.commission_book import build_commission_book
 from app.services.reporting.validation_gate import raise_if_validation_blocked
 
 IS_FIELD_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -655,6 +656,8 @@ def build_baseline_engine(
             "deferred_commissions_current": bs_row.get("deferred_commissions_current"),
             "deferred_commissions_noncurrent": bs_row.get("deferred_commissions_noncurrent"),
             "ppe": bs_row.get("ppe"),
+            "other_assets": bs_row.get("other_assets"),
+            "other_liabilities": bs_row.get("other_liabilities"),
             "debt": bs_row.get("debt"),
             "total_assets": bs_row.get("total_assets"),
             "total_liabilities": bs_row.get("total_liabilities"),
@@ -851,6 +854,7 @@ def build_unified_outlook_payload(
             "Actual": actual_funnel,
             "Forecast": forecast_funnel,
         },
+        "COMMISSION": build_commission_book(db, organization_id),
         "RETENTION": build_retention_block(
             db, organization_id, as_of=as_of, start_period=start_period, end_period=end_period
         ),
