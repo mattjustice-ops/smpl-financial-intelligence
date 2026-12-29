@@ -1044,7 +1044,8 @@ function fcForecastCommissionRoll(){
   var closeDc=fcCloseDeferredCommissions();
   var opening=inp&&inp.opening?inp.opening:null;
   var missing=(inp&&inp.missing)||[];
-  var ready=closeDc!=null&&opening&&opening.complete&&Array.isArray(opening.runoff);
+  var ready=closeDc!=null&&opening&&Array.isArray(opening.runoff)&&opening.runoff.length
+    &&(opening.complete||(opening.source_tables||[]).indexOf('gl_actuals')>=0);
   var out={ready:ready, tied:ready, close:closeDc, missing:missing, months:{}};
   if(!ready){ _fcCommissionRoll=out; return out; }
   var nbRate=fcCommissionRate('new_business'), expRate=fcCommissionRate('expansion'), renRate=fcCommissionRate('renewal');

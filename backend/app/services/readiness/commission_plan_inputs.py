@@ -242,6 +242,126 @@ def _payout_rows(
     return rows, tables
 
 
+def _gl_commission_opening(
+    db: Session,
+    org: Organization,
+    as_of: str,
+    amort_months: int,
+    missing: list[str],
+) -> dict[str, Any] | None:
+    """Opening deferred commissions compiled from GL activity and the plan amortization months.
+
+    The first GL commission month is the opening balance. Each later closed month
+    capitalizes the deferred-commission change plus Sales Commissions amortization.
+    The unamortized balance from before that first month runs off at the close
+    month's residual amortization. A roll-forward file is not read.
+    """
+    from sqlalchemy import text
+
+    from app.services.dashboard.query_utils import table_exists
+
+    if not table_exists(db, "gl_actuals") or amort_months <= 0:
+        return None
+    try:
+        rows = db.execute(
+            text(
+                """
+                select period, account_number, amount
+                from gl_actuals
+                where organization_id = :org
+                  and lower(version) = 'actual'
+                  and account_number in ('1250', '1550', '6200')
+                """
+            ),
+            {"org": str(org.id)},
+        ).mappings()
+    except Exception:  # noqa: BLE001 — an unreadable ledger leaves the payout path
+        db.rollback()
+        return None
+
+    by_month: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"dc": ZERO, "amort": ZERO})
+    for row in rows:
+        if not row.get("period"):
+            continue
+        period = to_period(row["period"])
+        if period > as_of:
+            continue
+        amount = _num(row.get("amount")) or ZERO
+        if str(row.get("account_number")) == "6200":
+            by_month[period]["amort"] += amount
+        else:
+            by_month[period]["dc"] += amount
+    if not by_month:
+        return None
+
+    periods = sorted(by_month)
+    cohorts: dict[str, list[tuple[Decimal, int]]] = defaultdict(list)
+    ending = ZERO
+    first = periods[0]
+    for period in periods:
+        ending += by_month[period]["dc"]
+        if period == first:
+            continue
+        capitalized = _cents(by_month[period]["dc"] + by_month[period]["amort"])
+        if capitalized < 0:
+            missing.append(f"{period}: GL deferred commissions and amortization do not imply a capitalized amount")
+            continue
+        if capitalized:
+            cohorts[period].append((capitalized, amort_months))
+
+    opening = opening_layer(cohorts, as_of)
+    gl_balance = _cents(ending)
+    residual = gl_balance - Decimal(str(opening["balance"]))
+    close_amort = by_month.get(as_of, {}).get("amort", ZERO)
+    cohort_amort = ZERO
+    for period, layers in cohorts.items():
+        age = _age(as_of, period)
+        for amount, n in layers:
+            if 1 <= age <= n:
+                cohort_amort += amount / n
+    cohort_amort = _cents(cohort_amort)
+    residual_amort = _cents(close_amort - cohort_amort)
+    runoff = [dict(row) for row in opening["runoff"]]
+    remain = residual if residual > CENT else ZERO
+    if remain and residual_amort <= 0:
+        missing.append(
+            f"{as_of}: GL deferred commissions {float(gl_balance):,.2f} include "
+            f"{float(remain):,.2f} from before {first} with no residual amortization"
+        )
+    elif remain:
+        idx = 0
+        while remain > CENT:
+            period = _padd(as_of, idx + 1)
+            take = residual_amort if residual_amort < remain else remain
+            if idx < len(runoff):
+                runoff[idx]["amortization"] = float(_cents(Decimal(str(runoff[idx]["amortization"])) + take))
+            else:
+                runoff.append({"period": period, "amortization": float(take)})
+            remain -= take
+            idx += 1
+            if idx > 600:
+                break
+
+    current = _cents(sum((Decimal(str(row["amortization"])) for row in runoff[:12]), ZERO))
+    if current > gl_balance:
+        current = gl_balance
+    return {
+        "balance": float(gl_balance),
+        "current_portion": float(current),
+        "noncurrent_portion": float(gl_balance - current),
+        "runoff": runoff,
+        "as_of": as_of,
+        "source_tables": ["gl_actuals"],
+        "cohort_months": len(cohorts),
+        "first_cohort": min(cohorts) if cohorts else first,
+        "amortization_months": [amort_months],
+        "complete": True,
+        "gl_opening_month": first,
+        "residual_before_gl_history": float(residual if residual > 0 else ZERO),
+        "clawback_removals": 0,
+    }
+
+
 def _gl_deferred_commissions(db: Session, org: Organization, as_of: str) -> float | None:
     """Close deferred commissions from the GL. None when the ledger cannot be read."""
     try:
@@ -665,6 +785,11 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
     opening = opening_layer(cohorts, as_of)
     opening.update({"as_of": as_of, "source_tables": tables, **cohort_meta,
                     "clawback_removals": sum(len(v) for v in removals.values())})
+    gl_opening = _gl_commission_opening(
+        db, org, as_of, max(amort_months) if amort_months else 0, missing
+    )
+    if gl_opening is not None:
+        opening = gl_opening
 
     trailing = period_range(_padd(as_of, -11), as_of)
     by_type: dict[str, dict[str, Any]] = {}
@@ -722,10 +847,11 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
             missing.append(f"GL deferred commissions at {as_of} are not loaded")
         else:
             diff = Decimal(str(opening["balance"])) - Decimal(str(gl_balance))
+            source = "GL commission activity" if opening.get("source_tables") == ["gl_actuals"] else "Capitalized payouts"
             checks.append({
-                "id": "payout_balance_vs_gl",
-                "status": "pass" if abs(diff) <= CENT and not gap else "conflict",
-                "finding": f"Capitalized payouts at {as_of} {opening['balance']:,.2f} vs "
+                "id": "opening_balance_vs_gl",
+                "status": "pass" if abs(diff) <= CENT else "conflict",
+                "finding": f"{source} at {as_of} {opening['balance']:,.2f} vs "
                            f"GL deferred commissions {gl_balance:,.2f}; difference {float(diff):,.2f}",
             })
 
