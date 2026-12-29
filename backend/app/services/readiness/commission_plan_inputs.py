@@ -4,8 +4,9 @@
   readiness checks of those answers against the books.
 - Plans: each plan's opportunity type, capitalize flag, amortization months and base rate from the
   versioned ``*_commission_plans`` tables.
-- Rates: trailing 12 months of loaded commission payouts, payouts ÷ commission base, by opportunity type.
-  A plan base rate is used only when that opportunity type has no loaded payout rate.
+- Rates: the plan base rate for each opportunity type. A payout does not set the rate.
+  A payout counts only when its opportunity is on the opportunity book, or a renewal
+  commission's customer and month are on the renewal pipeline.
 - Opening layer: capitalized payouts through ``as_of``, amortized straight-line from the payout month
   with cumulative amortization rounded half-up to the cent. The compiled balance is checked against
   the close GL deferred commissions. A commission schedule or a deferred-commission roll-forward file
@@ -208,7 +209,7 @@ def _payout_rows(
     org_id: uuid.UUID,
     as_of: str,
     missing: list[str],
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], list[str], set[str]]:
     """Actual commission payouts and renewal commissions through ``as_of``.
 
     Closed-month commissions on the statements are the GL. These payout rows are
@@ -239,7 +240,57 @@ def _payout_rows(
                 payout_table="actual_renewal_commissions",
             ))
     rows = [r for r in rows if r["period"] <= as_of]
-    return rows, tables
+    loaded_periods = {
+        r["period"] for r in rows if r.get("payout_table") == "actual_commission_payouts"
+    }
+    rows = _joined_payouts(db, org_id, rows, missing)
+    return rows, tables, loaded_periods
+
+
+def _joined_payouts(
+    db: Session,
+    org_id: uuid.UUID,
+    rows: list[dict[str, Any]],
+    missing: list[str],
+) -> list[dict[str, Any]]:
+    """Keep a payout only when it joins this book's deals.
+
+    A new-business or expansion payout joins on opportunity id. A renewal
+    commission joins on opportunity id, or on customer and renewal month when
+    the renewal pipeline is loaded. A pool row with no opportunity does not join.
+    """
+    opportunities = {
+        str(row.get("opportunity_id") or "").strip()
+        for row in (_rows(db, "actual_opportunities", org_id) or [])
+        if str(row.get("opportunity_id") or "").strip()
+    }
+    renewals = {
+        (str(row.get("customer_id") or "").strip(), to_period(str(row.get("renewal_period") or "")))
+        for row in (_rows(db, "actual_renewal_pipeline", org_id) or [])
+        if str(row.get("customer_id") or "").strip() and row.get("renewal_period")
+    }
+    kept: list[dict[str, Any]] = []
+    unmatched = 0
+    for row in rows:
+        amount = _num(row.get("commission_amount")) or ZERO
+        if amount == 0:
+            kept.append(row)
+            continue
+        opportunity_id = str(row.get("opportunity_id") or "").strip()
+        if opportunity_id and opportunity_id in opportunities:
+            kept.append(row)
+            continue
+        if row.get("payout_table") == "actual_renewal_commissions":
+            key = (str(row.get("customer_id") or "").strip(), row["period"])
+            if key[0] and key in renewals:
+                kept.append(row)
+                continue
+        unmatched += 1
+    if unmatched:
+        missing.append(
+            f"{unmatched} commission payouts do not join a closed deal on this book"
+        )
+    return kept
 
 
 def _gl_commission_opening(
@@ -745,11 +796,10 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
     clawbacks = clawback_policy(answers, plans, clawback_rows, missing, terms)
     sales = sales_plan(db, org.id, answers, as_of)
     team = sales_team(db, org.id, answers, as_of, sales["measured"], close=facts.get("as_of"))
-    payouts, tables = _payout_rows(db, org.id, as_of, missing)
+    payouts, tables, covered = _payout_rows(db, org.id, as_of, missing)
     amort_months = [p["amortization_months"] for p in plans.values()
                     if p.get("capitalize") and p.get("amortization_months")]
     window_start = _padd(as_of, 1 - max(amort_months)) if amort_months else as_of
-    covered = {r["period"] for r in payouts if r.get("payout_table") == "actual_commission_payouts"}
     gap = [p for p in period_range(window_start, as_of) if p not in covered]
     if gap:
         missing.append(
@@ -792,41 +842,10 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
         opening = gl_opening
 
     trailing = period_range(_padd(as_of, -11), as_of)
-    by_type: dict[str, dict[str, Any]] = {}
-    unplanned: set[str] = set()
-    for r in payouts:
-        if r["period"] not in trailing:
-            continue
-        plan = plans.get(str(r.get("plan_id") or ""))
-        kind = plan and plan["opportunity_type"]
-        if not kind:
-            unplanned.add(str(r.get("plan_id")))
-            continue
-        t = by_type.setdefault(kind, {"base": ZERO, "payout": ZERO, "plans": set(), "by_period": defaultdict(Decimal)})
-        base = _num(r.get("commission_base_arr"))
-        if base is None:
-            base = _num(r.get("booked_arr")) or ZERO
-        payout = _num(r.get("commission_amount")) or ZERO
-        t["base"] += base
-        t["payout"] += payout
-        t["plans"].add(plan["plan_id"])
-        t["by_period"][r["period"]] += base
-    for plan_id in sorted(unplanned):
-        missing.append(f"Payout plan {plan_id} is not in the commission plans; its payouts are not in any rate")
-    rates = {
-        kind: {
-            "rate": float(t["payout"] / t["base"]) if t["base"] else None,
-            "base": float(t["base"]),
-            "payout": float(t["payout"]),
-            "plans": sorted(t["plans"]),
-            "base_by_period": {p: float(v) for p, v in sorted(t["by_period"].items())},
-            "source": "payouts",
-        }
-        for kind, t in by_type.items()
-    }
+    rates = {}
     for plan in plans.values():
         kind = plan.get("opportunity_type")
-        if not kind or kind in rates or plan.get("base_commission_rate") is None:
+        if not kind or plan.get("base_commission_rate") is None:
             continue
         rates[kind] = {
             "rate": plan["base_commission_rate"],
@@ -836,6 +855,30 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
             "base_by_period": {},
             "source": "plan",
         }
+    paid: dict[str, dict[str, Decimal]] = {}
+    for r in payouts:
+        if r["period"] not in trailing:
+            continue
+        plan = plans.get(str(r.get("plan_id") or ""))
+        kind = plan and plan["opportunity_type"]
+        if not kind:
+            continue
+        base = _num(r.get("commission_base_arr"))
+        if base is None:
+            base = _num(r.get("booked_arr")) or ZERO
+        payout = _num(r.get("commission_amount")) or ZERO
+        bucket = paid.setdefault(kind, {"base": ZERO, "payout": ZERO})
+        bucket["base"] += base
+        bucket["payout"] += payout
+    for kind, bucket in paid.items():
+        plan_rate = rates.get(kind, {}).get("rate")
+        if not bucket["base"] or plan_rate is None:
+            continue
+        paid_rate = bucket["payout"] / bucket["base"]
+        if abs(paid_rate - Decimal(str(plan_rate))) > Decimal("0.0001"):
+            missing.append(
+                f"{kind} payouts that join this book paid {paid_rate:.4f}; the plan rate is {Decimal(str(plan_rate)):.4f}"
+            )
 
     checks: list[dict[str, Any]] = []
     payroll_tax_rate = None
