@@ -10713,42 +10713,224 @@ function downloadForecastCSVs(tables, vid, name) {
   return Object.keys(csvs).length;
 }
 
+function fcForecastGlBookRows() {
+  const book = window.SMPL_FORECAST_GL_BOOK;
+  return book && Array.isArray(book.gl_rows) ? book.gl_rows : [];
+}
+
+function fcCloseGlBalances() {
+  const book = window.SMPL_FORECAST_GL_BOOK;
+  const out = {};
+  (book && Array.isArray(book.close_balances) ? book.close_balances : []).forEach(row => {
+    const key = String(row.account_number || '');
+    if (!key) return;
+    out[key] = {
+      account_number: key,
+      account_name: row.account_name || key,
+      statement: row.statement || 'Balance Sheet',
+      statement_category: row.statement_category || '',
+      account_group: row.account_group || '',
+      expense_type: row.expense_type || '',
+      amount: Number(row.amount) || 0,
+    };
+  });
+  return out;
+}
+
+function fcBsLineAmount(bs, key) {
+  if (!bs) return null;
+  const aliases = {
+    cash: ['cash'],
+    ar: ['ar', 'accounts_receivable'],
+    prepaids: ['prepaids', 'prepaids_and_other_current'],
+    dc_c: ['deferred_commissions_current'],
+    dc_n: ['deferred_commissions_noncurrent'],
+    ppe: ['ppe', 'ppe_net', 'property_and_equipment_net'],
+    oa: ['other_assets'],
+    ap: ['ap', 'accounts_payable'],
+    dr: ['dr', 'deferred_revenue', 'deferred_rev'],
+    debt: ['debt'],
+    other_liab: ['other_liab', 'other_liabilities'],
+  };
+  const names = aliases[key] || [key];
+  for (let i = 0; i < names.length; i++) {
+    if (bs[names[i]] != null && bs[names[i]] !== '' && isFinite(Number(bs[names[i]]))) return Number(bs[names[i]]);
+  }
+  return null;
+}
+
+/** Balance sheet and cash accounts for the open months. Named statement lines follow this version. Other accounts keep the Forecast GL activity. */
+function fcExportBalanceSheetGl(exportBs) {
+  const source = fcForecastGlBookRows().filter(row => String(row.statement || '').toLowerCase().indexOf('balance') >= 0);
+  if (!source.length) return [];
+  const close = typeof getCloseMonth === 'function' ? getCloseMonth() : '';
+  const closeBs = close && typeof getDisplayBS === 'function' ? getDisplayBS(close) : null;
+  const balances = fcCloseGlBalances();
+  const meta = {};
+  Object.keys(balances).forEach(key => { meta[key] = balances[key]; });
+  source.forEach(row => {
+    const key = String(row.account_number || '');
+    if (!key || meta[key]) return;
+    meta[key] = {
+      account_number: key,
+      account_name: row.account_name || key,
+      statement: 'Balance Sheet',
+      statement_category: row.statement_category || '',
+      account_group: row.account_group || '',
+      expense_type: row.expense_type || '',
+      amount: 0,
+    };
+  });
+  const activity = {};
+  source.forEach(row => {
+    const period = String(row.period || '').slice(0, 7);
+    const key = String(row.account_number || '');
+    if (!period || !key) return;
+    if (!activity[period]) activity[period] = {};
+    if (!activity[period][key]) activity[period][key] = { amount: 0, notes: row.notes || '', department: row.department || '' };
+    activity[period][key].amount += Number(row.amount) || 0;
+    if (row.notes) activity[period][key].notes = row.notes;
+  });
+  const flip = key => {
+    const display = fcBsLineAmount(closeBs, key);
+    const accounts = {
+      ap: ['2000'], dr: ['2100'], debt: ['2500'],
+      other_liab: ['2050', '2060', '2300', '2600', '2699'],
+    }[key] || [];
+    if (display == null || !accounts.length) return true;
+    const gl = accounts.reduce((sum, acct) => sum + (balances[acct] ? Number(balances[acct].amount) || 0 : 0), 0);
+    return Math.abs(display) < 1 ? gl < 0 : (display < 0) !== (gl < 0) || (display > 0 && gl < 0);
+  };
+  const target = (bs, key) => {
+    const display = fcBsLineAmount(bs, key);
+    if (display == null) return null;
+    if (key === 'ap' || key === 'dr' || key === 'debt' || key === 'other_liab') return flip(key) ? -display : display;
+    return display;
+  };
+  const ending = {};
+  Object.keys(balances).forEach(key => { ending[key] = Number(balances[key].amount) || 0; });
+  const out = [];
+  (typeof FC_P !== 'undefined' ? FC_P : []).forEach(period => {
+    const month = activity[period] || {};
+    Object.keys(month).forEach(key => {
+      ending[key] = (ending[key] || 0) + month[key].amount;
+    });
+    const bs = exportBs && exportBs[period] ? exportBs[period] : (typeof getDisplayBS === 'function' ? getDisplayBS(period) : null);
+    const setEnding = (acct, value) => {
+      if (value == null || !isFinite(value)) return;
+      const prior = ending[acct] || 0;
+      const next = Number(value);
+      month[acct] = month[acct] || { amount: 0, notes: '', department: '' };
+      month[acct].amount += next - prior;
+      ending[acct] = next;
+      if (!meta[acct]) {
+        meta[acct] = { account_number: acct, account_name: acct, statement: 'Balance Sheet', statement_category: '', account_group: '', expense_type: '', amount: 0 };
+      }
+    };
+    const cash = target(bs, 'cash');
+    const ar = target(bs, 'ar');
+    const prepaids = target(bs, 'prepaids');
+    const dcC = target(bs, 'dc_c');
+    const dcN = target(bs, 'dc_n');
+    const ppe = target(bs, 'ppe');
+    const oa = target(bs, 'oa');
+    const ap = target(bs, 'ap');
+    const dr = target(bs, 'dr');
+    const debt = target(bs, 'debt');
+    const other = target(bs, 'other_liab');
+    if (cash != null) setEnding('1000', cash);
+    if (ar != null) setEnding('1100', ar - (ending['1110'] || 0));
+    if (prepaids != null) setEnding('1200', prepaids);
+    if (dcC != null) setEnding('1250', dcC);
+    if (ppe != null) setEnding('1500', ppe);
+    if (dcN != null) setEnding('1550', dcN);
+    if (oa != null) setEnding('1600', oa);
+    if (ap != null) setEnding('2000', ap);
+    if (dr != null) setEnding('2100', dr);
+    if (debt != null) setEnding('2500', debt);
+    if (other != null) {
+      const held = ['2050', '2060', '2300', '2699'].reduce((sum, acct) => sum + (ending[acct] || 0), 0);
+      setEnding('2600', other - held);
+    }
+    Object.keys(month).forEach(acct => {
+      const info = meta[acct] || {};
+      const amount = month[acct].amount;
+      if (!isFinite(amount) || Math.abs(amount) < 0.005) return;
+      out.push({
+        period,
+        account_number: acct,
+        account_name: info.account_name || acct,
+        statement: 'Balance Sheet',
+        statement_category: info.statement_category || info.account_group || 'Assets',
+        account_group: info.account_group || '',
+        expense_type: info.expense_type || '',
+        department: month[acct].department || '',
+        notes: month[acct].notes || '',
+        amount,
+      });
+    });
+  });
+  return out;
+}
+
 function forecastGlDetailRows(vid, orgId, asOf) {
   const rows = [];
-  const push = (period, line, department, account, amount, category, group) => {
+  const push = (period, line, department, account, amount, category, group, extra) => {
     if (amount == null || !isFinite(Number(amount))) return;
+    const more = extra || {};
     rows.push({
       forecast_version_id: vid, organization_id: orgId, version: 'Forecast', scenario: 'Forecast',
       period, as_of_period: asOf, line_type: line, statement_category: category,
-      department: department || '', gl_account: account, account_name: account,
-      account_group: group || '', forecast_amount: Number(amount),
+      department: department || '', gl_account: more.account_number || account, account_name: account,
+      account_number: more.account_number || '', account_group: group || '',
+      statement: more.statement || 'Income Statement', notes: more.notes || '',
+      forecast_amount: Number(amount),
     });
   };
   FC_P.forEach(period => {
     const pl = computeFcDeptPlPeriod(period);
-    if (pl.source !== 'gl') return;
-    FC_PL_LINES.forEach(line => {
-      const teams = (pl.lines[line.key] && pl.lines[line.key].teams) || {};
-      Object.keys(teams).forEach(team => {
-        if (!fcHcMapDept(team) && line.key !== 'unmapped') return;
-        Object.keys(teams[team].accounts).forEach(account => {
-          if (String(account).indexOf('Statement total') >= 0) return;
-          const cell = teams[team].accounts[account];
-          push(period, line.key, team, account, cell.amt, 'Operating Expense',
-            line.key === 'sm' ? 'S&M' : line.key === 'rd' ? 'R&D' : line.key === 'ga' ? 'G&A' : '');
+    if (pl.source === 'gl') {
+      FC_PL_LINES.forEach(line => {
+        const teams = (pl.lines[line.key] && pl.lines[line.key].teams) || {};
+        Object.keys(teams).forEach(team => {
+          if (!fcHcMapDept(team) && line.key !== 'unmapped') return;
+          Object.keys(teams[team].accounts).forEach(account => {
+            if (String(account).indexOf('Statement total') >= 0) return;
+            const cell = teams[team].accounts[account];
+            push(period, line.key, team, account, cell.amt, 'Operating Expense',
+              line.key === 'sm' ? 'S&M' : line.key === 'rd' ? 'R&D' : line.key === 'ga' ? 'G&A' : '');
+          });
+        });
+        (pl.lines[line.key].adj || []).forEach(adj => {
+          const dept = FC_HC_DEPTS.find(d => adj.label.indexOf(d.label) >= 0);
+          push(period, line.key, dept ? dept.srcDepts[0] : '', adj.label, adj.amt, 'Operating Expense',
+            line.key === 'sm' ? 'S&M' : line.key === 'rd' ? 'R&D' : 'G&A');
         });
       });
-      (pl.lines[line.key].adj || []).forEach(adj => {
-        const dept = FC_HC_DEPTS.find(d => adj.label.indexOf(d.label) >= 0);
-        push(period, line.key, dept ? dept.srcDepts[0] : '', adj.label, adj.amt, 'Operating Expense',
-          line.key === 'sm' ? 'S&M' : line.key === 'rd' ? 'R&D' : 'G&A');
+      const cogs = fcGlCogsDetail(period);
+      Object.keys(cogs || {}).forEach(key => {
+        const parts = fcPlSplitKey(key);
+        if (!fcHcMapDept(parts.team) && parts.team !== 'Support') return;
+        push(period, 'cogs', parts.team, parts.account, cogs[key], 'COGS', 'COGS');
       });
-    });
-    const cogs = fcGlCogsDetail(period);
-    Object.keys(cogs || {}).forEach(key => {
-      const parts = fcPlSplitKey(key);
-      if (!fcHcMapDept(parts.team) && parts.team !== 'Support') return;
-      push(period, 'cogs', parts.team, parts.account, cogs[key], 'COGS', 'COGS');
+    }
+    const income = typeof getDisplayIS === 'function' ? getDisplayIS(period) : null;
+    if (income) {
+      const sub = typeof fcRowSub === 'function' ? fcRowSub(income) : income.sub_rev;
+      const impl = typeof fcRowImpl === 'function' ? fcRowImpl(income) : income.impl_rev;
+      const svc = typeof fcRowRecSvc === 'function' ? fcRowRecSvc(income) : income.rec_svc_rev;
+      if (sub != null) push(period, 'revenue', 'Revenue', 'Subscription Revenue', Math.abs(Number(sub)), 'Revenue', 'Revenue', { account_number: '4000' });
+      if (impl != null) push(period, 'revenue', 'Revenue', 'Implementation & Onboarding Revenue', Math.abs(Number(impl)), 'Revenue', 'Revenue', { account_number: '4100' });
+      if (svc != null) push(period, 'revenue', 'Revenue', 'Recurring Services Revenue', Math.abs(Number(svc)), 'Revenue', 'Revenue', { account_number: '4200' });
+      if (income.da != null) push(period, 'da', 'G&A', 'Depreciation and Amortization', Number(income.da), 'D&A', 'D&A', { account_number: '7000' });
+      if (income.interest != null) push(period, 'interest', 'Finance', 'Interest Expense', Number(income.interest), 'Interest', 'Interest', { account_number: '7100' });
+      if (income.tax != null) push(period, 'tax', 'Finance', 'Tax Expense', Number(income.tax), 'Taxes', 'Tax', { account_number: '7200' });
+    }
+  });
+  const exportBs = typeof fcExportBalanceSheets === 'function' ? fcExportBalanceSheets() : {};
+  fcExportBalanceSheetGl(exportBs).forEach(row => {
+    push(row.period, 'bs', row.department, row.account_name, row.amount, row.statement_category, row.account_group, {
+      account_number: row.account_number, statement: 'Balance Sheet', notes: row.notes,
     });
   });
   return rows;

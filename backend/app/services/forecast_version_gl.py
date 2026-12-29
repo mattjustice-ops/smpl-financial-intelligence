@@ -8,16 +8,18 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
 from app.models.demo_finance import GlActual
+from app.services.dashboard.query_utils import table_exists
 from app.services.reporting.gl_income_statement import (
     build_cogs_detail_rows,
     build_opex_detail_rows,
     classify_gl_line,
     fetch_gl_pl_rows_for_book,
 )
+from app.services.reporting.gl_one_book import ONE_BOOK_SQL
 
 _LINE_IS = {
     "revenue": ("revenue",),
@@ -71,20 +73,91 @@ _STATEMENT_CATEGORY = {
 }
 
 
+def _book_rows(
+    db: Session,
+    organization_id: uuid.UUID,
+    version: str,
+    *,
+    after: str | None = None,
+    through: str | None = None,
+    balance_sheet_only: bool = False,
+) -> list[dict[str, Any]]:
+    """One ledger version, every statement. A selected reporting copy does not replace this book."""
+    if not table_exists(db, "gl_actuals"):
+        return []
+    clauses = [
+        "organization_id = :org",
+        "lower(version) = lower(:version)",
+        ONE_BOOK_SQL,
+    ]
+    params: dict[str, Any] = {"org": str(organization_id), "version": version}
+    if after:
+        clauses.append("to_char(period, 'YYYY-MM') > :after")
+        params["after"] = after
+    if through:
+        clauses.append("to_char(period, 'YYYY-MM') <= :through")
+        params["through"] = through
+    if balance_sheet_only:
+        clauses.append("lower(coalesce(statement, '')) like 'balance%'")
+    result = db.execute(
+        text(
+            f"""
+            select to_char(period, 'YYYY-MM') as period, statement, statement_category, category,
+                   account_group, expense_type, account_number, account_name, department,
+                   source_system, notes, sum(amount) as amount
+            from gl_actuals
+            where {' and '.join(clauses)}
+            group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
+            order by 1, 7, 8, 9
+            """
+        ),
+        params,
+    )
+    return [dict(row) for row in result.mappings()]
+
+
 def forecast_gl_book(
     db: Session,
     organization_id: uuid.UUID,
     as_of: str,
-) -> dict[str, dict[str, dict[str, float]]]:
-    """Live Forecast GL opex and cost of revenue by department and account, after the close."""
+) -> dict[str, Any]:
+    """Live Forecast GL after the close, plus the Actual close balances those months open on."""
     rows = [
         row
         for row in fetch_gl_pl_rows_for_book(db, organization_id, "Forecast")
         if str(row.get("period") or "")[:7] > as_of
     ]
+    gl_rows = _book_rows(db, organization_id, "Forecast", after=as_of)
+    close_balances = _book_rows(
+        db,
+        organization_id,
+        "Actual",
+        through=as_of,
+        balance_sheet_only=True,
+    )
+    rolled: dict[str, dict[str, Any]] = {}
+    for row in close_balances:
+        key = str(row.get("account_number") or "")
+        if not key:
+            continue
+        held = rolled.setdefault(
+            key,
+            {
+                "account_number": key,
+                "account_name": row.get("account_name"),
+                "statement": row.get("statement") or "Balance Sheet",
+                "statement_category": row.get("statement_category") or row.get("category"),
+                "account_group": row.get("account_group"),
+                "expense_type": row.get("expense_type"),
+                "amount": 0.0,
+            },
+        )
+        held["amount"] = float(held["amount"]) + float(row.get("amount") or 0.0)
     return {
         "gl_opex": build_opex_detail_rows(rows),
         "gl_cogs": build_cogs_detail_rows(rows),
+        "gl_rows": gl_rows,
+        "close_balances": list(rolled.values()),
     }
 
 
@@ -108,6 +181,14 @@ def _detail_line(row: dict[str, Any]) -> str | None:
         "research and development": "rd",
         "ga": "ga",
         "general and administrative": "ga",
+        "da": "da",
+        "d&a": "da",
+        "depreciation and amortization": "da",
+        "interest": "interest",
+        "interest expense": "interest",
+        "tax": "tax",
+        "tax expense": "tax",
+        "income tax": "tax",
     }.get(line)
     if mapped:
         return mapped
@@ -177,6 +258,70 @@ def detail_foots_income(detail: list[dict[str, Any]], income: list[dict[str, Any
     return all(covered[period] <= foots.get(period, set()) for period in covered)
 
 
+def _is_balance_sheet_detail(row: dict[str, Any]) -> bool:
+    statement = str(row.get("statement") or "").strip().lower()
+    line = str(row.get("line_type") or "").strip().lower()
+    return "balance" in statement or line in {"bs", "balance sheet", "cash"}
+
+
+def _write_balance_sheet_detail(
+    db: Session,
+    organization_id: uuid.UUID,
+    copy_name: str,
+    detail: list[dict[str, Any]],
+) -> int:
+    """Replace the copy's balance sheet journals with the version's account rows."""
+    rows = [row for row in detail if _is_balance_sheet_detail(row)]
+    if not rows:
+        return 0
+    periods = sorted({str(row.get("period") or "")[:7] for row in rows if str(row.get("period") or "")[:7]})
+    for period in periods:
+        year, month = int(period[:4]), int(period[5:7])
+        db.execute(
+            delete(GlActual).where(
+                GlActual.organization_id == organization_id,
+                GlActual.version == copy_name,
+                GlActual.period == date(year, month, 1),
+                GlActual.statement == "Balance Sheet",
+            )
+        )
+    written = 0
+    for idx, row in enumerate(rows, start=1):
+        period = str(row.get("period") or "")[:7]
+        amount = _num(row, "forecast_amount", "amount")
+        account = str(row.get("account_name") or row.get("gl_account") or "").strip()
+        if not period or amount is None or not account:
+            continue
+        year, month = int(period[:4]), int(period[5:7])
+        db.add(
+            GlActual(
+                organization_id=organization_id,
+                period=date(year, month, 1),
+                version=copy_name,
+                account_number=str(row.get("account_number") or row.get("gl_account") or account)[:64],
+                account_name=account,
+                statement="Balance Sheet",
+                statement_category=str(row.get("statement_category") or "Assets"),
+                account_group=str(row.get("account_group") or ""),
+                expense_type=str(row.get("expense_type") or row.get("account_group") or ""),
+                department=str(row.get("department") or ""),
+                cost_center="",
+                sub_department="",
+                vendor_id="",
+                source_file=f"{copy_name}_gl_detail.csv",
+                source_record_id=f"{copy_name}-{period}-bs-{idx}",
+                amount=Decimal(str(round(amount, 2))),
+                currency="USD",
+                subsidiary="US Parent",
+                source_system="forecast_version_gl",
+                notes=str(row.get("notes") or "Forecast version balance sheet account row"),
+            )
+        )
+        written += 1
+    db.flush()
+    return written
+
+
 def write_version_gl_detail(
     db: Session,
     organization_id: uuid.UUID,
@@ -188,12 +333,14 @@ def write_version_gl_detail(
     Statement-total journals stay when the version has no account detail, or when
     that detail does not equal the saved income statement. Detail that foots
     replaces those statement totals so the board does not count the month twice.
+    Balance sheet and cash accounts replace the statement journals for those months.
     """
     detail = [row for row in (tables.get("forecast_gl_detail") or []) if isinstance(row, dict)]
     income = [row for row in (tables.get("forecast_income_statement") or []) if isinstance(row, dict)]
+    written = _write_balance_sheet_detail(db, organization_id, copy_name, detail)
     foots = footing_lines(detail, income)
     if not foots:
-        return 0
+        return written
     for period, lines in foots.items():
         drop_names = {_STATEMENT_NAMES[line] for line in lines if line in _STATEMENT_NAMES}
         if not drop_names:
@@ -207,8 +354,9 @@ def write_version_gl_detail(
                 GlActual.account_name.in_(drop_names),
             )
         )
-    written = 0
     for idx, row in enumerate(detail, start=1):
+        if _is_balance_sheet_detail(row):
+            continue
         period = str(row.get("period") or "")[:7]
         line = _detail_line(row)
         amount = _num(row, "forecast_amount", "amount")

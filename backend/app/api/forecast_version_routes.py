@@ -53,7 +53,7 @@ def get_forecast_gl_book(
     as_of: str,
     db: Session = Depends(get_db),
 ) -> dict:
-    """Live Forecast GL department and account rows. A selected copy does not replace this book."""
+    """Live Forecast GL rows after the close, including revenue, depreciation, interest, tax, and every balance sheet and cash account. A selected copy does not replace this book."""
     if not re.fullmatch(r"\d{4}-\d{2}", as_of or ""):
         raise HTTPException(status_code=400, detail="as_of must be YYYY-MM")
     return {"as_of": as_of, **forecast_gl_book(db, organization_id, as_of)}

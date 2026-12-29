@@ -181,6 +181,21 @@ check("save stores the department and account GL on the version",
   html.includes("function fcGlHasDepartment(") &&
   html.includes("/forecast/versions/gl-book") &&
   html.includes("await loadForecastGlBook()"));
+check("save stores revenue, depreciation, interest, tax, and every balance sheet and cash account",
+  html.includes("Subscription Revenue") &&
+  html.includes("Implementation & Onboarding Revenue") &&
+  html.includes("Recurring Services Revenue") &&
+  html.includes("account_number: '4000'") &&
+  html.includes("account_number: '4100'") &&
+  html.includes("account_number: '4200'") &&
+  html.includes("account_number: '7000'") &&
+  html.includes("account_number: '7100'") &&
+  html.includes("account_number: '7200'") &&
+  html.includes("function fcExportBalanceSheetGl(") &&
+  html.includes("setEnding('1000', cash)") &&
+  html.includes("setEnding('1600', oa)") &&
+  html.includes("setEnding('1250', dcC)") &&
+  html.includes("statement: 'Balance Sheet'"));
 check("save keeps other assets and deferred commissions on the forecast balance sheet",
   html.includes("function fcExportBalanceSheets(") &&
   html.includes("other_assets") &&
