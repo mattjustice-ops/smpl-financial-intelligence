@@ -247,6 +247,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 .versions-slide{max-width:880px}
 .fc-screen-note{display:flex;align-items:center;justify-content:flex-start;gap:12px;flex-wrap:wrap;padding:10px 16px;border-bottom:0.5px solid var(--border);background:rgba(184,144,96,.18);color:var(--text);font-size:13px;font-weight:500}
 .fc-screen-note[hidden]{display:none !important}
+.fc-screen-version{max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ver-name{font-size:12px;font-weight:500;color:var(--text)}
 .ver-meta{font-size:10px;color:var(--text3);margin-top:2px}
 .ver-stats{font-size:11px;font-family:var(--mono);color:var(--text2);text-align:right;white-space:nowrap}
@@ -445,6 +446,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
   <div class="logo">SMPL <span style="color:var(--text3);font-weight:300;font-size:13px">· We make finance simple</span></div>
   <div class="topbar-right">
     <span class="period-badge" id="warehouseStatus">Loading warehouse…</span>
+    <span class="period-badge fc-screen-version" id="fcScreenVersionLabel" title="Forecast version on this screen">Forecast in use</span>
     <select class="period-badge" id="forecastVersionBadge" aria-label="Forecast version"><option value="loaded">Forecast</option></select>
     <select class="period-badge" id="budgetVersionBadge" aria-label="Budget version"><option value="loaded">Budget</option></select>
     <div class="hz-tabs" id="hzTabs" title="Actual through close · forecast after close">
@@ -10639,7 +10641,7 @@ function renderVersions(area){
     : `<button type="button" class="act-btn outline" onclick="saveVersion('draft')">Save working draft</button>`;
   area.innerHTML=`<div class="slide">
     <div class="slide-title">Version Management</div>
-    <div class="slide-sub">Save a draft to keep a named copy. Show in engine opens that copy on this screen and names it. It does not load the warehouse. Save updates to this draft writes over the draft you are showing. Save as a new draft keeps a separate copy. Show the forecast in use returns to the book already loaded.</div>
+    <div class="slide-sub">Save a draft to keep a named copy. Show in engine opens that copy on this screen. The header names the version on screen. Save updates to this draft writes over the draft you are showing. Save as a new draft keeps a separate copy. Show the forecast in use returns to the book already loaded.</div>
     <div style="display:flex;gap:10px;margin-bottom:16px;align-items:center;flex-wrap:wrap">
       <button type="button" class="act-btn outline" onclick="fcShowLoadedForecast()">Show the forecast in use</button>
       ${saveButtons}
@@ -10973,22 +10975,6 @@ function fcRestoreDraftPlan(levers){
   else fcResetPlanToLoaded();
   fcPinPlanSeed();
 }
-function fcHorizonName(key){
-  if (key === '3p9') return '3 + 9';
-  if (key === '6p6') return '6 + 6';
-  if (key === '9p3') return '9 + 3';
-  return '';
-}
-function fcScreenPeriodSentence(savedKey){
-  const key = savedKey && HORIZON[savedKey] ? savedKey : hz;
-  const name = fcHorizonName(key) || 'the open period';
-  const label = HORIZON[key] && HORIZON[key].label ? HORIZON[key].label : '';
-  const detail = label ? ' (' + label + ')' : '';
-  if (savedKey && HORIZON[savedKey]) {
-    return 'The screen is on ' + name + detail + ', the period saved with this version.';
-  }
-  return 'This copy has no saved period, so the screen stayed on ' + name + detail + '.';
-}
 function fcFooterSaveDraft(){
   if (window._fcScreenVersion && window._fcScreenVersion.status === 'draft') saveVersion('draft', { updateOpen: true });
   else saveVersion('draft');
@@ -11000,8 +10986,15 @@ function fcSyncFooterSave(){
   btn.textContent = open ? 'Save updates to this draft' : '💾 Save Draft';
   btn.onclick = function(){ fcFooterSaveDraft(); };
 }
+function fcPaintScreenIdentity(){
+  const el = document.getElementById('fcScreenVersionLabel');
+  if (!el) return;
+  const screen = window._fcScreenVersion;
+  el.textContent = screen && screen.name ? screen.name : 'Forecast in use';
+}
 function fcPaintScreenNote(text){
   fcSyncFooterSave();
+  fcPaintScreenIdentity();
   const note = document.getElementById('fcScreenNote');
   if (!note) return;
   if (!text) { note.hidden = true; note.innerHTML = ''; return; }
@@ -11057,7 +11050,7 @@ function fcShowLoadedForecast(){
   markScenarioDirty();
   const active = window.SMPL_ACTIVE_FORECAST;
   const name = active && active.name ? active.name : 'the loaded forecast';
-  fcPaintScreenNote('Showing the forecast in use: ' + name + '. This is the book already loaded. Nothing new was written to the warehouse.');
+  fcPaintScreenNote('');
   showTab('overview');
 }
 async function fcShowForecastVersion(id){
@@ -11127,11 +11120,10 @@ async function fcShowForecastVersion(id){
     window._fcSnapshotLock = true;
     markScenarioDirty();
     window._fcSnapshotLock = false;
-    const periodNote = fcScreenPeriodSentence(packet && packet.horizon);
     if (statements) {
-      fcPaintScreenNote('Showing "' + label + '". ' + periodNote + ' These are the saved statements. They are not loaded into the warehouse.');
+      fcPaintScreenNote('');
     } else {
-      fcPaintScreenNote('Showing "' + label + '". ' + periodNote + ' This draft has no saved statements, so the statements are the loaded forecast with its saved levers. Nothing was loaded into the warehouse.');
+      fcPaintScreenNote('"' + label + '" has no saved statements, so the statements are the loaded forecast with its saved levers.');
     }
     showTab('overview');
   } catch (err) {
