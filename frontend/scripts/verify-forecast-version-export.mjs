@@ -179,7 +179,14 @@ check("save stores the department and account GL on the version",
   html.includes("forecast_gl_detail:forecastGlDetailRows(vid, orgId, asOf)") &&
   html.includes("function forecastGlDetailRows(") &&
   html.includes("function fcGlHasDepartment(") &&
-  html.includes("/forecast/versions/gl-book"));
+  html.includes("/forecast/versions/gl-book") &&
+  html.includes("await loadForecastGlBook()"));
+check("save keeps other assets and deferred commissions on the forecast balance sheet",
+  html.includes("function fcExportBalanceSheets(") &&
+  html.includes("other_assets") &&
+  html.includes("deferred_commissions_current") &&
+  html.includes("deferred_commissions_noncurrent") &&
+  html.includes("exportBs[r.p]||r.bs"));
 check("save stores the whole version that is on screen",
   html.includes("plan: fcCapturePlanState()") &&
   html.includes("recSvcPctEdits:") &&

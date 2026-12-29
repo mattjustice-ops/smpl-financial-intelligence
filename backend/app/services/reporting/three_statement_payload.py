@@ -716,8 +716,25 @@ def build_cash_bridge_data(
                 by_period[period] = bucket
         if by_period:
             scenarios[scenario] = by_period
+    _read_actual_commission_cash_from_gl(db, organization_id, scenarios)
     _align_bridge_balances_to_statement(db, organization_id, scenarios, allowed)
     return scenarios
+
+
+def _read_actual_commission_cash_from_gl(
+    db: Session,
+    organization_id: uuid.UUID,
+    scenarios: dict[str, dict[str, dict[str, float | None]]],
+) -> None:
+    """Closed-month commissions cash is the GL cash line. A missing line is $0."""
+    actual = scenarios.get("Actual")
+    if not actual:
+        return
+    from app.services.warehouse.compile_schedules import _gl_commission_cash_paid
+
+    for period, row in actual.items():
+        paid = _gl_commission_cash_paid(db, organization_id, period)
+        row["commission"] = 0.0 if paid is None else float(paid)
 
 
 def _align_bridge_balances_to_statement(
