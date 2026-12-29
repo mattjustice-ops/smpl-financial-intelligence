@@ -151,6 +151,7 @@ _GTM_WHEN_PRESENT: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("lost", ("closed_lost_arr",)),
     ("sqls", ("sqls",)),
     ("opps", ("opportunities_created",)),
+    ("spend", ("marketing_spend",)),
 )
 _GTM_NEW_BUSINESS = "New Business"
 
@@ -289,7 +290,7 @@ def build_gtm_months(
                     "won": float(totals["won"]),
                     "mqls": int(totals["mqls"]),
                     **{
-                        field: float(totals[field]) if field == "lost" else int(totals[field])
+                        field: float(totals[field]) if field in {"lost", "spend"} else int(totals[field])
                         for field, _keys in _GTM_WHEN_PRESENT
                         if field in totals
                     },

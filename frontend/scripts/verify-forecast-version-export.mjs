@@ -129,7 +129,7 @@ this.applyForecastExportBook = applyForecastExportBook;
 const packed = sandbox.applyForecastExportBook(
   {
     forecast_income_statement: [{ revenue: 1 }],
-    forecast_marketing_pipeline: [{ marketing_channel: "Content and Syndication", mqls: 160 }],
+    forecast_marketing_pipeline: [{ marketing_channel: "Content Syndication", mqls: 160 }],
   },
   {
     forecast_opportunities: [{ id: "a" }],
@@ -141,7 +141,7 @@ const packed = sandbox.applyForecastExportBook(
 check("save keeps the engine statements, the GTM marketing pipeline, and the loaded opportunity grain",
   packed.save.forecast_income_statement[0].revenue === 1 &&
   packed.save.forecast_marketing_pipeline[0].mqls === 160 &&
-  packed.save.forecast_marketing_pipeline[0].marketing_channel === "Content and Syndication" &&
+  packed.save.forecast_marketing_pipeline[0].marketing_channel === "Content Syndication" &&
   packed.save.forecast_opportunities[0].id === "a" &&
   packed.save.forecast_other == null);
 check("the loaded marketing pipeline does not replace the GTM screen",
@@ -163,7 +163,7 @@ const kept = sandbox.fcDraftSaveTables(
     forecast_opportunities: [{ id: "live" }],
     forecast_headcount_plan_upload: [{ name: "this-draft" }],
     forecast_open_requisitions: [{ id: "this-draft-req" }],
-    forecast_marketing_pipeline: [{ marketing_channel: "Content and Syndication", mqls: 160 }],
+    forecast_marketing_pipeline: [{ marketing_channel: "Content Syndication", mqls: 160 }],
     forecast_gl_detail: [{ department: "Marketing", gl_account: "Paid Search", forecast_amount: 120000 }],
   },
 );
@@ -173,7 +173,7 @@ check("a draft save keeps that draft's opportunities and writes that draft's hea
   kept.forecast_headcount_plan_upload[0].name === "this-draft" &&
   kept.forecast_open_requisitions[0].id === "this-draft-req" &&
   kept.forecast_marketing_pipeline[0].mqls === 160 &&
-  kept.forecast_marketing_pipeline[0].marketing_channel === "Content and Syndication" &&
+  kept.forecast_marketing_pipeline[0].marketing_channel === "Content Syndication" &&
   kept.forecast_gl_detail[0].forecast_amount === 120000);
 check("save stores the department and account GL on the version",
   html.includes("forecast_gl_detail:forecastGlDetailRows(vid, orgId, asOf)") &&

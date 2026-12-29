@@ -192,6 +192,7 @@ def test_gtm_months_keep_counts_only_when_the_file_has_them() -> None:
                     "sqls": "3",
                     "sals": "2",
                     "opportunities_created": "1",
+                    "marketing_spend": "1200",
                 }
             ]
         },
@@ -203,6 +204,7 @@ def test_gtm_months_keep_counts_only_when_the_file_has_them() -> None:
     assert "sals" not in cell
     assert cell["opps"] == 1
     assert cell["lost"] == 10
+    assert cell["spend"] == 1200
 
 
 def test_gtm_deals_are_closed_won_new_business_by_channel() -> None:
