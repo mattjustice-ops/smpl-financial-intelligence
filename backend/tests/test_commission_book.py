@@ -1,58 +1,87 @@
-"""Loaded commission schedule stays on the amounts in the warehouse."""
+"""Closed-month commission book reads the ledger."""
 
-from app.services.reporting.commission_book import _rollforward_by_period, _schedule_by_period
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+import uuid
+
+from app.services.reporting.commission_book import build_commission_book
+
+ORG = uuid.UUID("8571e520-0687-4516-bdee-379f37c58c1f")
 
 
-def test_schedule_keeps_loaded_earned_and_does_not_fill_a_missing_plan() -> None:
-    plans = {
-        "PLAN-AE-NEW": {"plan_id": "PLAN-AE-NEW", "label": "New business"},
-        "PLAN-AM-EXP": {"plan_id": "PLAN-AM-EXP", "label": "Expansion"},
-    }
-    months = _schedule_by_period(
-        [
-            {
-                "period": "2026-10",
-                "plan_id": "PLAN-AE-NEW",
-                "commission_base_arr": "1062991.08",
-                "commission_rate": "0.13403",
-                "commission_payout": "142474.28",
-                "capitalized_amount": "142474.28",
-                "expensed_amount": "0",
-            },
-            {
-                "period": "2026-10",
-                "plan_id": "PLAN-AM-EXP",
-                "commission_base_arr": "546999.02",
-                "commission_rate": "0.06345",
-                "commission_payout": None,
-            },
-        ],
-        plans,
+def _db() -> Session:
+    engine = create_engine("sqlite://")
+    session = Session(engine)
+    session.execute(
+        text(
+            """
+            create table gl_actuals (
+                organization_id text, version text, period text, account_number text,
+                account_name text, amount numeric, notes text, load_name text
+            )
+            """
+        )
     )
-
-    october = months["2026-10"]
-    assert october["plans"]["PLAN-AE-NEW"]["earned"] == 142474.28
-    assert october["plans"]["PLAN-AM-EXP"]["earned"] is None
-    assert october["earned"] is None
-
-
-def test_rollforward_keeps_a_missing_payout_blank() -> None:
-    months = _rollforward_by_period(
-        [
-            {
-                "period": "2026-10-01",
-                "beginning_deferred_commissions": "3759176.89",
-                "capitalized_commissions": "177179.97",
-                "commission_amortization": "113884.23",
-                "ending_deferred_commissions": "3822472.63",
-                "current_portion": "1266980.34",
-                "noncurrent_portion": "2555492.29",
-                "total_commission_payouts": "",
-            }
-        ]
+    session.execute(
+        text(
+            """
+            create table actual_commission_schedule (
+                organization_id text, period text, commission_payout text
+            )
+            """
+        )
     )
+    session.execute(
+        text(
+            """
+            create table actual_deferred_commissions_rollforward (
+                organization_id text, period text, ending_deferred_commissions text
+            )
+            """
+        )
+    )
+    rows = [
+        ("2025-12-01", "1250", "Deferred Commissions - Current", "100.00", ""),
+        ("2025-12-01", "1550", "Deferred Commissions - Noncurrent", "400.00", ""),
+        ("2026-01-01", "1250", "Deferred Commissions - Current", "20.00", ""),
+        ("2026-01-01", "1550", "Deferred Commissions - Noncurrent", "30.00", ""),
+        ("2026-01-01", "6200", "Sales Commissions", "40.00", ""),
+        ("2026-01-01", "6210", "Sales Commissions - Expensed", "10.00", ""),
+        ("2026-01-01", "1000", "Cash", "-25.00", "Cash paid 2026-01: commissions"),
+    ]
+    for period, account, name, amount, notes in rows:
+        session.execute(
+            text(
+                """
+                insert into gl_actuals
+                (organization_id, version, period, account_number, account_name, amount, notes, load_name)
+                values (:o, 'Actual', :p, :a, :n, :amt, :notes, null)
+                """
+            ),
+            {"o": str(ORG), "p": period, "a": account, "n": name, "amt": amount, "notes": notes},
+        )
+    session.execute(
+        text("insert into actual_commission_schedule values (:o, '2026-01', '9999')"),
+        {"o": str(ORG)},
+    )
+    session.execute(
+        text("insert into actual_deferred_commissions_rollforward values (:o, '2026-01', '1')"),
+        {"o": str(ORG)},
+    )
+    session.commit()
+    return session
 
-    october = months["2026-10"]
-    assert october["ending"] == 3822472.63
-    assert october["current"] == 1266980.34
-    assert october["payouts"] is None
+
+def test_commission_book_reads_the_ledger_and_ignores_schedule_and_rollforward() -> None:
+    book = build_commission_book(_db(), ORG)
+    january = book["Actual"]["months"]["2026-01"]
+    assert book["Actual"]["source"] == "gl_actuals"
+    assert january["beginning"] == 500.0
+    assert january["ending"] == 550.0
+    assert january["current"] == 120.0
+    assert january["noncurrent"] == 430.0
+    assert january["expense"] == 50.0
+    assert january["paid"] == 25.0
+    assert "schedule" not in book["Actual"]
+    assert "rollforward" not in book["Actual"]

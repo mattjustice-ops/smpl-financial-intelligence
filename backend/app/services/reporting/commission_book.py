@@ -1,26 +1,20 @@
-"""Loaded commission schedule and deferred-commission roll-forward for the outlook."""
+"""Commission amounts already on the ledger for the outlook."""
 
 from __future__ import annotations
 
+import re
 import uuid
+from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.services.dashboard.query_utils import fetch_table_rows, table_exists
+from app.services.dashboard.query_utils import table_exists
 from app.services.reporting.period_utils import to_period
 
-_PLAN_LABEL = {
-    "new business": "New business",
-    "expansion": "Expansion",
-    "renewal": "Renewal",
-}
-
-_SCHEDULE_TABLES = (
-    ("Actual", "actual_commission_plans", "actual_commission_schedule", "actual_deferred_commissions_rollforward"),
-    ("Forecast", "forecast_commission_plans", "forecast_commission_schedule", "forecast_deferred_commissions_rollforward"),
-)
+_STAMP = re.compile(r" · \d{4}-\d{2}$")
 
 
 def _amount(value: Any) -> float | None:
@@ -32,110 +26,114 @@ def _amount(value: Any) -> float | None:
         return None
 
 
+def _one_book(row: Any, rows: list[Any]) -> bool:
+    """Keep one ledger copy of a month. A later close file does not replace an earlier book."""
+    load_name = str(row.get("load_name") or "")
+    if not load_name or not _STAMP.search(load_name):
+        return True
+    period = _period(row.get("period"))
+    stamp = load_name[-7:]
+    if period == stamp:
+        return True
+    for kept in rows:
+        if _period(kept.get("period")) != period:
+            continue
+        kept_name = str(kept.get("load_name") or "")
+        if not kept_name:
+            return False
+        if _STAMP.search(kept_name) and kept_name[-7:] < stamp:
+            return False
+    return True
+
+
 def _period(value: Any) -> str | None:
     if value in (None, ""):
         return None
     try:
         return to_period(value)
     except (TypeError, ValueError):
-        text = str(value).strip()
-        return text[:7] if len(text) >= 7 else None
+        text_value = str(value).strip()
+        return text_value[:7] if len(text_value) >= 7 else None
 
 
-def _plan_label(plan: dict[str, Any]) -> str:
-    kind = str(plan.get("eligible_opportunity_type") or "").strip()
-    return _PLAN_LABEL.get(kind.lower(), kind or str(plan.get("plan_id") or ""))
+def _gl_book(db: Session, organization_id: uuid.UUID, version: str) -> dict[str, Any]:
+    """Closed and loaded months from the ledger. Schedule and roll-forward files are not read."""
+    from app.api.deps.request_context import resolve_compare_gl_version
 
+    if not table_exists(db, "gl_actuals"):
+        return {"months": {}}
+    ledger = resolve_compare_gl_version(version)
+    rows = list(
+        db.execute(
+            text(
+                """
+                select period, account_number, account_name, amount, notes, load_name
+                from gl_actuals
+                where organization_id = :org
+                  and lower(version) = lower(:version)
+                  and (
+                    account_number in ('1000', '1250', '1550', '6200', '6210')
+                    or lower(coalesce(account_name, '')) like 'sales commissions%'
+                  )
+                """
+            ),
+            {"org": str(organization_id), "version": ledger},
+        ).mappings()
+    )
+    rows = [row for row in rows if _one_book(row, rows)]
 
-def _plans_by_id(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    plans: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        plan_id = str(row.get("plan_id") or "").strip()
-        if not plan_id:
-            continue
-        plans[plan_id] = {
-            "plan_id": plan_id,
-            "label": _plan_label(row),
-            "opportunity_type": str(row.get("eligible_opportunity_type") or "").strip() or None,
+    activity: dict[str, dict[str, Decimal]] = defaultdict(
+        lambda: {
+            "current": Decimal("0"),
+            "noncurrent": Decimal("0"),
+            "expense": Decimal("0"),
+            "paid": Decimal("0"),
+            "paid_seen": Decimal("0"),
         }
-    return plans
-
-
-def _schedule_by_period(
-    rows: list[dict[str, Any]],
-    plans: dict[str, dict[str, Any]],
-) -> dict[str, dict[str, Any]]:
-    by_period: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        period = _period(row.get("period"))
-        plan_id = str(row.get("plan_id") or "").strip()
-        if not period or not plan_id:
-            continue
-        month = by_period.setdefault(period, {"plans": {}, "earned": None})
-        earned = _amount(row.get("commission_payout"))
-        month["plans"][plan_id] = {
-            "plan_id": plan_id,
-            "label": (plans.get(plan_id) or {}).get("label") or plan_id,
-            "base": _amount(row.get("commission_base_arr")),
-            "rate": _amount(row.get("commission_rate")),
-            "earned": earned,
-            "capitalized": _amount(row.get("capitalized_amount")),
-            "expensed": _amount(row.get("expensed_amount")),
-        }
-    for month in by_period.values():
-        amounts = [plan.get("earned") for plan in month["plans"].values()]
-        if amounts and all(amount is not None for amount in amounts):
-            month["earned"] = sum(amounts)
-    return by_period
-
-
-def _rollforward_by_period(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    by_period: dict[str, dict[str, Any]] = {}
+    )
     for row in rows:
         period = _period(row.get("period"))
         if not period:
             continue
-        by_period[period] = {
-            "beginning": _amount(row.get("beginning_deferred_commissions")),
-            "capitalized": _amount(row.get("capitalized_commissions")),
-            "amortization": _amount(row.get("commission_amortization")),
-            "ending": _amount(row.get("ending_deferred_commissions")),
-            "current": _amount(row.get("current_portion")),
-            "noncurrent": _amount(row.get("noncurrent_portion")),
-            "payouts": _amount(row.get("total_commission_payouts")),
-            "payroll_tax": _amount(row.get("payroll_tax_on_commissions")),
-            "expensed": _amount(row.get("expensed_commissions")),
+        amount = Decimal(str(row.get("amount") or 0))
+        account = str(row.get("account_number") or "")
+        month = activity[period]
+        if account == "1250":
+            month["current"] += amount
+        elif account == "1550":
+            month["noncurrent"] += amount
+        elif account in {"6200", "6210"} or str(row.get("account_name") or "").lower().startswith("sales commissions"):
+            month["expense"] += amount
+        elif account == "1000" and "commission" in f"{row.get('notes') or ''} {row.get('account_name') or ''}".lower():
+            month["paid"] += abs(amount)
+            month["paid_seen"] += 1
+
+    months: dict[str, dict[str, Any]] = {}
+    ending_current = Decimal("0")
+    ending_noncurrent = Decimal("0")
+    for period in sorted(activity):
+        month = activity[period]
+        beginning = ending_current + ending_noncurrent
+        ending_current += month["current"]
+        ending_noncurrent += month["noncurrent"]
+        ending = ending_current + ending_noncurrent
+        months[period] = {
+            "beginning": float(beginning),
+            "ending": float(ending),
+            "current": float(ending_current),
+            "noncurrent": float(ending_noncurrent),
+            "expense": float(month["expense"]),
+            "paid": float(month["paid"]) if month["paid_seen"] else None,
+            "source": "gl_actuals",
         }
-    return by_period
-
-
-def _scenario_book(
-    db: Session,
-    organization_id: uuid.UUID,
-    plans_table: str,
-    schedule_table: str,
-    rollforward_table: str,
-) -> dict[str, Any]:
-    plans = _plans_by_id(fetch_table_rows(db, plans_table, organization_id) if table_exists(db, plans_table) else [])
-    schedule = _schedule_by_period(
-        fetch_table_rows(db, schedule_table, organization_id) if table_exists(db, schedule_table) else [],
-        plans,
-    )
-    rollforward = _rollforward_by_period(
-        fetch_table_rows(db, rollforward_table, organization_id) if table_exists(db, rollforward_table) else []
-    )
-    return {
-        "plans": list(plans.values()),
-        "schedule": schedule,
-        "rollforward": rollforward,
-    }
+    return {"months": months, "source": "gl_actuals"}
 
 
 def build_commission_book(db: Session, organization_id: uuid.UUID) -> dict[str, Any]:
-    """Actual and Forecast commission books as loaded. Missing months stay absent."""
+    """Commission book from the ledger. A commission schedule or roll-forward file is not read."""
     return {
-        scenario: _scenario_book(db, organization_id, plans_table, schedule_table, rollforward_table)
-        for scenario, plans_table, schedule_table, rollforward_table in _SCHEDULE_TABLES
+        "Actual": _gl_book(db, organization_id, "Actual"),
+        "Forecast": _gl_book(db, organization_id, "Forecast"),
     }
 
 
@@ -145,10 +143,7 @@ def build_commission_expense(db: Session, organization_id: uuid.UUID) -> dict[st
     The account name is Sales Commissions. Account 6200 is not used: a forecast
     copy posts general and administrative expense to 6200.
     """
-    from sqlalchemy import text
-
     from app.api.deps.request_context import resolve_compare_gl_version
-    from app.services.dashboard.query_utils import table_exists
     from app.services.reporting.gl_one_book import ONE_BOOK_SQL
 
     if not table_exists(db, "gl_actuals"):
