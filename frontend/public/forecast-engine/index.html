@@ -6199,10 +6199,22 @@ function fcPlSplitKey(key) {
  * GL opex detail for a month: { "line|department|account": amount }.
  * source 'gl' = account detail; 'is' = statement line totals only (detail not loaded); null = no data.
  */
+function fcGlHasDepartment(detail) {
+  return Object.keys(detail || {}).some(key => !!fcHcMapDept(fcPlSplitKey(key).team));
+}
+
+function fcForecastGlBook(period, block) {
+  const book = window.SMPL_FORECAST_GL_BOOK;
+  return book && book[block] ? book[block][period] : null;
+}
+
 function fcGlOpexBase(period) {
   const SO = window.SMPLOutlook;
   const detail = SO && typeof SO.getWarehouseGlOpex === 'function'
     ? SO.getWarehouseGlOpex(period, getCloseMonth()) : null;
+  if (detail && fcGlHasDepartment(detail)) return { detail, source: 'gl' };
+  const book = fcForecastGlBook(period, 'gl_opex');
+  if (book && fcGlHasDepartment(book)) return { detail: book, source: 'gl' };
   if (detail && Object.keys(detail).length) return { detail, source: 'gl' };
   const is = getOutlookIS(period);
   if (!is) return { detail: {}, source: null };
@@ -6212,6 +6224,34 @@ function fcGlOpexBase(period) {
     if (v) out[`${l.key}|All teams|Statement total (account detail not loaded)`] = v;
   });
   return { detail: out, source: 'is' };
+}
+
+function fcGlCogsDetail(period) {
+  const SO = window.SMPLOutlook;
+  const detail = SO && typeof SO.getCombinedTsRow === 'function'
+    ? SO.getCombinedTsRow(period, 'gl_cogs', getCloseMonth()) : null;
+  if (detail && fcGlHasDepartment(detail)) return detail;
+  const book = fcForecastGlBook(period, 'gl_cogs');
+  if (book && fcGlHasDepartment(book)) return book;
+  return detail || {};
+}
+
+async function loadForecastGlBook() {
+  try {
+    const orgId = window.SMPLOutlook && typeof window.SMPLOutlook.resolveOrgId === 'function'
+      ? await window.SMPLOutlook.resolveOrgId({ waitForParent: true }) : null;
+    const asOf = typeof getCloseMonth === 'function' ? getCloseMonth() : '';
+    if (!orgId || !asOf) return;
+    const res = await fetch(
+      '/api/v1/forecast/versions/gl-book?organization_id=' + encodeURIComponent(orgId) + '&as_of=' + encodeURIComponent(asOf),
+      { credentials: 'include' }
+    );
+    if (!res.ok) return;
+    window.SMPL_FORECAST_GL_BOOK = await res.json();
+    _fcPlCache = null;
+  } catch (e) {
+    /* The P&L keeps the warehouse rows already on screen. */
+  }
 }
 
 /**
@@ -10301,6 +10341,7 @@ function buildForecastTableRows(res, lv, vid, orgId, asOf){
     forecast_marketing_pipeline:forecastMarketingPipelineRows(vid, orgId, asOf),
     forecast_headcount_plan_upload:forecastHeadcountRows(vid, orgId, asOf),
     forecast_open_requisitions:forecastRequisitionRows(vid, orgId, asOf),
+    forecast_gl_detail:forecastGlDetailRows(vid, orgId, asOf),
     forecast_opportunities:forecastOpportunityRows(vid, orgId, asOf),
     forecast_pipeline_waterfall:forecastPipelineRows(vid, orgId, asOf),
     forecast_cash_flow_bridge:forecastCashBridgeRows(vid, orgId, asOf),
@@ -10346,6 +10387,47 @@ function downloadForecastCSVs(tables, vid, name) {
   return Object.keys(csvs).length;
 }
 
+function forecastGlDetailRows(vid, orgId, asOf) {
+  const rows = [];
+  const push = (period, line, department, account, amount, category, group) => {
+    if (amount == null || !isFinite(Number(amount))) return;
+    rows.push({
+      forecast_version_id: vid, organization_id: orgId, version: 'Forecast', scenario: 'Forecast',
+      period, as_of_period: asOf, line_type: line, statement_category: category,
+      department: department || '', gl_account: account, account_name: account,
+      account_group: group || '', forecast_amount: Number(amount),
+    });
+  };
+  FC_P.forEach(period => {
+    const pl = computeFcDeptPlPeriod(period);
+    if (pl.source !== 'gl') return;
+    FC_PL_LINES.forEach(line => {
+      const teams = (pl.lines[line.key] && pl.lines[line.key].teams) || {};
+      Object.keys(teams).forEach(team => {
+        if (!fcHcMapDept(team) && line.key !== 'unmapped') return;
+        Object.keys(teams[team].accounts).forEach(account => {
+          if (String(account).indexOf('Statement total') >= 0) return;
+          const cell = teams[team].accounts[account];
+          push(period, line.key, team, account, cell.amt, 'Operating Expense',
+            line.key === 'sm' ? 'S&M' : line.key === 'rd' ? 'R&D' : line.key === 'ga' ? 'G&A' : '');
+        });
+      });
+      (pl.lines[line.key].adj || []).forEach(adj => {
+        const dept = FC_HC_DEPTS.find(d => adj.label.indexOf(d.label) >= 0);
+        push(period, line.key, dept ? dept.srcDepts[0] : '', adj.label, adj.amt, 'Operating Expense',
+          line.key === 'sm' ? 'S&M' : line.key === 'rd' ? 'R&D' : 'G&A');
+      });
+    });
+    const cogs = fcGlCogsDetail(period);
+    Object.keys(cogs || {}).forEach(key => {
+      const parts = fcPlSplitKey(key);
+      if (!fcHcMapDept(parts.team) && parts.team !== 'Support') return;
+      push(period, 'cogs', parts.team, parts.account, cogs[key], 'COGS', 'COGS');
+    });
+  });
+  return rows;
+}
+
 /** Loaded detail the engine does not recalculate. These two are also saved, so promote does not replace them with a thinner summary. Marketing pipeline MQLs are the GTM screen on this version. */
 const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_pipeline_waterfall'];
 
@@ -10362,7 +10444,7 @@ async function loadForecastExportBook(orgId, asOf) {
 /** Statements, headcount, requisitions, and marketing pipeline follow this draft. Opportunities and the pipeline waterfall stay the ones saved on this draft. */
 function fcDraftSaveTables(own, engine) {
   const tables = Object.assign({}, own || {});
-  ['forecast_mrr_waterfall', 'forecast_income_statement', 'forecast_cash_flow_statement', 'forecast_balance_sheet', 'forecast_bookings_summary', 'forecast_cash_flow_bridge', 'forecast_headcount_plan_upload', 'forecast_open_requisitions', 'forecast_marketing_pipeline'].forEach(function(key) {
+  ['forecast_mrr_waterfall', 'forecast_income_statement', 'forecast_cash_flow_statement', 'forecast_balance_sheet', 'forecast_bookings_summary', 'forecast_cash_flow_bridge', 'forecast_headcount_plan_upload', 'forecast_open_requisitions', 'forecast_marketing_pipeline', 'forecast_gl_detail'].forEach(function(key) {
     if (engine && engine[key] && engine[key].length) tables[key] = engine[key];
   });
   return tables;
@@ -11247,8 +11329,12 @@ if(getCloseMonth()) updLabels();
             console.info('[forecast-engine] alignment', window.SMPLOutlook.buildAlignmentReport(ALL_P, getCloseMonth()));
           }
         };
-        if (typeof fcLoadCompanyHolidays === 'function') fcLoadCompanyHolidays().then(paint, paint);
-        else paint();
+        const afterBook = function () {
+          if (typeof fcLoadCompanyHolidays === 'function') fcLoadCompanyHolidays().then(paint, paint);
+          else paint();
+        };
+        if (typeof loadForecastGlBook === 'function') void loadForecastGlBook().then(afterBook, afterBook);
+        else afterBook();
       },
     });
   }

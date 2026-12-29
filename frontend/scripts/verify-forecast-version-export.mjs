@@ -156,6 +156,7 @@ const kept = sandbox.fcDraftSaveTables(
     forecast_headcount_plan_upload: [{ name: "kept" }],
     forecast_open_requisitions: [{ id: "kept-req" }],
     forecast_marketing_pipeline: [{ marketing_channel: "Content Syndication", mqls: 67 }],
+    forecast_gl_detail: [{ department: "Marketing", gl_account: "Paid Search", forecast_amount: 1 }],
   },
   {
     forecast_income_statement: [{ revenue: 22 }],
@@ -163,15 +164,22 @@ const kept = sandbox.fcDraftSaveTables(
     forecast_headcount_plan_upload: [{ name: "this-draft" }],
     forecast_open_requisitions: [{ id: "this-draft-req" }],
     forecast_marketing_pipeline: [{ marketing_channel: "Content and Syndication", mqls: 160 }],
+    forecast_gl_detail: [{ department: "Marketing", gl_account: "Paid Search", forecast_amount: 120000 }],
   },
 );
-check("a draft save keeps that draft's opportunities and writes that draft's headcount and GTM MQLs",
+check("a draft save keeps that draft's opportunities and writes that draft's headcount, GTM MQLs, and GL detail",
   kept.forecast_income_statement[0].revenue === 22 &&
   kept.forecast_opportunities[0].id === "draft-a" &&
   kept.forecast_headcount_plan_upload[0].name === "this-draft" &&
   kept.forecast_open_requisitions[0].id === "this-draft-req" &&
   kept.forecast_marketing_pipeline[0].mqls === 160 &&
-  kept.forecast_marketing_pipeline[0].marketing_channel === "Content and Syndication");
+  kept.forecast_marketing_pipeline[0].marketing_channel === "Content and Syndication" &&
+  kept.forecast_gl_detail[0].forecast_amount === 120000);
+check("save stores the department and account GL on the version",
+  html.includes("forecast_gl_detail:forecastGlDetailRows(vid, orgId, asOf)") &&
+  html.includes("function forecastGlDetailRows(") &&
+  html.includes("function fcGlHasDepartment(") &&
+  html.includes("/forecast/versions/gl-book"));
 check("save stores the whole version that is on screen",
   html.includes("plan: fcCapturePlanState()") &&
   html.includes("recSvcPctEdits:") &&

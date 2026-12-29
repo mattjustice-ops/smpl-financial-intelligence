@@ -150,6 +150,9 @@ def sync_forecast_gl_detail_to_gl_actuals(
         period = row.get("period")
         if period is None:
             continue
+        scenario = str(row.get("scenario") or row.get("version") or "Forecast").strip()
+        if scenario.lower() != "forecast":
+            continue
         payloads.append(forecast_gl_payload_to_gl_actuals(organization_id, row, row_index=idx))
 
     if not payloads:

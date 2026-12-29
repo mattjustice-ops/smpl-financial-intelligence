@@ -303,6 +303,16 @@ def fetch_gl_pl_rows(db: Session, organization_id: uuid.UUID, version: str) -> l
     return cached_read(("gl_pl", str(organization_id), version.lower()), load)
 
 
+def fetch_gl_pl_rows_for_book(db: Session, organization_id: uuid.UUID, version: str) -> list[dict[str, Any]]:
+    """Read one ledger version. A selected reporting copy does not replace this book."""
+    from app.services.reporting.read_cache import cached_read
+
+    def load() -> list[dict[str, Any]]:
+        return _fetch_gl_pl_rows(db, organization_id, version)
+
+    return cached_read(("gl_pl_book", str(organization_id), version.lower()), load)
+
+
 def _fetch_gl_pl_rows(db: Session, organization_id: uuid.UUID, version: str) -> list[dict[str, Any]]:
     if not table_exists(db, "gl_actuals"):
         return []
