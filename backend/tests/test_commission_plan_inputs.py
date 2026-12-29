@@ -80,6 +80,18 @@ def _db(rollforward_balance: str = "640.00"):
     for opp, cust, period, kind, status, amount in OPPS:
         s.execute(text("insert into actual_opportunities values (:o, 'Actual', :p, :id, :c, :k, :s, :a)"),
                   {"o": ORG, "p": period, "id": opp, "c": cust, "k": kind, "s": status, "a": amount})
+    for opp, period, amount in (
+        ("O-N1", "2026-05", "1000"),
+        ("O-N2", "2026-06", "2000"),
+        ("O-N3", "2026-07", "1000"),
+    ):
+        s.execute(text("insert into actual_opportunities values (:o, 'Actual', :p, :id, 'A', 'New Business', 'Closed Won', :a)"),
+                  {"o": ORG, "p": period, "id": opp, "a": amount})
+    s.execute(text(
+        "create table actual_renewal_pipeline (organization_id text, customer_id text, renewal_period text)"
+    ))
+    s.execute(text("insert into actual_renewal_pipeline values (:o, 'R1', '2026-06')"), {"o": ORG})
+    s.execute(text("insert into actual_renewal_pipeline values (:o, 'R2', '2026-07')"), {"o": ORG})
     # Cover the 60-month amortization window through August so a missing month is a real gap.
     for period in _month_range("2021-09", "2026-08"):
         s.execute(text("insert into actual_commission_payouts values (:o, 'Actual', :p, '', '', '0', '0', "
@@ -94,9 +106,9 @@ def _db(rollforward_balance: str = "640.00"):
     for period, opp, cust, booked, amount, plan, base in rows:
         s.execute(text("insert into actual_commission_payouts values (:o, 'Actual', :p, :id, :c, :b, :a, :pl, :base)"),
                   {"o": ORG, "p": period, "id": opp, "c": cust, "b": booked, "a": amount, "pl": plan, "base": base})
-    s.execute(text("insert into actual_renewal_commissions values (:o, 'Actual', '2026-06', '', '', '5000', "
+    s.execute(text("insert into actual_renewal_commissions values (:o, 'Actual', '2026-06', '', 'R1', '5000', "
                    "'100.00', 'PLAN-RENEWAL', '5000')"), {"o": ORG})
-    s.execute(text("insert into actual_renewal_commissions values (:o, 'Actual', '2026-07', '', '', '6000', "
+    s.execute(text("insert into actual_renewal_commissions values (:o, 'Actual', '2026-07', '', 'R2', '6000', "
                    "'120.00', 'PLAN-RENEWAL', '6000')"), {"o": ORG})
     s.info["rollforward_balance"] = rollforward_balance
     return s
@@ -145,15 +157,33 @@ def test_plan_inputs_open_from_payouts_and_plans(no_answers) -> None:
     assert opening["amortization_months"] == [60]
     assert opening["complete"] is True
     assert sum(r["amortization"] for r in opening["runoff"]) == pytest.approx(646.70)
-    assert out["rates"]["new_business"]["source"] == "payouts"
+    assert out["rates"]["new_business"]["source"] == "plan"
+    assert out["rates"]["new_business"]["rate"] == pytest.approx(0.15)
     assert out["rates"]["expansion"]["rate"] == pytest.approx(0.06)
     assert out["rates"]["renewal"]["rate"] == pytest.approx(0.02)
-    assert out["rates"]["renewal"]["base_by_period"] == {"2026-06": 5000.0, "2026-07": 6000.0}
+    assert out["rates"]["renewal"]["source"] == "plan"
     assert out["payroll_tax_rate"] is None
     assert out["policy"]["answered"] is False
     assert out["policy"]["gate_resolved"] is False
     assert out["missing"] == []
     assert out["checks"] == []
+
+
+def test_an_unjoined_payout_does_not_set_the_plan_rate(no_answers) -> None:
+    from sqlalchemy import text
+
+    from app.services.readiness.commission_plan_inputs import build_plan_inputs
+
+    db = _db("630.50")
+    db.execute(text(
+        "insert into actual_commission_payouts values (:o, 'Actual', '2026-08', 'ACT-OPP-9', 'Z', "
+        "'1000', '150.00', 'PLAN-AE-NEW', '1000')"
+    ), {"o": ORG})
+    out = build_plan_inputs(db, SimpleNamespace(id=uuid.UUID(ORG)), "2026-08")
+    assert out["rates"]["new_business"]["rate"] == pytest.approx(0.15)
+    assert out["rates"]["new_business"]["source"] == "plan"
+    assert any("do not join a closed deal" in m for m in out["missing"])
+    assert out["opening"]["balance"] == pytest.approx(646.70)
 
 
 def test_a_commission_schedule_is_not_a_source(no_answers) -> None:
