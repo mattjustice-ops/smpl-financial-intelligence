@@ -92,6 +92,77 @@ def test_version_copy_keeps_department_rows_that_foot(monkeypatch) -> None:
     assert sum(row.amount for row in rows) == Decimal("100")
 
 
+def test_revenue_depreciation_interest_and_tax_foot_to_the_saved_statement() -> None:
+    income = [{
+        "period": "2026-10",
+        "revenue": "300",
+        "depreciation_and_amortization": "10",
+        "interest_expense": "4",
+        "tax_expense": "6",
+    }]
+    detail = [
+        {"period": "2026-10", "line_type": "revenue", "department": "Revenue", "account_name": "Subscription Revenue", "forecast_amount": "200"},
+        {"period": "2026-10", "line_type": "revenue", "department": "Revenue", "account_name": "Implementation & Onboarding Revenue", "forecast_amount": "20"},
+        {"period": "2026-10", "line_type": "revenue", "department": "Revenue", "account_name": "Recurring Services Revenue", "forecast_amount": "80"},
+        {"period": "2026-10", "line_type": "da", "department": "G&A", "account_name": "Depreciation and Amortization", "forecast_amount": "10"},
+        {"period": "2026-10", "line_type": "interest", "department": "Finance", "account_name": "Interest Expense", "forecast_amount": "4"},
+        {"period": "2026-10", "line_type": "tax", "department": "Finance", "account_name": "Tax Expense", "forecast_amount": "6"},
+        {"period": "2026-10", "line_type": "bs", "statement": "Balance Sheet", "account_number": "1000", "account_name": "Cash", "forecast_amount": "-50"},
+    ]
+    assert footing_lines(detail, income)["2026-10"] == {"revenue", "da", "interest", "tax"}
+
+
+def test_copy_keeps_balance_sheet_and_cash_accounts() -> None:
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[GlActual.__table__])
+    session = sessionmaker(bind=engine)()
+    org = uuid.uuid4()
+    copy = "Forecast:copy"
+    session.add(
+        GlActual(
+            organization_id=org,
+            period=date(2026, 10, 1),
+            version=copy,
+            account_number="1600",
+            account_name="Other Assets",
+            statement="Balance Sheet",
+            statement_category="Other Assets",
+            account_group="Other Assets",
+            expense_type="Other Assets",
+            department="",
+            cost_center="",
+            sub_department="",
+            vendor_id="",
+            source_file="engine.csv",
+            source_record_id="stmt-bs",
+            amount=Decimal("-2132451.85"),
+            currency="USD",
+            subsidiary="US Parent",
+            source_system="engine_ledger",
+        )
+    )
+    session.commit()
+    written = write_version_gl_detail(
+        session,
+        org,
+        copy,
+        {
+            "forecast_income_statement": [{"period": "2026-10", "revenue": "300"}],
+            "forecast_gl_detail": [
+                {"period": "2026-10", "line_type": "revenue", "department": "Revenue", "account_number": "4000", "account_name": "Subscription Revenue", "forecast_amount": "300"},
+                {"period": "2026-10", "line_type": "bs", "statement": "Balance Sheet", "account_number": "1000", "account_name": "Cash", "account_group": "Cash", "forecast_amount": "-120"},
+                {"period": "2026-10", "line_type": "bs", "statement": "Balance Sheet", "account_number": "1600", "account_name": "Operating Lease Right-of-Use Assets", "account_group": "Other Assets", "forecast_amount": "0"},
+                {"period": "2026-10", "line_type": "bs", "statement": "Balance Sheet", "account_number": "1250", "account_name": "Deferred Commissions - Current", "account_group": "Deferred Commissions", "forecast_amount": "40"},
+            ],
+        },
+    )
+    rows = session.scalars(select(GlActual).where(GlActual.organization_id == org, GlActual.version == copy)).all()
+    names = sorted(row.account_name for row in rows)
+    assert written == 4
+    assert names == ["Cash", "Deferred Commissions - Current", "Operating Lease Right-of-Use Assets", "Subscription Revenue"]
+    assert {row.account_number for row in rows} == {"1000", "1250", "1600", "4000"}
+
+
 def test_book_read_does_not_follow_a_selected_copy(monkeypatch) -> None:
     seen: list[str] = []
 
