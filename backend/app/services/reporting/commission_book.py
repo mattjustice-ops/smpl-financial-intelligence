@@ -158,7 +158,7 @@ def build_commission_expense(db: Session, organization_id: uuid.UUID) -> dict[st
         ledger = resolve_compare_gl_version(version)
         rows = db.execute(
             text(
-                """
+                f"""
                 select to_char(period, 'YYYY-MM') as period, sum(amount) as amount
                 from gl_actuals
                 where organization_id = :org
