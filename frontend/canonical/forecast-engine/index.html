@@ -1138,12 +1138,7 @@ function fcApplyCommissionBS(p, bs){
   var out=Object.assign({},bs);
   var old=(bs.deferred_commissions_current!=null?Number(bs.deferred_commissions_current):0)
     +(bs.deferred_commissions_noncurrent!=null?Number(bs.deferred_commissions_noncurrent):0);
-  if(!month){
-    out.deferred_commissions_current=null;
-    out.deferred_commissions_noncurrent=null;
-    if(out.total_assets!=null) out.total_assets=Number(out.total_assets)-old;
-    return out;
-  }
+  if(!month) return bs;
   var next=month.current+month.noncurrent;
   var dNi=-fcCommissionExpenseDelta(p);
   var cfs=typeof getDisplayCFS==='function'?getDisplayCFS(p):null;
@@ -7951,7 +7946,7 @@ function renderBS(area){
         </div>
         <div class="slide-sub">${(function(){
           var roll=fcForecastCommissionRoll();
-          if(roll&&roll.ready) return 'Closed months are the GL. Forecast months open on the close deferred commissions and roll this forecast\\'s bookings. Ending deferred commissions are the balance sheet lines.';
+          if(roll&&roll.ready) return 'Closed months are the GL. Forecast months open on the close deferred commissions and roll the bookings on this forecast. Ending deferred commissions are the balance sheet lines.';
           var miss=(roll&&roll.missing&&roll.missing.length)?roll.missing[0]:'commission payouts or plan rates are not loaded';
           return 'Forecast deferred commissions stay blank. '+miss+'.';
         })()}</div>
