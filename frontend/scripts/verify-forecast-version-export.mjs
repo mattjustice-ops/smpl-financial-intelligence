@@ -120,23 +120,33 @@ check("an open draft saves its own file and does not drop its statements",
   html.includes("tables = fcDraftSaveTables(ownTables, engineTables)") &&
   !html.includes("_fcScreenVersion.statements = false"));
 const applySrc = extract(html, "applyForecastExportBook");
+const carryMatch = html.match(/const FC_EXPORT_CARRY = (\[[^\]]+\]);/);
 vm.runInContext(`
-const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_marketing_pipeline', 'forecast_pipeline_waterfall'];
+const FC_EXPORT_CARRY = ${carryMatch ? carryMatch[1] : "[]"};
 ${applySrc}
 this.applyForecastExportBook = applyForecastExportBook;
 `, sandbox);
 const packed = sandbox.applyForecastExportBook(
-  { forecast_income_statement: [{ revenue: 1 }] },
+  {
+    forecast_income_statement: [{ revenue: 1 }],
+    forecast_marketing_pipeline: [{ marketing_channel: "Content and Syndication", mqls: 160 }],
+  },
   {
     forecast_opportunities: [{ id: "a" }],
     forecast_income_statement: [{ revenue: 9 }],
+    forecast_marketing_pipeline: [{ marketing_channel: "Content Syndication", mqls: 67 }],
     forecast_other: [{ x: 1 }],
   },
 );
-check("save keeps the engine statements and the loaded opportunity grain",
+check("save keeps the engine statements, the GTM marketing pipeline, and the loaded opportunity grain",
   packed.save.forecast_income_statement[0].revenue === 1 &&
+  packed.save.forecast_marketing_pipeline[0].mqls === 160 &&
+  packed.save.forecast_marketing_pipeline[0].marketing_channel === "Content and Syndication" &&
   packed.save.forecast_opportunities[0].id === "a" &&
   packed.save.forecast_other == null);
+check("the loaded marketing pipeline does not replace the GTM screen",
+  html.includes("const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_pipeline_waterfall'];") &&
+  !html.includes("'forecast_marketing_pipeline', 'forecast_pipeline_waterfall'"));
 const draftSave = extract(html, "fcDraftSaveTables");
 vm.runInContext(`${draftSave}\nthis.fcDraftSaveTables = fcDraftSaveTables;`, sandbox);
 const kept = sandbox.fcDraftSaveTables(
@@ -145,19 +155,23 @@ const kept = sandbox.fcDraftSaveTables(
     forecast_opportunities: [{ id: "draft-a" }],
     forecast_headcount_plan_upload: [{ name: "kept" }],
     forecast_open_requisitions: [{ id: "kept-req" }],
+    forecast_marketing_pipeline: [{ marketing_channel: "Content Syndication", mqls: 67 }],
   },
   {
     forecast_income_statement: [{ revenue: 22 }],
     forecast_opportunities: [{ id: "live" }],
     forecast_headcount_plan_upload: [{ name: "this-draft" }],
     forecast_open_requisitions: [{ id: "this-draft-req" }],
+    forecast_marketing_pipeline: [{ marketing_channel: "Content and Syndication", mqls: 160 }],
   },
 );
-check("a draft save keeps that draft's opportunities and writes that draft's headcount",
+check("a draft save keeps that draft's opportunities and writes that draft's headcount and GTM MQLs",
   kept.forecast_income_statement[0].revenue === 22 &&
   kept.forecast_opportunities[0].id === "draft-a" &&
   kept.forecast_headcount_plan_upload[0].name === "this-draft" &&
-  kept.forecast_open_requisitions[0].id === "this-draft-req");
+  kept.forecast_open_requisitions[0].id === "this-draft-req" &&
+  kept.forecast_marketing_pipeline[0].mqls === 160 &&
+  kept.forecast_marketing_pipeline[0].marketing_channel === "Content and Syndication");
 check("save stores the whole version that is on screen",
   html.includes("plan: fcCapturePlanState()") &&
   html.includes("recSvcPctEdits:") &&

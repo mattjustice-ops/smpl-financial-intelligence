@@ -10346,8 +10346,8 @@ function downloadForecastCSVs(tables, vid, name) {
   return Object.keys(csvs).length;
 }
 
-/** Loaded detail the engine does not recalculate. These three are also saved, so promote does not replace them with a thinner summary. */
-const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_marketing_pipeline', 'forecast_pipeline_waterfall'];
+/** Loaded detail the engine does not recalculate. These two are also saved, so promote does not replace them with a thinner summary. Marketing pipeline MQLs are the GTM screen on this version. */
+const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_pipeline_waterfall'];
 
 async function loadForecastExportBook(orgId, asOf) {
   const res = await fetch(
@@ -10359,10 +10359,10 @@ async function loadForecastExportBook(orgId, asOf) {
   return (body && body.tables) || {};
 }
 
-/** Statements, headcount, and requisitions follow this draft. Opportunities and pipeline stay the ones saved on this draft. */
+/** Statements, headcount, requisitions, and marketing pipeline follow this draft. Opportunities and the pipeline waterfall stay the ones saved on this draft. */
 function fcDraftSaveTables(own, engine) {
   const tables = Object.assign({}, own || {});
-  ['forecast_mrr_waterfall', 'forecast_income_statement', 'forecast_cash_flow_statement', 'forecast_balance_sheet', 'forecast_bookings_summary', 'forecast_cash_flow_bridge', 'forecast_headcount_plan_upload', 'forecast_open_requisitions'].forEach(function(key) {
+  ['forecast_mrr_waterfall', 'forecast_income_statement', 'forecast_cash_flow_statement', 'forecast_balance_sheet', 'forecast_bookings_summary', 'forecast_cash_flow_bridge', 'forecast_headcount_plan_upload', 'forecast_open_requisitions', 'forecast_marketing_pipeline'].forEach(function(key) {
     if (engine && engine[key] && engine[key].length) tables[key] = engine[key];
   });
   return tables;

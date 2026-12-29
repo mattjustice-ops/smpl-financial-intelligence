@@ -28,6 +28,7 @@ Terms as used by the platform and principles layer.
 | Waterfall | ARR/MRR or pipeline roll-forward by movement type. |
 | Forecast P&L account row | One department and one GL account on the forecast engine P&L. Each department is its own block. The forecast cell is millions. |
 | Forecast revenue split | Subscription, recurring services, and implementation on a forecast income statement. Total revenue is those three lines. |
+| Forecast GTM MQLs | The channel MQL counts on the forecast engine GTM screen. A saved version stores those counts on its marketing pipeline. |
 | Line source | The records behind one amount. Click the number for that month. A label link goes to where the assumption was built. |
 | Approved version | A saved forecast or budget that has been approved. Approve writes the reporting copy `Forecast:<id>` or `Budget:<id>` beside the versions already in reporting. Load into warehouse keeps that copy as its own warehouse version. Reporting selects which version is on screen. Draft on the versions list means the version is not loaded into the warehouse. |
 | Engine version on screen | The forecast or budget version last shown or saved in that engine. The engine reopens on that version. The forecast engine header names that version. The board keeps reading the book in use until reporting selects another version. |
