@@ -7659,44 +7659,50 @@ function bsTotalAssets(d){
   if(d.total_assets!=null) return Number(d.total_assets);
   return (d.cash||0)+(d.ar||0)+(d.prepaids||0)+(d.deferred_commissions_current||0)+(d.deferred_commissions_noncurrent||0)+(d.ppe||0)+(d.other_assets||0);
 }
-/** Loaded commission schedule for a month. Closed months read Actual. Open months read Forecast. */
-function fcCommissionMonth(p){
-  const book=window.SMPL_OUTLOOK_PAYLOAD&&window.SMPL_OUTLOOK_PAYLOAD.COMMISSION;
+function fcCommissionPriorMonth(p){
+  const y=Number(p.slice(0,4)), m=Number(p.slice(5,7));
+  return m===1?`${y-1}-12`:`${y}-${String(m-1).padStart(2,'0')}`;
+}
+function fcDeferredCommissions(bs){
+  if(!bs) return null;
+  if(bs.deferred_commissions_current==null && bs.deferred_commissions_noncurrent==null) return null;
+  return (bs.deferred_commissions_current!=null?Number(bs.deferred_commissions_current):0)
+    +(bs.deferred_commissions_noncurrent!=null?Number(bs.deferred_commissions_noncurrent):0);
+}
+function fcCommissionPaid(p){
+  const scenario=p>getCloseMonth()?'Forecast':'Actual';
+  const getRow=window.SMPLOutlook&&window.SMPLOutlook.getCashBridgeRow;
+  let row=typeof getRow==='function'?getRow(p, scenario, getCloseMonth()):null;
+  if(!row && window.SMPL_CASH_BRIDGE && window.SMPL_CASH_BRIDGE[scenario]) row=window.SMPL_CASH_BRIDGE[scenario][p];
+  if(!row && window.SMPL_OUTLOOK_PAYLOAD && window.SMPL_OUTLOOK_PAYLOAD.CASH_BRIDGE && window.SMPL_OUTLOOK_PAYLOAD.CASH_BRIDGE[scenario]){
+    row=window.SMPL_OUTLOOK_PAYLOAD.CASH_BRIDGE[scenario][p];
+  }
+  if(!row) return null;
+  const v=row.commission!=null?row.commission:row.commission_cash_out;
+  return v==null||v===''?null:Number(v);
+}
+function fcCommissionExpense(p){
+  const book=window.SMPL_OUTLOOK_PAYLOAD&&window.SMPL_OUTLOOK_PAYLOAD.COMMISSION_EXPENSE;
   if(!book||!p) return null;
   const side=book[p>getCloseMonth()?'Forecast':'Actual']||{};
-  const schedule=side.schedule&&side.schedule[p];
-  const rollforward=side.rollforward&&side.rollforward[p];
-  if(!schedule&&!rollforward) return null;
-  return {schedule:schedule||null,rollforward:rollforward||null};
+  return side[p]==null?null:Number(side[p]);
 }
-function fcCommissionPlanEarned(month, label){
-  const plans=month&&month.schedule&&month.schedule.plans;
-  if(!plans) return null;
-  const ids=Object.keys(plans);
-  for(let i=0;i<ids.length;i++){
-    if(plans[ids[i]]&&plans[ids[i]].label===label) return plans[ids[i]].earned;
-  }
-  return null;
-}
+/** Statement walk for one month. Ending deferred commissions are the balance sheet lines. */
 function fcCommissionStmtRow(p){
-  const month=fcCommissionMonth(p);
-  if(!month) return null;
-  const rf=month.rollforward||{};
-  return {
-    nb:fcCommissionPlanEarned(month,'New business'),
-    exp:fcCommissionPlanEarned(month,'Expansion'),
-    ren:fcCommissionPlanEarned(month,'Renewal'),
-    earned:month.schedule?month.schedule.earned:null,
-    payouts:rf.payouts,
-    payroll_tax:rf.payroll_tax,
-    beginning:rf.beginning,
-    capitalized:rf.capitalized,
-    amortization:rf.amortization,
-    ending:rf.ending,
-    current:rf.current,
-    noncurrent:rf.noncurrent,
-    expensed:rf.expensed,
-  };
+  const bs=typeof getDisplayBS==='function'?getDisplayBS(p):null;
+  const prior=typeof getDisplayBS==='function'?getDisplayBS(fcCommissionPriorMonth(p)):null;
+  const cfs=typeof getDisplayCFS==='function'?getDisplayCFS(p):null;
+  const current=bs&&bs.deferred_commissions_current!=null?Number(bs.deferred_commissions_current):null;
+  const noncurrent=bs&&bs.deferred_commissions_noncurrent!=null?Number(bs.deferred_commissions_noncurrent):null;
+  const ending=fcDeferredCommissions(bs);
+  const beginning=fcDeferredCommissions(prior);
+  const change=cfs&&cfs.chg_dc!=null?Number(cfs.chg_dc):null;
+  const paid=fcCommissionPaid(p);
+  const expensed=fcCommissionExpense(p);
+  if(ending==null && beginning==null && change==null && paid==null && expensed==null) return null;
+  const increase=ending!=null&&beginning!=null?ending-beginning:null;
+  const tie=paid!=null&&expensed!=null&&increase!=null?paid-(expensed+increase):null;
+  return {beginning, ending, current, noncurrent, change, paid, expensed, tie};
 }
 function bsTotalLiabilities(d){
   if(!d) return null;
@@ -7774,28 +7780,21 @@ function renderBS(area){
         </div>
         ${stmtTable}
         <div class="ts-stmt-hdr" id="comm-rf" style="margin-top:16px">
-          <div class="ts-stmt-title">Commissions earned</div>
-          <span class="ts-stmt-badge">Loaded commission schedule</span>
+          <div class="ts-stmt-title">Commissions</div>
+          <span class="ts-stmt-badge">From the statements</span>
         </div>
-        <div class="slide-sub">Closed months read the actual commission schedule. Open months read the forecast commission schedule. A month that is not loaded stays blank. This screen does not recalculate commissions from bookings.</div>
+        <div class="slide-sub">Ending deferred commissions are the balance sheet lines. Commissions paid are the cash forecast. Commission expense is the Sales Commissions accounts. A missing amount stays blank. Paid equals expense plus the increase in deferred commissions when those amounts are loaded.</div>
         ${buildStmtTable(allP,cfg,[
-          {type:'sec',lbl:'Commissions earned'},
-          {lbl:'New business',key:'nb',indent:true},
-          {lbl:'Expansion',key:'exp',indent:true},
-          {lbl:'Renewal',key:'ren',indent:true},
-          {lbl:'Total earned',key:'earned',type:'sub'},
-          {type:'sec',lbl:'Cash payouts'},
-          {lbl:'Commissions paid',key:'payouts',indent:true},
-          {lbl:'Payroll tax on commissions',key:'payroll_tax',indent:true},
-          {type:'sec',lbl:'Deferred commissions roll-forward'},
+          {type:'sec',lbl:'Deferred commissions'},
           {lbl:'Beginning deferred commissions',key:'beginning',indent:true},
-          {lbl:'Capitalized',key:'capitalized',indent:true},
-          {lbl:'Amortization',key:'amortization',indent:true},
           {lbl:'Ending deferred commissions',key:'ending',type:'sub'},
           {lbl:'Current',key:'current',indent:true},
           {lbl:'Noncurrent',key:'noncurrent',indent:true},
-          {type:'sec',lbl:'P&L expense'},
+          {lbl:'Change in deferred commissions',key:'change',indent:true},
+          {type:'sec',lbl:'Cash and expense'},
+          {lbl:'Commissions paid',key:'paid',indent:true},
           {lbl:'Commission expense',key:'expensed',indent:true},
+          {lbl:'Paid − expense − increase in deferred commissions',key:'tie',indent:true},
         ],fcCommissionStmtRow,{colorMode:'bs'})}
       </div>
     </div>`;

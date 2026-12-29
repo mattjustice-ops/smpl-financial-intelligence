@@ -1,5 +1,5 @@
 /**
- * Forecast balance sheet shows loaded deferred commissions and the loaded commissions earned.
+ * Forecast balance sheet shows statement deferred commissions and the commission walk.
  * Run: node frontend/scripts/verify-forecast-commission-bs.mjs
  */
 import { readFileSync } from "fs";
@@ -21,11 +21,11 @@ check("forecast balance sheet shows deferred commissions",
   && html.includes("Deferred Commissions — Noncurrent")
   && html.includes("key:'deferred_commissions_current'")
   && html.includes("deferred_commissions_current:n(b.deferred_commissions_current)"));
-check("forecast balance sheet shows the loaded commissions earned",
-  html.includes("function fcCommissionMonth(")
-  && html.includes("Commissions earned")
-  && html.includes("This screen does not recalculate commissions from bookings")
-  && html.includes("p>getCloseMonth()?'Forecast':'Actual'"));
+check("forecast balance sheet commissions come from the statements",
+  html.includes("function fcCommissionStmtRow(")
+  && html.includes("Ending deferred commissions are the balance sheet lines")
+  && html.includes("Sales Commissions accounts")
+  && !html.includes("Loaded commission schedule"));
 check("warehouse balance sheet keeps deferred commissions",
   outlook.includes("deferred_commissions_current: row.deferred_commissions_current")
   && outlook.includes("deferred_commissions_noncurrent: row.deferred_commissions_noncurrent"));
@@ -41,49 +41,34 @@ function extract(source, name) {
   return null;
 }
 
-const names = ["fcCommissionMonth", "fcCommissionPlanEarned", "fcCommissionStmtRow"];
+const names = [
+  "fcCommissionPriorMonth",
+  "fcDeferredCommissions",
+  "fcCommissionPaid",
+  "fcCommissionExpense",
+  "fcCommissionStmtRow",
+];
 const code = names.map(name => extract(html, name));
 check("commission helpers are present", code.every(Boolean));
 
 const sandbox = {
   getCloseMonth: () => "2026-09",
+  getDisplayBS: (p) => {
+    if (p === "2026-08") return { deferred_commissions_current: 1576955.94, deferred_commissions_noncurrent: 3495377.11 };
+    if (p === "2026-09") return { deferred_commissions_current: 1594525.75, deferred_commissions_noncurrent: 3508799.33 };
+    if (p === "2026-10") return { deferred_commissions_current: 1614193.08, deferred_commissions_noncurrent: 3552427.74 };
+    return null;
+  },
+  getDisplayCFS: (p) => (p === "2026-09" ? { chg_dc: -30992.03 } : p === "2026-10" ? { chg_dc: -63295.74 } : null),
   window: {
+    SMPL_CASH_BRIDGE: {
+      Actual: { "2026-09": { commission: 350897.69 } },
+      Forecast: { "2026-10": { commission: 188999.94 } },
+    },
     SMPL_OUTLOOK_PAYLOAD: {
-      COMMISSION: {
-        Actual: {
-          schedule: {
-            "2026-06": {
-              earned: 100,
-              plans: { "PLAN-AE-NEW": { label: "New business", earned: 100 } },
-            },
-          },
-          rollforward: { "2026-06": { ending: 3560931.20, payouts: 144869.07 } },
-        },
-        Forecast: {
-          schedule: {
-            "2026-10": {
-              earned: 188999.94,
-              plans: {
-                "PLAN-AE-NEW": { label: "New business", earned: 142474.28 },
-                "PLAN-AM-EXP": { label: "Expansion", earned: 34705.69 },
-                "PLAN-RENEWAL": { label: "Renewal", earned: 11819.97 },
-              },
-            },
-          },
-          rollforward: {
-            "2026-10": {
-              beginning: 3759176.89,
-              capitalized: 177179.97,
-              amortization: 113884.23,
-              ending: 3822472.63,
-              current: 1266980.34,
-              noncurrent: 2555492.29,
-              payouts: 188999.94,
-              payroll_tax: 15120,
-              expensed: 11819.97,
-            },
-          },
-        },
+      COMMISSION_EXPENSE: {
+        Actual: { "2026-09": 319905.66 },
+        Forecast: { "2026-10": 125704.20 },
       },
     },
   },
@@ -91,19 +76,19 @@ const sandbox = {
 vm.createContext(sandbox);
 vm.runInContext(code.join("\n"), sandbox);
 
-const june = sandbox.fcCommissionStmtRow("2026-06");
-const july = sandbox.fcCommissionStmtRow("2026-07");
+const september = sandbox.fcCommissionStmtRow("2026-09");
 const october = sandbox.fcCommissionStmtRow("2026-10");
-check("June reads the actual schedule", june && june.earned === 100 && june.ending === 3560931.20);
-check("July stays blank when the actual schedule has no row", july == null);
-check("October reads the forecast schedule",
+const july = sandbox.fcCommissionStmtRow("2026-07");
+check("September ending deferred commissions equal the balance sheet",
+  september && Math.abs(september.ending - (1594525.75 + 3508799.33)) < 0.02);
+check("September paid equals expense plus the increase in deferred commissions",
+  september && Math.abs(september.tie) < 0.02);
+check("October reads the forecast statements",
   october
-  && october.nb === 142474.28
-  && october.exp === 34705.69
-  && october.ren === 11819.97
-  && october.earned === 188999.94
-  && october.payouts === 188999.94
-  && october.ending === 3822472.63);
+  && october.paid === 188999.94
+  && october.expensed === 125704.20
+  && Math.abs(october.tie) < 0.02);
+check("a month with no statement commissions stays blank", july == null);
 
 let failed = 0;
 for (const [label, ok] of checks) {

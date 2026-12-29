@@ -51,7 +51,7 @@ from app.services.reporting.pipeline_deals import (
     build_pipeline_book,
     closed_new_business_acv,
 )
-from app.services.reporting.commission_book import build_commission_book
+from app.services.reporting.commission_book import build_commission_book, build_commission_expense
 from app.services.reporting.validation_gate import raise_if_validation_blocked
 
 IS_FIELD_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -855,6 +855,7 @@ def build_unified_outlook_payload(
             "Forecast": forecast_funnel,
         },
         "COMMISSION": build_commission_book(db, organization_id),
+        "COMMISSION_EXPENSE": build_commission_expense(db, organization_id),
         "RETENTION": build_retention_block(
             db, organization_id, as_of=as_of, start_period=start_period, end_period=end_period
         ),

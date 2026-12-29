@@ -102,6 +102,31 @@ def test_approved_version_copy_reads_its_own_ledger(monkeypatch):
     assert seen == {"bs": budget_copy, "pl": budget_copy}
 
 
+def test_missing_deferred_commissions_do_not_reverse_the_close():
+    prior = {
+        "cash": Decimal("1000"), "ar": Decimal("100"), "prepaids": Decimal("50"),
+        "dc_current": Decimal("1594525.75"), "dc_noncurrent": Decimal("3508799.33"), "ppe": Decimal("200"),
+        "other_assets": Decimal("0"), "ap": Decimal("80"), "dr": Decimal("60"),
+        "debt": Decimal("500"), "other_liabilities": Decimal("40"), "accrued": Decimal("0"),
+        "equity": Decimal("670"),
+    }
+    income = {"2026-10": {
+        "revenue": "300", "cost_of_revenue": "80", "sales_and_marketing": "43",
+        "research_and_development": "20", "general_and_administrative": "10",
+        "depreciation_and_amortization": "5", "interest_expense": "4", "tax_expense": "0",
+        "net_income": "138",
+    }}
+    balance = {"2026-10": {
+        "cash": "1137", "accounts_receivable": "110", "prepaids_and_other_current": "48",
+        "ppe_net": "207", "accounts_payable": "90",
+        "deferred_revenue": "70", "debt": "500", "other_liabilities": "40",
+        "equity": "811",
+    }}
+    cash_flow = {"2026-10": {"capital_expenditures": "-12", "stock_based_compensation": "3"}}
+    activity = ledger_rows("Forecast:copy", ["2026-10"], income, balance, cash_flow, prior)
+    assert not [row for row in activity if row["account_number"] in ("1250", "1550")]
+
+
 def test_live_forecast_balances_still_use_the_scenario_name(monkeypatch):
     import uuid
 

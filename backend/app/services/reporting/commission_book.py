@@ -137,3 +137,45 @@ def build_commission_book(db: Session, organization_id: uuid.UUID) -> dict[str, 
         scenario: _scenario_book(db, organization_id, plans_table, schedule_table, rollforward_table)
         for scenario, plans_table, schedule_table, rollforward_table in _SCHEDULE_TABLES
     }
+
+
+def build_commission_expense(db: Session, organization_id: uuid.UUID) -> dict[str, dict[str, float]]:
+    """Commission expense already on the ledger, by scenario and month.
+
+    The account name is Sales Commissions. Account 6200 is not used: a forecast
+    copy posts general and administrative expense to 6200.
+    """
+    from sqlalchemy import text
+
+    from app.api.deps.request_context import resolve_compare_gl_version
+    from app.services.dashboard.query_utils import table_exists
+    from app.services.reporting.gl_one_book import ONE_BOOK_SQL
+
+    if not table_exists(db, "gl_actuals"):
+        return {"Actual": {}, "Forecast": {}}
+    out: dict[str, dict[str, float]] = {}
+    for scenario, version in (("Actual", "Actual"), ("Forecast", "Forecast")):
+        ledger = resolve_compare_gl_version(version)
+        rows = db.execute(
+            text(
+                """
+                select to_char(period, 'YYYY-MM') as period, sum(amount) as amount
+                from gl_actuals
+                where organization_id = :org
+                  and lower(version) = lower(:version)
+                  and lower(coalesce(account_name, '')) like 'sales commissions%'
+                  and {ONE_BOOK_SQL}
+                group by 1
+                order by 1
+                """
+            ),
+            {"org": str(organization_id), "version": ledger},
+        ).mappings()
+        months: dict[str, float] = {}
+        for row in rows:
+            amount = _amount(row.get("amount"))
+            period = _period(row.get("period"))
+            if period and amount is not None:
+                months[period] = amount
+        out[scenario] = months
+    return out
