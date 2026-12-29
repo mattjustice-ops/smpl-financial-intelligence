@@ -13,9 +13,9 @@ uses the forecast for lost and slipped when CRM does not carry those exits.
 Deferred revenue is last month's balance, plus this month's billings, minus
 revenue recognized on the ledger. Collections are the billings whose
 collection month is this close. The operating bridge uses those collections
-and GL/cash-true outflows (AP rollforward for vendor cash; payroll and
-commission only from cash-true registers), and it ends on the cash the
-statements already built. Accrual P&L is never a silent stand-in for cash;
+and GL cash outflows. Commission cash is the cash account line for commissions
+paid. A payout file or a commission schedule does not fill that line. The
+bridge ends on the cash the statements already built. Accrual P&L is never a silent stand-in for cash;
 unexplained cash stays on bridge_check. A file the customer loaded for that
 month is left as they loaded it,
 except an ARR row that the subscription book ties, which is replaced, and
@@ -631,7 +631,7 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
         gaps = bridge_costs.get("data_gaps") or []
         note = (
             "Compiled from the GL cash spine (AP rollforward for vendor cash; "
-            "payroll/commission only from cash-true registers when present). "
+            "commission cash from the GL cash commissions-paid line). "
         )
         if gaps:
             note += "Data gaps: " + "; ".join(gaps) + ". "
@@ -1253,15 +1253,9 @@ def _bridge_cash_outflows(
         gaps.append("payroll register missing for period")
         payroll = Decimal("0")
 
-    commission = _sum_period_amount(
-        db, "actual_commission_payouts", org, period, "commission_amount"
-    )
+    commission = _gl_commission_cash_paid(db, organization_id, period)
     if commission is None:
-        commission = _sum_period_amount(
-            db, "actual_commission_schedule", org, period, "commission_payout"
-        )
-    if commission is None:
-        gaps.append("commission payouts missing for period")
+        gaps.append("GL cash commissions paid missing for period")
         commission = Decimal("0")
 
     vendor: Decimal | None = None
@@ -1413,6 +1407,33 @@ def _sum_period_amount(
     if found is None or int(found[1] or 0) == 0:
         return None
     return _dec(found[0])
+
+
+def _gl_commission_cash_paid(db: Session, organization_id: uuid.UUID, period: str) -> Decimal | None:
+    """Cash paid for commissions from the GL cash account. None when that line is absent."""
+    if not table_exists(db, "gl_actuals"):
+        return None
+    rows = db.execute(
+        text(
+            """
+            select amount, notes, account_name
+            from gl_actuals
+            where organization_id = :org
+              and lower(version) = 'actual'
+              and account_number = '1000'
+              and left(cast(period as text), 7) = :period
+            """
+        ),
+        {"org": str(organization_id), "period": period[:7]},
+    ).mappings().all()
+    matched = [
+        _dec(row.get("amount"))
+        for row in rows
+        if "commission" in f"{row.get('notes') or ''} {row.get('account_name') or ''}".lower()
+    ]
+    if not matched:
+        return None
+    return abs(sum(matched, Decimal("0")))
 
 
 def _vendor_cash_paid(db: Session, org: str, period: str) -> Decimal | None:

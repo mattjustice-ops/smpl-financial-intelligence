@@ -238,67 +238,34 @@ def _invoice_collection_lines(
     return lines
 
 
-PAYOUT_TABLE_SUFFIXES = ("_commission_payouts", "_renewal_commissions")
-COMMISSION_SCHEDULE_SUFFIX = "_commission_schedule"
-COMMISSION_EXPENSE_NOTE = (
-    "GL commission expense, not payouts: when commissions are capitalized, expense is the "
-    "amortization and differs from cash paid. Load payout detail to drill into cash."
+COMMISSION_CASH_NOTE = (
+    "Commissions paid are the GL cash line. A payout file or a commission schedule does not fill that line."
 )
 
 
 def _commission_cash_lines(
-    session: Session,
-    organization_id: uuid.UUID,
-    *,
-    period: str,
-    source_scenario: str,
+    entries: list[tuple[GlEntry, dict]],
 ) -> list[CashFlowDrilldownLine]:
-    """Commission cash is what was paid: payout detail first; plans without detail that month
-    come from the commission schedule, labeled as estimates. Never GL expense."""
-    prefix = source_scenario.lower()
+    """Commission cash is the GL cash account line for commissions paid."""
     lines: list[CashFlowDrilldownLine] = []
-    covered: set[str] = set()
-    for suffix in PAYOUT_TABLE_SUFFIXES:
-        table = f"{prefix}{suffix}"
-        if not table_exists(session, table):
+    for entry, raw in entries:
+        if str(entry.account_number or raw.get("account_number") or "").strip() != "1000":
             continue
-        for raw in _rows_for_month(session, table, organization_id, period, ("period",)):
-            amount = value_any(raw, "commission_amount")
-            if amount == 0:
-                continue
-            plan = str(raw.get("plan_id") or "").strip() or None
-            if plan:
-                covered.add(plan)
-            rep = str(raw.get("rep_name") or "").strip()
-            rep_id = str(raw.get("rep_id") or "").strip()
-            lines.append(
-                CashFlowDrilldownLine(
-                    account_name=f"{rep} ({rep_id})" if rep and rep_id else rep or rep_id or "Commission payout",
-                    account_group=plan,
-                    vendor_name=str(raw.get("customer_id") or "") or None,
-                    amount=-abs(amount),
-                    source_table=table,
-                    detail_type="payout",
-                    notes=str(raw.get("opportunity_id") or "") or None,
-                )
+        blob = f"{raw.get('notes') or ''} {entry.account_name or ''}".lower()
+        if "commission" not in blob:
+            continue
+        amount = entry.amount
+        lines.append(
+            CashFlowDrilldownLine(
+                account_number="1000",
+                account_name=entry.account_name or "Cash",
+                account_group="Commissions paid",
+                amount=-abs(amount) if amount else Decimal("0"),
+                source_table="gl_actuals",
+                detail_type="gl",
+                notes=str(raw.get("notes") or "") or COMMISSION_CASH_NOTE,
             )
-    schedule = f"{prefix}{COMMISSION_SCHEDULE_SUFFIX}"
-    if table_exists(session, schedule):
-        for raw in _rows_for_month(session, schedule, organization_id, period, ("period",)):
-            plan = str(raw.get("plan_id") or "").strip()
-            amount = value_any(raw, "commission_payout")
-            if amount == 0 or plan in covered:
-                continue
-            lines.append(
-                CashFlowDrilldownLine(
-                    account_name=f"{plan} (estimated, no payout detail)",
-                    account_group=plan or None,
-                    amount=-abs(amount),
-                    source_table=schedule,
-                    detail_type="estimate",
-                    notes=str(raw.get("source") or "") or None,
-                )
-            )
+        )
     return lines
 
 
@@ -375,9 +342,6 @@ def _gl_lines_from_entries(
     for entry, raw in entries:
         if not gl_entry_matches(waterfall_type, entry, raw):
             continue
-        commission = waterfall_type == "commission_cash_out"
-        if commission and str(raw.get("statement") or "").strip().lower().startswith("balance"):
-            continue
         lines.append(
             CashFlowDrilldownLine(
                 account_number=entry.account_number or None,
@@ -388,7 +352,6 @@ def _gl_lines_from_entries(
                 amount=_signed_line_amount(waterfall_type, entry.amount),
                 source_table="gl_actuals",
                 detail_type="gl",
-                notes=COMMISSION_EXPENSE_NOTE if commission else None,
             )
         )
     return lines
@@ -423,15 +386,13 @@ def cash_lines_for_month(
     The next month reads again. Nothing is kept for a later month.
     """
     invoices = _invoice_collection_lines(session, organization_id, period=period)
-    payouts = _commission_cash_lines(
-        session, organization_id, period=period, source_scenario=source_scenario
-    )
     payments = _vendor_payment_lines(
         session, organization_id, period=period, source_scenario=source_scenario
     )
     entries = _load_gl_entries_for_cell(
         session, organization_id, period=period, source_scenario=source_scenario
     )
+    payouts = _commission_cash_lines(entries)
     lines: dict[str, list[CashFlowDrilldownLine]] = {}
     for waterfall_type in CASH_DRILLDOWN_TYPES:
         chosen = _lines_for_type(
@@ -459,11 +420,6 @@ def cash_flow_drilldown_lines(
         if waterfall_type == "cash_collections"
         else []
     )
-    payouts = (
-        _commission_cash_lines(session, organization_id, period=period, source_scenario=source_scenario)
-        if waterfall_type == "commission_cash_out"
-        else []
-    )
     payments = (
         _vendor_payment_lines(session, organization_id, period=period, source_scenario=source_scenario)
         if waterfall_type == "vendor_cash_out"
@@ -471,11 +427,12 @@ def cash_flow_drilldown_lines(
     )
     entries = (
         []
-        if (invoices or payouts or payments)
+        if (invoices or payments)
         else _load_gl_entries_for_cell(
             session, organization_id, period=period, source_scenario=source_scenario
         )
     )
+    payouts = _commission_cash_lines(entries) if waterfall_type == "commission_cash_out" else []
     return _lines_for_type(
         waterfall_type,
         invoices=invoices,
@@ -597,14 +554,7 @@ def cash_flow_drilldown(
         else:
             message = VENDOR_EXPENSE_NOTE
     elif waterfall_type == "commission_cash_out":
-        estimated = sorted({line.account_group or "" for line in lines if line.detail_type == "estimate"})
-        if any(line.detail_type == "gl" for line in lines):
-            message = COMMISSION_EXPENSE_NOTE
-        elif estimated:
-            message = (
-                f"No payout detail for {', '.join(estimated)} in {period_key}; those lines are the commission "
-                "schedule's estimate (see each line's note for its basis)."
-            )
+        message = COMMISSION_CASH_NOTE
 
     return CashFlowDrilldownResponse(
         organization_id=str(organization_id),

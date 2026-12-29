@@ -78,46 +78,48 @@ def _commission_db():
     return session
 
 
-def test_commission_cash_drills_into_payouts_and_labels_estimates() -> None:
+def test_commission_cash_drills_into_the_gl_cash_line() -> None:
     import uuid
+
+    from sqlalchemy import text
 
     from app.services.dashboard.cash_flow_gl_drilldown_service import cash_flow_drilldown
 
     session = _commission_db()
+    session.execute(text(
+        "create table gl_actuals (organization_id text, period text, version text, account_number text, "
+        "account_name text, amount text, notes text)"
+    ))
+    session.execute(text(
+        "insert into gl_actuals values (:o, '2026-06', 'Actual', '1000', 'Cash', '-331897.29', "
+        "'Cash paid 2026-06: commissions')"
+    ), {"o": ORG})
+    session.execute(text(
+        "insert into gl_actuals values (:o, '2026-06', 'Actual', '6200', 'Sales Commissions', '135960.53', "
+        "'amortization')"
+    ), {"o": ORG})
     res = cash_flow_drilldown(session, uuid.UUID(ORG), scenario="Actual", period="2026-06",
-                              waterfall_type="commission_cash_out", expected_amount=Decimal("-1330.00"))
-    kinds = sorted((line.detail_type, line.account_group, line.amount) for line in res.lines)
-    assert kinds == [("estimate", "PLAN-RENEWAL", Decimal("-80.00")),
-                     ("payout", "PLAN-AE-NEW", Decimal("-1000.00")),
-                     ("payout", "PLAN-AM-EXP", Decimal("-250.00"))]
-    assert res.signed_total == Decimal("-1330.00")
+                              waterfall_type="commission_cash_out", expected_amount=Decimal("-331897.29"))
+    assert [line.account_number for line in res.lines] == ["1000"]
+    assert res.signed_total == Decimal("-331897.29")
     assert [v.status for v in res.validation] == ["pass"]
-    assert "PLAN-RENEWAL" in (res.message or "")
-    assert {line.source_table for line in res.lines} == {"actual_commission_payouts", "actual_commission_schedule"}
+    assert {line.source_table for line in res.lines} == {"gl_actuals"}
 
     off = cash_flow_drilldown(session, uuid.UUID(ORG), scenario="Actual", period="2026-06",
                               waterfall_type="commission_cash_out", expected_amount=Decimal("-1500.00"))
     assert [v.status for v in off.validation] == ["fail"]
 
 
-def test_commission_cash_without_payouts_shows_expense_only_and_says_so(monkeypatch) -> None:
+def test_commission_cash_without_a_gl_cash_line_stays_blank() -> None:
     import uuid
 
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import Session
+    from app.services.dashboard.cash_flow_gl_drilldown_service import cash_flow_drilldown
 
-    from app.services.dashboard import cash_flow_gl_drilldown_service as svc
-
-    expense = _entry(account_number="6200", account_name="Sales Commissions", account_group="Commissions",
-                     amount=Decimal("120"))
-    asset = _entry(account_number="1550", account_name="Deferred Commissions - Noncurrent",
-                   account_group="Deferred Commissions", amount=Decimal("900"))
-    monkeypatch.setattr(svc, "_load_gl_entries_for_cell", lambda *_a, **_k: [
-        (expense, {"statement": "Income Statement"}), (asset, {"statement": "Balance Sheet"})])
-    res = svc.cash_flow_drilldown(Session(create_engine("sqlite://")), uuid.UUID(ORG), scenario="Actual",
-                                  period="2026-06", waterfall_type="commission_cash_out")
-    assert [line.account_number for line in res.lines] == ["6200"]
-    assert res.message == svc.COMMISSION_EXPENSE_NOTE
+    session = _commission_db()
+    res = cash_flow_drilldown(session, uuid.UUID(ORG), scenario="Actual", period="2026-06",
+                              waterfall_type="commission_cash_out")
+    assert res.lines == []
+    assert "GL detail" in (res.message or "")
 
 
 def _vendor_db():

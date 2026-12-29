@@ -4316,7 +4316,7 @@ function computeCommissionPlan() {
     pol.warnings.push(`Dec ${BUDGET_YEAR - 1} deferred commissions ${fmtM(dcOpen)} have no loaded cohort schedule; the opening balance is held flat (no amortization).`);
   }
   if (tie.diff != null && !tiesWithinACent(tie.diff)) {
-    pol.warnings.push(`Dec ${BUDGET_YEAR - 1} deferred commissions on the balance sheet (${fmtM(dcOpen)}) ≠ the commission schedule balance (${fmtM(scheduleBalance)}); difference ${fmtM(tie.diff)}.`);
+    pol.warnings.push(`Dec ${BUDGET_YEAR - 1} deferred commissions on the balance sheet (${fmtM(dcOpen)}) ≠ capitalized payouts (${fmtM(scheduleBalance)}); difference ${fmtM(tie.diff)}.`);
   }
 
   const out = { policy: pol, tie, taxRate, renShare, rates: { nb: rate('new_business'), exp: rate('expansion'), ren: rate('renewal') }, months: {} };
@@ -7712,7 +7712,7 @@ function renderCommissionRollforward(comm) {
   const curTie = tie.currentBs != null && tie.currentSchedule != null ? tie.currentBs - tie.currentSchedule : null;
   const payoutWorst = BUD_P.reduce((mx, p) => Math.max(mx, Math.abs(m[p].payout_check)), 0);
   const checks = [
-    { label: `Dec ${BUDGET_YEAR - 1} deferred commissions: balance sheet vs commission schedule`, ok: tieOk,
+    { label: `Dec ${BUDGET_YEAR - 1} deferred commissions: balance sheet vs capitalized payouts`, ok: tieOk,
       detail: tie.diff == null ? 'not checked — ' + (tie.bs == null ? 'balance sheet line not loaded' : 'schedule not loaded') : `${fmtM(tie.bs)} vs ${fmtM(tie.schedule)} (difference ${fmtM(tie.diff)})` },
     { label: `Dec ${BUDGET_YEAR - 1} current portion: balance sheet vs schedule (next 12 months of amortization)`, ok: curTie != null && tiesWithinACent(curTie),
       detail: curTie == null ? 'not checked' : `${fmtM(tie.currentBs)} vs ${fmtM(tie.currentSchedule)} (difference ${fmtM(curTie)})` },
@@ -7746,7 +7746,7 @@ function renderCommissionRollforward(comm) {
     <tr><td>7.19 Payroll tax on commissions</td><td>${shown(ans['7.19'])}</td><td>Plan: ${pol.taxCapitalized ? 'capitalized with the commission' : 'expensed when paid'} at ${pct(comm.taxRate)} of payouts (${inp && inp.payroll_tax_rate != null ? 'loaded roll-forward, trailing 12 months' : (STATE.payrollTaxPct != null ? 'Headcount-tab payroll tax override' : (hcPayrollRates().taxRate != null ? 'employer payroll tax policy' : 'not loaded'))})</td></tr>
     <tr><td>7.20 Payout system of record</td><td>${shown(ans['7.20'])}</td><td></td></tr>
     ${returnPolicyRows(pol, shown, pct)}
-    <tr class="sec"><td colspan="3">Rates (forward levers come from data: trailing 12 months of the loaded commission schedule, payouts ÷ base)</td></tr>
+    <tr class="sec"><td colspan="3">Rates (forward levers come from data: trailing 12 months of the loaded commission payouts, payouts ÷ base)</td></tr>
     <tr><td>New business</td><td>${pct(comm.rates.nb)}</td><td>× planned new business ARR${ret && ret.reactRate === 'new_business' ? ' + commissionable reactivation ARR' : ''}</td></tr>
     <tr><td>Expansion</td><td>${pct(comm.rates.exp)}</td><td>× planned expansion ARR${ret && ret.expShare != null && ret.expShare < 1 ? ' × ' + pct(ret.expShare) + ' above prior level' : ''}${ret && ret.reactRate === 'expansion' ? ' + commissionable reactivation ARR' : ''}</td></tr>
     <tr><td>Renewal</td><td>${pct(comm.rates.ren)}</td><td>× renewing ARR = beginning ARR × ${comm.renShare ? pct(comm.renShare.share) : '—'} (loaded renewal base ÷ beginning ARR${comm.renShare ? ', ' + comm.renShare.months.length + ' months' : ''})</td></tr>

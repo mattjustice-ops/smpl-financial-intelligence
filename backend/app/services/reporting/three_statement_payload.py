@@ -51,6 +51,7 @@ from app.services.reporting.pipeline_deals import (
     build_pipeline_book,
     closed_new_business_acv,
 )
+from app.services.reporting.commission_book import build_commission_book, build_commission_expense
 from app.services.reporting.validation_gate import raise_if_validation_blocked
 
 IS_FIELD_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -655,6 +656,8 @@ def build_baseline_engine(
             "deferred_commissions_current": bs_row.get("deferred_commissions_current"),
             "deferred_commissions_noncurrent": bs_row.get("deferred_commissions_noncurrent"),
             "ppe": bs_row.get("ppe"),
+            "other_assets": bs_row.get("other_assets"),
+            "other_liabilities": bs_row.get("other_liabilities"),
             "debt": bs_row.get("debt"),
             "total_assets": bs_row.get("total_assets"),
             "total_liabilities": bs_row.get("total_liabilities"),
@@ -851,6 +854,8 @@ def build_unified_outlook_payload(
             "Actual": actual_funnel,
             "Forecast": forecast_funnel,
         },
+        "COMMISSION": build_commission_book(db, organization_id),
+        "COMMISSION_EXPENSE": build_commission_expense(db, organization_id),
         "RETENTION": build_retention_block(
             db, organization_id, as_of=as_of, start_period=start_period, end_period=end_period
         ),
@@ -1464,7 +1469,11 @@ def build_outlook_api_payload(
     """
     from app.models.organization import Organization
     from app.services.budget_version_service import budget_compare_choices, get_active_budget_version
-    from app.services.forecast_version_service import forecast_compare_choices, get_active_forecast_version
+    from app.services.forecast_version_service import (
+        forecast_compare_choices,
+        get_active_forecast_version,
+        reporting_forecast_version_id,
+    )
     from app.services.reporting.board_modules_payload import build_board_modules_payload
 
     org = db.get(Organization, organization_id)
@@ -1585,6 +1594,7 @@ def build_outlook_api_payload(
             "fiscal_year_end_month": int(org.fiscal_year_end_month or 12),
             "active_forecast_version_id": str(active.id) if active else None,
             "active_forecast_version_name": active.version_name if active else None,
+            "reporting_forecast_version_id": reporting_forecast_version_id(db, org),
             "active_budget_version_id": str(budget.id) if budget else None,
             "active_budget_version_name": budget.version_name if budget else None,
             "forecast_compare": forecast_compare_choices(db, org),
@@ -1641,7 +1651,11 @@ def build_shared_reporting_payload(
             raise_if_validation_blocked(bundle.validation, action="Reporting payload")
 
     from app.services.budget_version_service import budget_compare_choices, get_active_budget_version
-    from app.services.forecast_version_service import forecast_compare_choices, get_active_forecast_version
+    from app.services.forecast_version_service import (
+        forecast_compare_choices,
+        get_active_forecast_version,
+        reporting_forecast_version_id,
+    )
 
     active = get_active_forecast_version(db, org)
     budget = get_active_budget_version(db, org)
@@ -1665,6 +1679,7 @@ def build_shared_reporting_payload(
             "fiscal_year_end_month": int(org.fiscal_year_end_month or 12),
             "active_forecast_version_id": str(active.id) if active else None,
             "active_forecast_version_name": active.version_name if active else None,
+            "reporting_forecast_version_id": reporting_forecast_version_id(db, org),
             "active_budget_version_id": str(budget.id) if budget else None,
             "active_budget_version_name": budget.version_name if budget else None,
             "forecast_compare": forecast_compare_choices(db, org),

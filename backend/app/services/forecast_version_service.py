@@ -71,13 +71,38 @@ def get_active_forecast_version(db: Session, org: Organization) -> ForecastVersi
     return None
 
 
-def forecast_compare_choices(db: Session, org: Organization) -> list[dict[str, Any]]:
-    """Versions reporting can open. Approved versions first. The book in use stays on the list."""
+def latest_loaded_forecast_version(db: Session, org: Organization) -> ForecastVersion | None:
+    """The latest approved forecast Load wrote onto its own ledger. None when none is loaded."""
+    present = ledger_version_names(db, org.id)
+    rows = db.scalars(
+        select(ForecastVersion)
+        .where(
+            ForecastVersion.organization_id == org.id,
+            ForecastVersion.promoted_at.is_not(None),
+        )
+        .order_by(ForecastVersion.promoted_at.desc())
+    ).all()
+    for row in rows:
+        if f"Forecast:{row.id}" in present:
+            return row
+    return None
+
+
+def reporting_forecast_version_id(db: Session, org: Organization) -> str | None:
+    """Forecast ledger reporting reads. An engine copy, never the unstamped Forecast book."""
     active = get_active_forecast_version(db, org)
+    if active is not None:
+        return str(active.id)
+    loaded = latest_loaded_forecast_version(db, org)
+    return str(loaded.id) if loaded is not None else None
+
+
+def forecast_compare_choices(db: Session, org: Organization) -> list[dict[str, Any]]:
+    """Versions reporting can open. Approved engine copies only. The unstamped Forecast book is not a forecast source."""
+    active = get_active_forecast_version(db, org)
+    reporting_id = reporting_forecast_version_id(db, org)
     present = ledger_version_names(db, org.id)
     choices: list[dict[str, Any]] = []
-    if active is None or "Forecast:loaded" in present:
-        choices.append({"id": "loaded", "name": "Forecast", "in_use": active is None, "approved": True})
     rows = db.scalars(
         select(ForecastVersion)
         .where(ForecastVersion.organization_id == org.id)
@@ -87,18 +112,16 @@ def forecast_compare_choices(db: Session, org: Organization) -> list[dict[str, A
         )
     ).all()
     for row in rows:
-        in_use = bool(active and active.id == row.id)
+        in_use = bool(reporting_id and reporting_id == str(row.id))
         approved = row.approved_at is not None
         readable = in_use or f"Forecast:{row.id}" in present
-        if readable and (approved or in_use):
+        if readable and (approved or in_use or (active and active.id == row.id)):
             choices.append({
                 "id": str(row.id),
                 "name": row.version_name,
                 "in_use": in_use,
                 "approved": approved,
             })
-    if not choices:
-        choices.append({"id": "loaded", "name": "Forecast", "in_use": True, "approved": True})
     return choices
 
 

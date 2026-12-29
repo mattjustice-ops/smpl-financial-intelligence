@@ -1,7 +1,7 @@
 """Explain cash-bridge C4 residual without plugging Other operating.
 
 Customers clear C4 from a tied-out GL cash spine (AP rollforward for vendor
-cash; payroll/commission cash-true registers that reconcile to the GL) and/or
+cash; commission cash from the GL cash commissions-paid line) and/or
 mapping GL accounts into bridge buckets, then rebuilding Table Update.
 Never plug Other operating for unexplained cash.
 """
@@ -22,6 +22,7 @@ from app.services.reporting.gl_one_book import ONE_BOOK_SQL
 from app.services.warehouse.compile_schedules import (
     NONCASH_ACCOUNT_TOKENS,
     _dec,
+    _gl_commission_cash_paid,
     _sum_period_amount,
     _vendor_cash_paid,
     cash_costs,
@@ -72,16 +73,14 @@ def bridge_residual_breakdown(
     residual = _dec(row.get("bridge_check"))
 
     payroll_reg = _sum_period_amount(db, "actual_payroll_register", org, month, "total_payroll_cost")
-    commission_paid = _sum_period_amount(
-        db, "actual_commission_payouts", org, month, "commission_amount"
-    )
+    commission_paid = _gl_commission_cash_paid(db, organization_id, month)
     vendor_paid = _vendor_cash_paid(db, org, month)
     vendor_from_gl = "AP rollforward" in str(row.get("notes") or "") or str(
         row.get("source_filename") or ""
     ).startswith("compiled:gl")
     cash_true = {
         "payroll_register": None if payroll_reg is None else money(payroll_reg),
-        "commission_payouts": None if commission_paid is None else money(commission_paid),
+        "commission_cash_paid": None if commission_paid is None else money(commission_paid),
         "vendor_payments": None if vendor_paid is None else money(vendor_paid),
         "vendor_from_gl_ap_rollforward": bool(vendor_from_gl and row.get("vendor_cash_out_n30")),
     }
@@ -89,7 +88,7 @@ def bridge_residual_breakdown(
     if payroll_reg is None:
         missing.append("actual_payroll_register")
     if commission_paid is None:
-        missing.append("actual_commission_payouts")
+        missing.append("GL cash commissions paid")
     # Vendor payment files are optional when the bridge already used GL AP rollforward.
     if vendor_paid is None and not cash_true["vendor_from_gl_ap_rollforward"]:
         missing.append("actual_vendor_payments (or complete GL AP for rollforward)")

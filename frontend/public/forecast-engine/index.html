@@ -502,7 +502,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
-<script src="/shared/smpl-outlook.js?v=47"></script>
+<script src="/shared/smpl-outlook.js?v=48"></script>
 <script src="/shared/source-trace.js?v=4"></script>
 <script src="/shared/smpl-provenance.js?v=7"></script>
 <script src="/shared/smpl-pipeline.js?v=5"></script>
@@ -747,6 +747,9 @@ function actualBsFromDemoTs(p){
   return enrichForecastBS({
     cash:row.cash,ar:row.ar,ap:row.ap,dr:dr,equity:row.equity,
     prepaids:row.prepaids,ppe:row.ppe,
+    deferred_commissions_current:row.deferred_commissions_current,
+    deferred_commissions_noncurrent:row.deferred_commissions_noncurrent,
+    other_assets:row.other_assets,
     total_assets:row.total_assets,
     total_liab:row.total_liabilities!=null?row.total_liabilities:row.total_liab,
     is_actual:true
@@ -761,6 +764,7 @@ function actualCfsFromDemoTs(p){
     beg_cash:row.beginning_cash,ni:row.net_income,da:row.da,sbc:row.sbc!=null?row.sbc:null,
     chg_ar:row.chg_ar!=null?row.chg_ar:null,chg_dr:row.chg_dr!=null?row.chg_dr:null,chg_ap:row.chg_ap!=null?row.chg_ap:null,
     chg_pre:row.chg_prepaids!=null?row.chg_prepaids:null,
+    chg_dc:row.chg_deferred_commissions!=null?row.chg_deferred_commissions:(row.chg_dc!=null?row.chg_dc:null),
     cfo:row.cfo,capex:row.capex,cfi:row.cfi,cff:row.cff!=null?row.cff:null,net_change:row.net_change,
     end_cash:row.ending_cash,is_actual:true
   };
@@ -998,7 +1002,7 @@ function getDisplayIS(p){
     draftIs=fcRestoreDraftRevenueSplit(p,draftIs);
     var draftCfs=getDisplayCFS(p);
     var draftBase=enrichForecastIS(fcApplyPlanOverlayIS(draftIs,p));
-    return tieIsNiToCfs(fcApplyFinancingIS(draftBase,p),draftCfs);
+    return fcApplyCommissionIS(p, tieIsNiToCfs(fcApplyFinancingIS(draftBase,p),draftCfs));
   }
   var savedIs=fcScreenStmt(p,'is');
   if(savedIs) return enrichForecastIS(fcRestoreDraftRevenueSplit(p,savedIs));
@@ -1006,7 +1010,147 @@ function getDisplayIS(p){
   var wh=getOutlookIS(p);
   var base=wh?enrichForecastIS(fcApplyPlanOverlayIS(wh,p)):null;
   if(!base) return null;
-  return tieIsNiToCfs(fcApplyFinancingIS(base,p),cfs);
+  return fcApplyCommissionIS(p, tieIsNiToCfs(fcApplyFinancingIS(base,p),cfs));
+}
+
+var _fcCommissionRoll=null;
+function fcCommissionInputs(){
+  return window.SMPL_FORECAST_COMMISSION_INPUTS||null;
+}
+function fcCloseDeferredCommissions(){
+  var bs=typeof getOutlookBS==='function'?getOutlookBS(getCloseMonth()):null;
+  if(!bs && window.SMPLOutlook && typeof window.SMPLOutlook.getWarehouseBS==='function'){
+    bs=window.SMPLOutlook.getWarehouseBS(getCloseMonth(),ALL_P,getCloseMonth());
+  }
+  return fcDeferredCommissions(bs);
+}
+function fcCommissionArr(p){
+  if(typeof SMPLPipeline==='undefined' || typeof SMPLPipeline.computeArrSeries!=='function') return null;
+  var lv=typeof getLevers==='function'?getLevers():{nb:fcArrState.nb/100,exp:fcArrState.exp/100,churn:fcArrState.churn/100,ren_adj:fcArrState.ren/100};
+  var series=SMPLPipeline.computeArrSeries(ALL_P,getCloseMonth(),{nb:lv.nb,exp:lv.exp,churn:lv.churn,ren_adj:lv.ren_adj},SRC);
+  return series&&series.byPeriod?series.byPeriod[p]:null;
+}
+function fcCommissionRate(kind){
+  var inp=fcCommissionInputs();
+  if(inp&&inp.rates&&inp.rates[kind]&&inp.rates[kind].rate!=null) return Number(inp.rates[kind].rate);
+  var plans=(inp&&inp.plans)||[];
+  var plan=plans.find(function(pl){ return pl.opportunity_type===kind; });
+  return plan&&plan.base_commission_rate!=null?Number(plan.base_commission_rate):null;
+}
+/** Forecast deferred commissions open on the close GL and roll this forecast's bookings. */
+function fcForecastCommissionRoll(){
+  if(_fcCommissionRoll) return _fcCommissionRoll;
+  var inp=fcCommissionInputs();
+  var closeDc=fcCloseDeferredCommissions();
+  var opening=inp&&inp.opening?inp.opening:null;
+  var missing=(inp&&inp.missing)||[];
+  var ready=closeDc!=null&&opening&&Array.isArray(opening.runoff)&&opening.runoff.length
+    &&(opening.complete||(opening.source_tables||[]).indexOf('gl_actuals')>=0);
+  var out={ready:ready, tied:ready, close:closeDc, missing:missing, months:{}};
+  if(!ready){ _fcCommissionRoll=out; return out; }
+  var nbRate=fcCommissionRate('new_business'), expRate=fcCommissionRate('expansion'), renRate=fcCommissionRate('renewal');
+  var plans=inp.plans||[];
+  var nbPlan=plans.find(function(pl){ return pl.opportunity_type==='new_business'; })||{};
+  var expPlan=plans.find(function(pl){ return pl.opportunity_type==='expansion'; })||{};
+  if(nbRate==null||expRate==null||!nbPlan.amortization_months||!expPlan.amortization_months){
+    out.ready=false; out.tied=false; out.missing=missing.concat(['commission rates or amortization months are not loaded']);
+    _fcCommissionRoll=out; return out;
+  }
+  var runoff={};
+  (opening.runoff||[]).forEach(function(r){ runoff[r.period]=Number(r.amortization)||0; });
+  var cohorts=[];
+  var dc=closeDc;
+  var periods=(typeof FC_P!=='undefined'&&FC_P.length)?FC_P:[];
+  periods.forEach(function(p, idx){
+    var arr=fcCommissionArr(p);
+    if(!arr||arr.arr_nb==null||arr.arr_exp==null){ out.months[p]=null; return; }
+    var nb=Number(arr.arr_nb)*nbRate;
+    var exp=Number(arr.arr_exp)*expRate;
+    var ren=(renRate!=null&&arr.arr_bop!=null)?Number(arr.arr_bop)*renRate:0;
+    var capitalized=(nbPlan.capitalize===false?0:nb)+(expPlan.capitalize===false?0:exp);
+    if(nbPlan.capitalize!==false) cohorts.push({start:idx, amount:nb, months:Number(nbPlan.amortization_months)});
+    if(expPlan.capitalize!==false) cohorts.push({start:idx, amount:exp, months:Number(expPlan.amortization_months)});
+    var amortOpen=runoff[p]||0;
+    var amortPlan=cohorts.reduce(function(s,c){ return s+(idx>=c.start&&idx<c.start+c.months?c.amount/c.months:0); },0);
+    var amort=amortOpen+amortPlan;
+    var beg=dc;
+    dc=beg+capitalized-amort;
+    var current=0;
+    cohorts.forEach(function(c){
+      if(c.start>idx) return;
+      for(var k=idx+1;k<=idx+12;k++) current+= (k>=c.start&&k<c.start+c.months?c.amount/c.months:0);
+    });
+    var later=(opening.runoff||[]).filter(function(r){ return r.period>p; }).slice(0,12).reduce(function(s,r){ return s+Number(r.amortization||0); },0);
+    current=Math.min(dc, later+current);
+    out.months[p]={
+      beginning:beg, ending:dc, current:current, noncurrent:dc-current,
+      capitalized:capitalized, amort:amort, paid:nb+exp+ren, expense:amort+ren,
+      change:beg-dc
+    };
+  });
+  _fcCommissionRoll=out;
+  return out;
+}
+function fcCommissionExpenseDelta(p){
+  var roll=fcForecastCommissionRoll();
+  var month=roll&&roll.months?roll.months[p]:null;
+  var loaded=fcCommissionExpense(p);
+  if(!month||month.expense==null||loaded==null) return 0;
+  return month.expense-loaded;
+}
+function fcApplyCommissionIS(p, is){
+  if(!is||!isForecastPeriod(p)) return is;
+  var saved=typeof fcScreenStmt==='function'?fcScreenStmt(p,'is'):null;
+  if(saved) return is;
+  var d=fcCommissionExpenseDelta(p);
+  if(!d) return is;
+  var out=Object.assign({},is);
+  var add=function(k,v){ if(out[k]!=null) out[k]=Number(out[k])+v; };
+  add('sm',d);
+  add('total_opex',d);
+  ['ebitda','op_income','pretax','net_income','ni'].forEach(function(k){ add(k,-d); });
+  return out;
+}
+function fcApplyCommissionCFS(p, cfs){
+  if(!cfs||!isForecastPeriod(p)) return cfs;
+  var saved=typeof fcScreenStmt==='function'?fcScreenStmt(p,'cfs'):null;
+  if(saved) return cfs;
+  var roll=fcForecastCommissionRoll();
+  var month=roll&&roll.months?roll.months[p]:null;
+  if(!month) return cfs;
+  var out=Object.assign({},cfs);
+  var dNi=-fcCommissionExpenseDelta(p);
+  var oldDc=out.chg_dc!=null?Number(out.chg_dc):0;
+  var dDc=month.change-oldDc;
+  if(out.ni!=null) out.ni=Number(out.ni)+dNi;
+  out.chg_dc=month.change;
+  if(out.cfo!=null) out.cfo=Number(out.cfo)+dNi+dDc;
+  if(out.net_change!=null) out.net_change=Number(out.net_change)+dNi+dDc;
+  if(out.end_cash!=null) out.end_cash=Number(out.end_cash)+dNi+dDc;
+  return out;
+}
+function fcApplyCommissionBS(p, bs){
+  if(!bs||!isForecastPeriod(p)) return bs;
+  var saved=typeof fcScreenStmt==='function'?fcScreenStmt(p,'bs'):null;
+  if(saved) return bs;
+  var roll=fcForecastCommissionRoll();
+  var month=roll&&roll.months?roll.months[p]:null;
+  var out=Object.assign({},bs);
+  var old=(bs.deferred_commissions_current!=null?Number(bs.deferred_commissions_current):0)
+    +(bs.deferred_commissions_noncurrent!=null?Number(bs.deferred_commissions_noncurrent):0);
+  if(!month) return bs;
+  var next=month.current+month.noncurrent;
+  var dNi=-fcCommissionExpenseDelta(p);
+  var cfs=typeof getDisplayCFS==='function'?getDisplayCFS(p):null;
+  var oldCash=out.cash!=null?Number(out.cash):null;
+  if(cfs&&cfs.end_cash!=null) out.cash=Number(cfs.end_cash);
+  var dCash=(oldCash!=null&&out.cash!=null)?Number(out.cash)-oldCash:0;
+  out.deferred_commissions_current=month.current;
+  out.deferred_commissions_noncurrent=month.noncurrent;
+  if(out.total_assets!=null) out.total_assets=Number(out.total_assets)+(next-old)+dCash;
+  if(out.equity!=null) out.equity=Number(out.equity)+dNi;
+  if(out.total_le!=null) out.total_le=Number(out.total_le)+dNi;
+  return out;
 }
 
 function getDisplayBS(p){
@@ -1030,7 +1174,7 @@ function getDisplayBS(p){
       dadd('total_le',dov.ap+(dov.dr||0)+(dov.debt||0)+dov.eq);
       if(dov.debt) row.debt=(Number(row.debt)||0)+dov.debt;
     }
-    return tieBsCashToCfs(enrichForecastBS(row,draftCfs),draftCfs);
+    return fcApplyCommissionBS(p, tieBsCashToCfs(enrichForecastBS(row,draftCfs),draftCfs));
   }
   var savedBs=fcScreenStmt(p,'bs');
   if(savedBs) return savedBs;
@@ -1056,7 +1200,7 @@ function getDisplayBS(p){
       add('total_le',ov.ap+(ov.dr||0)+(ov.debt||0)+ov.eq);
       if(ov.debt) wh.debt=(Number(wh.debt)||0)+ov.debt;
     }
-    return tieBsCashToCfs(enrichForecastBS(wh,cfs),cfs);
+    return fcApplyCommissionBS(p, tieBsCashToCfs(enrichForecastBS(wh,cfs),cfs));
   }
   return null;
 }
@@ -1070,7 +1214,7 @@ function markScenarioDirty(){
   if (!window._fcSnapshotLock && window._fcScreenVersion && window._fcScreenVersion.status === 'draft' && typeof fcPaintScreenNote === 'function') {
     fcPaintScreenNote('Editing "' + window._fcScreenVersion.name + '". Save updates to this draft to keep them. Not loaded into the warehouse.');
   }
-  _scenarioDirty=true;_resultsCache=null;_fcPlCache=null;_fcRevBridge=null;_fcFinFx=null;invalidateCfsChain();
+  _scenarioDirty=true;_resultsCache=null;_fcPlCache=null;_fcRevBridge=null;_fcFinFx=null;_fcCommissionRoll=null;invalidateCfsChain();
 }
 
 function getCfsChain(){
@@ -1082,12 +1226,12 @@ function getCfsChain(){
 function getDisplayCFS(p){
   if(fcOpenDraftRow(p,'cfs')){
     var draftChain=getCfsChain();
-    if(draftChain[p]) return draftChain[p];
+    if(draftChain[p]) return fcApplyCommissionCFS(p, draftChain[p]);
   }
   var savedCfs=fcScreenStmt(p,'cfs');
   if(savedCfs) return savedCfs;
   var chain=getCfsChain();
-  if(chain[p]) return chain[p];
+  if(chain[p]) return fcApplyCommissionCFS(p, chain[p]);
   if(isForecastPeriod(p)) return null;
   return getOutlookCFS(p);
 }
@@ -6236,6 +6380,25 @@ function fcGlCogsDetail(period) {
   return detail || {};
 }
 
+async function loadForecastCommissionInputs() {
+  try {
+    const orgId = window.SMPLOutlook && typeof window.SMPLOutlook.resolveOrgId === 'function'
+      ? await window.SMPLOutlook.resolveOrgId({ waitForParent: true }) : null;
+    const asOf = typeof getCloseMonth === 'function' ? getCloseMonth() : '';
+    if (!orgId || !asOf) return;
+    const res = await fetch(
+      '/api/v1/readiness/commission-plan-inputs?organization_id=' + encodeURIComponent(orgId) + '&as_of=' + encodeURIComponent(asOf),
+      { credentials: 'include' }
+    );
+    if (!res.ok) return;
+    window.SMPL_FORECAST_COMMISSION_INPUTS = await res.json();
+    _fcCommissionRoll = null;
+    if (typeof refresh === 'function') refresh({ skipDirty: true });
+  } catch (e) {
+    /* Forecast deferred commissions stay blank until the close inputs load. */
+  }
+}
+
 async function loadForecastGlBook() {
   try {
     const orgId = window.SMPLOutlook && typeof window.SMPLOutlook.resolveOrgId === 'function'
@@ -7598,6 +7761,7 @@ function renderCash(area){
     {lbl:'Change in Deferred Revenue',key:'chg_dr',indent:true},
     {lbl:'Change in Accounts Payable',key:'chg_ap',indent:true},
     {lbl:'Change in Prepaids',key:'chg_pre',indent:true},
+    {lbl:'Change in Deferred Commissions',key:'chg_dc',indent:true},
     {lbl:'Cash from Operations (CFO)',key:'cfo',type:'sub',highlight:true},
     {type:'sec',lbl:'Investing Activities'},
     {lbl:'Capital Expenditures',key:'capex',indent:true,inv:true},
@@ -7644,10 +7808,62 @@ function renderCash(area){
 }
 
 // \u2500\u2500 BALANCE SHEET \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+function bsCurrentAssets(d){
+  if(!d) return null;
+  if(d.cash==null && d.ar==null && d.prepaids==null && d.deferred_commissions_current==null) return null;
+  return (d.cash||0)+(d.ar||0)+(d.prepaids||0)+(d.deferred_commissions_current!=null?Number(d.deferred_commissions_current):0);
+}
 function bsTotalAssets(d){
   if(!d) return null;
   if(d.total_assets!=null) return Number(d.total_assets);
-  return (d.cash||0)+(d.ar||0)+(d.prepaids||0)+(d.ppe||0);
+  return (d.cash||0)+(d.ar||0)+(d.prepaids||0)+(d.deferred_commissions_current||0)+(d.deferred_commissions_noncurrent||0)+(d.ppe||0)+(d.other_assets||0);
+}
+function fcCommissionPriorMonth(p){
+  const y=Number(p.slice(0,4)), m=Number(p.slice(5,7));
+  return m===1?`${y-1}-12`:`${y}-${String(m-1).padStart(2,'0')}`;
+}
+function fcDeferredCommissions(bs){
+  if(!bs) return null;
+  if(bs.deferred_commissions_current==null && bs.deferred_commissions_noncurrent==null) return null;
+  return (bs.deferred_commissions_current!=null?Number(bs.deferred_commissions_current):0)
+    +(bs.deferred_commissions_noncurrent!=null?Number(bs.deferred_commissions_noncurrent):0);
+}
+function fcCommissionPaid(p){
+  const scenario=p>getCloseMonth()?'Forecast':'Actual';
+  const getRow=window.SMPLOutlook&&window.SMPLOutlook.getCashBridgeRow;
+  let row=typeof getRow==='function'?getRow(p, scenario, getCloseMonth()):null;
+  if(!row && window.SMPL_CASH_BRIDGE && window.SMPL_CASH_BRIDGE[scenario]) row=window.SMPL_CASH_BRIDGE[scenario][p];
+  if(!row && window.SMPL_OUTLOOK_PAYLOAD && window.SMPL_OUTLOOK_PAYLOAD.CASH_BRIDGE && window.SMPL_OUTLOOK_PAYLOAD.CASH_BRIDGE[scenario]){
+    row=window.SMPL_OUTLOOK_PAYLOAD.CASH_BRIDGE[scenario][p];
+  }
+  if(!row) return null;
+  const v=row.commission!=null?row.commission:row.commission_cash_out;
+  return v==null||v===''?null:Number(v);
+}
+function fcCommissionExpense(p){
+  const book=window.SMPL_OUTLOOK_PAYLOAD&&window.SMPL_OUTLOOK_PAYLOAD.COMMISSION_EXPENSE;
+  if(!book||!p) return null;
+  const side=book[p>getCloseMonth()?'Forecast':'Actual']||{};
+  return side[p]==null?null:Number(side[p]);
+}
+/** Statement walk for one month. Ending deferred commissions are the balance sheet lines. */
+function fcCommissionStmtRow(p){
+  const bs=typeof getDisplayBS==='function'?getDisplayBS(p):null;
+  const prior=typeof getDisplayBS==='function'?getDisplayBS(fcCommissionPriorMonth(p)):null;
+  const cfs=typeof getDisplayCFS==='function'?getDisplayCFS(p):null;
+  const current=bs&&bs.deferred_commissions_current!=null?Number(bs.deferred_commissions_current):null;
+  const noncurrent=bs&&bs.deferred_commissions_noncurrent!=null?Number(bs.deferred_commissions_noncurrent):null;
+  const ending=fcDeferredCommissions(bs);
+  const beginning=fcDeferredCommissions(prior);
+  const change=cfs&&cfs.chg_dc!=null?Number(cfs.chg_dc):null;
+  const roll=isForecastPeriod(p)?fcForecastCommissionRoll():null;
+  const month=roll&&roll.months?roll.months[p]:null;
+  const paid=isForecastPeriod(p)?(month&&month.paid!=null?month.paid:null):fcCommissionPaid(p);
+  const expensed=isForecastPeriod(p)?(month&&month.expense!=null?month.expense:null):fcCommissionExpense(p);
+  if(ending==null && beginning==null && change==null && paid==null && expensed==null) return null;
+  const increase=ending!=null&&beginning!=null?ending-beginning:null;
+  const tie=paid!=null&&expensed!=null&&increase!=null?paid-(expensed+increase):null;
+  return {beginning, ending, current, noncurrent, change, paid, expensed, tie};
 }
 function bsTotalLiabilities(d){
   if(!d) return null;
@@ -7683,8 +7899,11 @@ function renderBS(area){
     {lbl:'Cash & Cash Equivalents',key:'cash',indent:true,trace:'cash'},
     {lbl:'Accounts Receivable',key:'ar',indent:true,trace:'ar'},
     {lbl:'Prepaids & Other Current',key:'prepaids',indent:true,trace:'prepaids'},
-    {lbl:'Total Current Assets',compute:function(d){return (d.cash||0)+(d.ar||0)+(d.prepaids||0);},type:'sub'},
+    {lbl:'Deferred Commissions — Current',key:'deferred_commissions_current',indent:true,trace:'deferred_commissions_current'},
+    {lbl:'Total Current Assets',compute:bsCurrentAssets,type:'sub'},
+    {lbl:'Deferred Commissions — Noncurrent',key:'deferred_commissions_noncurrent',indent:true},
     {lbl:'PPE (Net)',key:'ppe',indent:true,trace:'ppe'},
+    {lbl:'Other Assets',key:'other_assets',indent:true},
     {lbl:'Total Assets',compute:bsTotalAssets,type:'tot'},
     {type:'sec',lbl:'Liabilities'},
     {lbl:'Accounts Payable',key:'ap',indent:true,trace:'ap'},
@@ -7721,6 +7940,28 @@ function renderBS(area){
           ${tieBadge}
         </div>
         ${stmtTable}
+        <div class="ts-stmt-hdr" id="comm-rf" style="margin-top:16px">
+          <div class="ts-stmt-title">Commissions</div>
+          <span class="ts-stmt-badge">From the statements</span>
+        </div>
+        <div class="slide-sub">${(function(){
+          var roll=fcForecastCommissionRoll();
+          if(roll&&roll.ready) return 'Closed months are the GL. Forecast months open on the close deferred commissions and roll the bookings on this forecast. Ending deferred commissions are the balance sheet lines.';
+          var miss=(roll&&roll.missing&&roll.missing.length)?roll.missing[0]:'commission payouts or plan rates are not loaded';
+          return 'Forecast deferred commissions stay blank. '+miss+'.';
+        })()}</div>
+        ${buildStmtTable(allP,cfg,[
+          {type:'sec',lbl:'Deferred commissions'},
+          {lbl:'Beginning deferred commissions',key:'beginning',indent:true},
+          {lbl:'Ending deferred commissions',key:'ending',type:'sub'},
+          {lbl:'Current',key:'current',indent:true},
+          {lbl:'Noncurrent',key:'noncurrent',indent:true},
+          {lbl:'Change in deferred commissions',key:'change',indent:true},
+          {type:'sec',lbl:'Cash and expense'},
+          {lbl:'Commissions paid',key:'paid',indent:true},
+          {lbl:'Commission expense',key:'expensed',indent:true},
+          {lbl:'Paid − expense − increase in deferred commissions',key:'tie',indent:true},
+        ],fcCommissionStmtRow,{colorMode:'bs'})}
       </div>
     </div>`;
 }
@@ -10373,10 +10614,15 @@ function buildForecastTableRows(res, lv, vid, orgId, asOf){
     forecast_cash_flow_statement:rowsFor(r=>{const c=r.cfs;return c&&{beginning_cash:n(c.beg_cash),net_income:n(c.ni),
       depreciation_and_amortization:n(c.da),stock_based_compensation:n(c.sbc),change_in_accounts_receivable:n(c.chg_ar),
       change_in_deferred_revenue:n(c.chg_dr),change_in_accounts_payable:n(c.chg_ap),change_in_prepaids:n(c.chg_pre),
+      change_in_deferred_commissions:n(c.chg_dc),
       net_cash_from_operating_activities:n(c.cfo),capital_expenditures:n(c.capex),net_cash_from_investing_activities:n(c.cfi),
       net_cash_from_financing_activities:n(c.cff),net_change_in_cash:n(c.net_change),ending_cash:n(c.end_cash)};}),
     forecast_balance_sheet:rowsFor(r=>{const b=r.bs;return b&&{cash:n(b.cash),accounts_receivable:n(b.ar),ppe_net:n(b.ppe),
-      prepaids_and_other_current:n(b.prepaids),total_assets:n(b.total_assets),accounts_payable:n(b.ap),
+      prepaids_and_other_current:n(b.prepaids),
+      deferred_commissions_current:n(b.deferred_commissions_current),
+      deferred_commissions_noncurrent:n(b.deferred_commissions_noncurrent),
+      other_assets:n(b.other_assets),
+      total_assets:n(b.total_assets),accounts_payable:n(b.ap),
       deferred_revenue:n(b.dr),debt:n(b.debt),other_liabilities:n(b.other_liab),total_liabilities:n(b.total_liab),
       equity:n(b.equity),total_liabilities_and_equity:n(b.total_le)};}),
     forecast_bookings_summary:rowsFor(r=>r.arr&&arrMoves(r.arr)),
@@ -10935,7 +11181,8 @@ function fcIndexSavedForecast(tables, levers){
       beg_cash: fcNum(r.beginning_cash), ni: fcNum(r.net_income), da: fcNum(r.depreciation_and_amortization),
       sbc: fcNum(r.stock_based_compensation), chg_ar: fcNum(r.change_in_accounts_receivable),
       chg_dr: fcNum(r.change_in_deferred_revenue), chg_ap: fcNum(r.change_in_accounts_payable),
-      chg_pre: fcNum(r.change_in_prepaids), cfo: fcNum(r.net_cash_from_operating_activities),
+      chg_pre: fcNum(r.change_in_prepaids), chg_dc: fcNum(r.change_in_deferred_commissions),
+      cfo: fcNum(r.net_cash_from_operating_activities),
       capex: fcNum(r.capital_expenditures), cfi: fcNum(r.net_cash_from_investing_activities),
       cff: fcNum(r.net_cash_from_financing_activities), net_change: fcNum(r.net_change_in_cash),
       end_cash: fcNum(r.ending_cash), is_actual: false, _src: 'saved_version',
@@ -10946,7 +11193,11 @@ function fcIndexSavedForecast(tables, levers){
     const liab = fcNum(r.total_liabilities);
     put(r.period, 'bs', {
       cash: fcNum(r.cash), ar: fcNum(r.accounts_receivable), ppe: fcNum(r.ppe_net),
-      prepaids: fcNum(r.prepaids_and_other_current), total_assets: fcNum(r.total_assets),
+      prepaids: fcNum(r.prepaids_and_other_current),
+      deferred_commissions_current: fcNum(r.deferred_commissions_current),
+      deferred_commissions_noncurrent: fcNum(r.deferred_commissions_noncurrent),
+      other_assets: fcNum(r.other_assets),
+      total_assets: fcNum(r.total_assets),
       ap: fcNum(r.accounts_payable), dr: dr, deferred_rev: dr, debt: fcNum(r.debt),
       other_liab: fcNum(r.other_liabilities), total_liab: liab, total_liabilities: liab,
       equity: fcNum(r.equity), total_le: fcNum(r.total_liabilities_and_equity),
@@ -11343,6 +11594,7 @@ if(getCloseMonth()) updLabels();
         // bust the compute cache or Overview keeps the demo-seed Dec ARR ($91.1M).
         if (typeof fcHcState === 'object' && fcHcState) fcHcState.hires = null;
         fcApplyCloseMonth(data && data.meta && data.meta.close_month);
+        void loadForecastCommissionInputs();
         if (window._fcDropScreenOnHydrate) {
           window._fcDropScreenOnHydrate = false;
           window._fcScreenVersion = null;
