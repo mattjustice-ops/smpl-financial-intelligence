@@ -57,6 +57,10 @@ def reporting_outlook_payload(
     org = get_organization_or_404(db, organization_id)
     forecast_compare = _compare_version_id(forecast_version_id)
     budget_compare = _compare_version_id(budget_version_id)
+    if forecast_compare is None or forecast_compare == "loaded":
+        from app.services.forecast_version_service import reporting_forecast_version_id
+
+        forecast_compare = reporting_forecast_version_id(db, org) or "loaded"
     try:
         if block_on_validation:
             tokens = set_compare_versions(forecast_compare, budget_compare)

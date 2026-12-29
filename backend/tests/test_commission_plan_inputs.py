@@ -143,6 +143,16 @@ def test_plan_inputs_chain_actual_then_forecast_and_tie_to_the_rollforward(no_an
     assert out["missing"] == []
 
 
+def test_closed_months_do_not_take_the_forecast_commission_schedule(no_answers, monkeypatch) -> None:
+    import app.services.readiness.evidence as evidence
+    from app.services.readiness.commission_plan_inputs import build_plan_inputs
+
+    monkeypatch.setattr(evidence, "build_commission_facts", lambda db, org: {"as_of": "2026-08"})
+    out = build_plan_inputs(_db("630.50"), SimpleNamespace(id=uuid.UUID(ORG)), "2026-08")
+    assert any("actual_commission_schedule has no rows for 2026-07–2026-08" in m for m in out["missing"])
+    assert out["opening"]["source_tables"] == ["actual_commission_schedule"]
+
+
 def test_a_schedule_that_does_not_tie_is_a_conflict_and_gaps_are_reported(no_answers) -> None:
     from sqlalchemy import text
 

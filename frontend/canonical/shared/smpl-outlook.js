@@ -377,8 +377,8 @@
     var scenario = scenarioForPeriod(period, asOf);
     var row = ts[scenario] && ts[scenario][stmt] && ts[scenario][stmt][period];
     if (rowHasValues(row)) return row;
-    // No loaded actual for this month. Read the exported forecast, then budget.
-    var alt = scenario === "Actual" ? ["Forecast", "Budget"] : scenario === "Forecast" ? ["Budget"] : [];
+    // A missing actual month may read the forecast engine copy. A forecast month does not read Budget.
+    var alt = scenario === "Actual" ? ["Forecast"] : [];
     var i;
     for (i = 0; i < alt.length; i++) {
       var other = ts[alt[i]] && ts[alt[i]][stmt] && ts[alt[i]][stmt][period];
@@ -827,7 +827,7 @@
     try {
       var forecastCompare = sessionStorage.getItem("smpl.forecastCompare");
       var budgetCompare = sessionStorage.getItem("smpl.budgetCompare");
-      if (forecastCompare) params.set("forecast_version_id", forecastCompare);
+      if (forecastCompare && forecastCompare !== "loaded") params.set("forecast_version_id", forecastCompare);
       if (budgetCompare) params.set("budget_version_id", budgetCompare);
     } catch (compareErr) {
       /* private mode */
@@ -1105,7 +1105,7 @@
         var orgName = result.data.meta && result.data.meta.organization_name;
         var forecastLabel = result.data.meta && result.data.meta.active_forecast_version_name;
         var budgetLabel = result.data.meta && result.data.meta.active_budget_version_name;
-        var forecastId = result.data.meta && result.data.meta.active_forecast_version_id;
+        var forecastId = result.data.meta && (result.data.meta.reporting_forecast_version_id || result.data.meta.active_forecast_version_id);
         var budgetId = result.data.meta && result.data.meta.active_budget_version_id;
         global.SMPL_ACTIVE_FORECAST = forecastId
           ? { id: String(forecastId), name: forecastLabel || "" }
@@ -1117,7 +1117,7 @@
           "forecastVersionBadge",
           result.data.meta && result.data.meta.forecast_compare,
           "smpl.forecastCompare",
-          forecastId ? String(forecastId) : "loaded",
+          forecastId ? String(forecastId) : "",
           forecastLabel || "Forecast",
         );
         fillVersionSelect(

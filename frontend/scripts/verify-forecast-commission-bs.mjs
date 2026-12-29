@@ -23,9 +23,12 @@ check("forecast balance sheet shows deferred commissions",
   && html.includes("deferred_commissions_current:n(b.deferred_commissions_current)"));
 check("forecast balance sheet commissions come from the statements",
   html.includes("function fcCommissionStmtRow(")
-  && html.includes("Ending deferred commissions are the balance sheet lines")
-  && html.includes("Sales Commissions accounts")
+  && html.includes("function fcForecastCommissionRoll(")
+  && html.includes("Forecast deferred commissions stay blank")
   && !html.includes("Loaded commission schedule"));
+check("forecast months do not fall back to budget",
+  outlook.includes('scenario === "Forecast" ? ["Budget"]') === false
+  && outlook.includes("A forecast month does not read Budget"));
 check("warehouse balance sheet keeps deferred commissions",
   outlook.includes("deferred_commissions_current: row.deferred_commissions_current")
   && outlook.includes("deferred_commissions_noncurrent: row.deferred_commissions_noncurrent"));
@@ -52,6 +55,8 @@ const code = names.map(name => extract(html, name));
 check("commission helpers are present", code.every(Boolean));
 
 const sandbox = {
+  isForecastPeriod: (p) => p > "2026-09",
+  fcForecastCommissionRoll: () => ({ tied: false, months: {} }),
   getCloseMonth: () => "2026-09",
   getDisplayBS: (p) => {
     if (p === "2026-08") return { deferred_commissions_current: 1576955.94, deferred_commissions_noncurrent: 3495377.11 };
@@ -83,11 +88,11 @@ check("September ending deferred commissions equal the balance sheet",
   september && Math.abs(september.ending - (1594525.75 + 3508799.33)) < 0.02);
 check("September paid equals expense plus the increase in deferred commissions",
   september && Math.abs(september.tie) < 0.02);
-check("October reads the forecast statements",
+check("October stays blank until the engine roll ties to the close",
   october
-  && october.paid === 188999.94
-  && october.expensed === 125704.20
-  && Math.abs(october.tie) < 0.02);
+  && october.paid == null
+  && october.expensed == null
+  && october.ending != null);
 check("a month with no statement commissions stays blank", july == null);
 
 let failed = 0;

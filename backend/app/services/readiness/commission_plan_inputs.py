@@ -200,8 +200,18 @@ def _plans(db: Session, org_id: uuid.UUID, missing: list[str]) -> dict[str, dict
     return {}
 
 
-def _schedule_chain(db: Session, org_id: uuid.UUID, as_of: str, missing: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Actual schedule rows through its last loaded month (and ``as_of``), then Forecast rows after it."""
+def _schedule_chain(
+    db: Session,
+    org_id: uuid.UUID,
+    as_of: str,
+    missing: list[str],
+    close: str | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Actual schedule rows through the close, then Forecast rows only after the close.
+
+    A closed month stays on the actual commission schedule. The forecast schedule
+    does not fill July, August, or September once those months are closed.
+    """
     actual = _rows(db, "actual_commission_schedule", org_id)
     if not actual:
         missing.append("actual_commission_schedule is not loaded")
@@ -209,13 +219,19 @@ def _schedule_chain(db: Session, org_id: uuid.UUID, as_of: str, missing: list[st
     tables = ["actual_commission_schedule"]
     chain = [dict(r, period=to_period(str(r["period"]))) for r in actual if r.get("period")]
     last_actual = max(r["period"] for r in chain)
-    chain = [r for r in chain if r["period"] <= as_of]
-    if as_of > last_actual:
+    close_month = to_period(close) if close else None
+    actual_through = min(as_of, close_month) if close_month else as_of
+    chain = [r for r in chain if r["period"] <= actual_through]
+    if close_month and last_actual < actual_through:
+        gap = period_range(_padd(last_actual, 1), actual_through)
+        missing.append(f"actual_commission_schedule has no rows for {gap[0]}–{gap[-1]}")
+    forecast_after = close_month or last_actual
+    if as_of > forecast_after:
         forecast = _rows(db, "forecast_commission_schedule", org_id)
         rows = [dict(r, period=to_period(str(r["period"]))) for r in (forecast or []) if r.get("period")]
-        rows = [r for r in rows if last_actual < r["period"] <= as_of]
+        rows = [r for r in rows if forecast_after < r["period"] <= as_of]
         covered = {r["period"] for r in rows}
-        gap = [p for p in period_range(_padd(last_actual, 1), as_of) if p not in covered]
+        gap = [p for p in period_range(_padd(forecast_after, 1), as_of) if p not in covered]
         if gap:
             missing.append(f"forecast_commission_schedule has no rows for {gap[0]}–{gap[-1]}")
         if rows:
@@ -598,7 +614,7 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
     clawbacks = clawback_policy(answers, plans, clawback_rows, missing, terms)
     sales = sales_plan(db, org.id, answers, as_of)
     team = sales_team(db, org.id, answers, as_of, sales["measured"], close=facts.get("as_of"))
-    chain, tables = _schedule_chain(db, org.id, as_of, missing)
+    chain, tables = _schedule_chain(db, org.id, as_of, missing, facts.get("as_of"))
 
     cohorts: dict[str, list[tuple[Decimal, int]]] = defaultdict(list)
     for r in chain:
