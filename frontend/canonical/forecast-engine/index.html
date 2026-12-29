@@ -10593,8 +10593,46 @@ function forecastCashBridgeRows(vid, orgId, asOf) {
   }).filter(Boolean);
 }
 
+function fcBsAmount(v){
+  if(v==null||v==='') return null;
+  const n=Number(v);
+  return isFinite(n)?n:null;
+}
+/** A forecast month that left other assets or deferred commissions off keeps the prior balance. */
+function fcExportBalanceSheets(){
+  const close=typeof getCloseMonth==='function'?getCloseMonth():'';
+  const closeBs=close&&typeof getDisplayBS==='function'?getDisplayBS(close):null;
+  const carried={
+    other_assets:fcBsAmount(closeBs&&closeBs.other_assets),
+    deferred_commissions_current:fcBsAmount(closeBs&&closeBs.deferred_commissions_current),
+    deferred_commissions_noncurrent:fcBsAmount(closeBs&&closeBs.deferred_commissions_noncurrent),
+  };
+  const out={};
+  (typeof FC_P!=='undefined'?FC_P:[]).forEach(p=>{
+    const bs=typeof getDisplayBS==='function'?getDisplayBS(p):null;
+    if(!bs) return;
+    const row=Object.assign({}, bs);
+    let delta=0;
+    ['other_assets','deferred_commissions_current','deferred_commissions_noncurrent'].forEach(key=>{
+      const current=fcBsAmount(bs[key]);
+      const kept=(current!=null&&Math.abs(current)>=1)?current:carried[key];
+      if(kept==null) return;
+      const before=current!=null?current:0;
+      delta+=kept-before;
+      row[key]=kept;
+      carried[key]=kept;
+    });
+    if(row.total_assets!=null&&delta) row.total_assets=Number(row.total_assets)+delta;
+    if(row.total_le!=null&&delta) row.total_le=Number(row.total_le)+delta;
+    if(row.total_liabilities_and_equity!=null&&delta) row.total_liabilities_and_equity=Number(row.total_liabilities_and_equity)+delta;
+    out[p]=row;
+  });
+  return out;
+}
+
 function buildForecastTableRows(res, lv, vid, orgId, asOf){
   const n=v=>(v==null||isNaN(v)?null:v);
+  const exportBs=fcExportBalanceSheets();
   const rowsFor=fn=>FC_P.map(p=>{
     const r=res[p], v=r?fn(r):null;
     return v?Object.assign({forecast_version_id:vid,organization_id:orgId,version:'Forecast',period:p,as_of_period:asOf},v):null;
@@ -10617,7 +10655,7 @@ function buildForecastTableRows(res, lv, vid, orgId, asOf){
       change_in_deferred_commissions:n(c.chg_dc),
       net_cash_from_operating_activities:n(c.cfo),capital_expenditures:n(c.capex),net_cash_from_investing_activities:n(c.cfi),
       net_cash_from_financing_activities:n(c.cff),net_change_in_cash:n(c.net_change),ending_cash:n(c.end_cash)};}),
-    forecast_balance_sheet:rowsFor(r=>{const b=r.bs;return b&&{cash:n(b.cash),accounts_receivable:n(b.ar),ppe_net:n(b.ppe),
+    forecast_balance_sheet:rowsFor(r=>{const b=exportBs[r.p]||r.bs;return b&&{cash:n(b.cash),accounts_receivable:n(b.ar),ppe_net:n(b.ppe),
       prepaids_and_other_current:n(b.prepaids),
       deferred_commissions_current:n(b.deferred_commissions_current),
       deferred_commissions_noncurrent:n(b.deferred_commissions_noncurrent),
@@ -11661,6 +11699,9 @@ if(getCloseMonth()) updLabels();
             (gate.message || ''),
         );
       }
+    }
+    if (typeof loadForecastGlBook === 'function') {
+      try { await loadForecastGlBook(); } catch (e) { /* The save still writes the statements already on screen. */ }
     }
     const res=getResults();
     const lv=getLevers();
