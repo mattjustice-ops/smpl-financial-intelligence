@@ -35,7 +35,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 | Actual payroll dollars | `gl_actuals` | Statements, board payroll, MD&A labor cost | Same payroll expense types, every month. The board already uses this for people cost. |
 | Budget people and department payroll | `budget_employees` and `budget_headcount_plan` | Board budget headcount, MD&A plan | The employee file is the people. The headcount plan is the same headcount by department, plus monthly cash payroll, stock-based compensation, and quota. July 2026 is 232. |
 | Forecast people and department payroll | `forecast_employees` and `forecast_headcount_plan_upload` | Board forecast headcount, MD&A outlook | Same pair as budget. July 2026 is 224, the same count as the payroll register. |
-| Commission plans / schedules / roll-forwards | `*_commission_plans`, `*_commission_schedule`, `*_deferred_commissions_rollforward` | Budget promote (strong); Forecast engine; Board via DW | The forecast engine rolls open-month deferred commissions from the close and that forecast's bookings, and only when the schedule equals the close. A closed month stays on the actual commission schedule. A missing amount stays blank. Actual completeness = data item |
+| Commissions | Closed months: `gl_actuals` accounts 1250, 1550, 6200, 6210, and cash commissions paid. Plans: `*_commission_plans`. Payouts: `actual_commission_payouts`, `actual_renewal_commissions`. Bookings: the ARR waterfall | Board statements, cash forecast, Forecast engine, Budget engine | Closed months are the GL. The next month begins at the prior ending balance. Forecast months roll this forecast's bookings, the plan rates, and the plan amortization. A missing payout month stays blank. |
 | Cash bridge / CFS mapping | GL classifications. The cash forecast and the cash flow statement use the same lines | Board cash, cash forecast, tie-outs | A payment is a debit to 2000 and a credit to 1000. The vendor-payment file is not the test of what was paid (D15). Financing on the cash tab is the financing classification on the statement, every month (D12–D14, D17). Tax is the loaded 7200 / 2300 pair (D1, D18). **No** Other-operating auto-plug. A zero on the cash tab when the statement has the activity is an open item, not a typed amount. |
 | Close month setting | `organizations.close_month` | All modules | = loaded Actual close (demo July 2026) |
 | Commentary grains / freeze packs | Close insight / freeze artifacts | Board Why, MD&A | Evidence-only; other-accounts foots. One section, one subject, one dollar voice (P26). ARR movements are not restated under revenue. |
@@ -51,7 +51,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 |---|---|---|
 | Close / GL load | Actual GL rows. Schedules are not written here. | Yes — primary Actual path. Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped. |
 | Forecast engine | Forecast scenario tables / GL lines for **open months** | Yes — after write to DW. Plan Assurance pace checks compare closed months through the loaded close with the remaining forecast months. Must also generate commission-related outputs from bookings/pipeline/quotas (**F2** in OPEN_ITEMS) |
-| Budget engine | Budget scenario tables including commission schedule + deferred roll-forward | Yes — after write to DW |
+| Budget engine | Budget scenario tables. Commission amounts are written from the close GL, bookings, plans, and payouts | Yes — after write to DW |
 
 ---
 
@@ -59,6 +59,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 
 - Live recalculation of Actual tax, cash plugs, or MQLs from spend÷CPL
 - A vendor-payment file, a cash-flow CSV, or a recognition schedule standing in for GL detail on one month
+- A commission schedule or a deferred-commission roll-forward file. Closed-month commissions are the GL. Forecast months roll from that close.
 - Marketing channel $ as booked spend
 - Summary P&L that disagrees with GL
 - Stale typed assumption files presented as books

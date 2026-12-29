@@ -24,8 +24,10 @@ check("forecast balance sheet shows deferred commissions",
 check("forecast balance sheet commissions come from the statements",
   html.includes("function fcCommissionStmtRow(")
   && html.includes("function fcForecastCommissionRoll(")
+  && html.includes("Closed months are the GL")
   && html.includes("Forecast deferred commissions stay blank")
-  && !html.includes("Loaded commission schedule"));
+  && !html.includes("Loaded commission schedule")
+  && !html.includes("do not equal the commission schedule"));
 check("forecast months do not fall back to budget",
   outlook.includes('scenario === "Forecast" ? ["Budget"]') === false
   && outlook.includes("A forecast month does not read Budget"));
@@ -56,7 +58,7 @@ check("commission helpers are present", code.every(Boolean));
 
 const sandbox = {
   isForecastPeriod: (p) => p > "2026-09",
-  fcForecastCommissionRoll: () => ({ tied: false, months: {} }),
+  fcForecastCommissionRoll: () => ({ ready: false, tied: false, months: {} }),
   getCloseMonth: () => "2026-09",
   getDisplayBS: (p) => {
     if (p === "2026-08") return { deferred_commissions_current: 1576955.94, deferred_commissions_noncurrent: 3495377.11 };
@@ -88,7 +90,7 @@ check("September ending deferred commissions equal the balance sheet",
   september && Math.abs(september.ending - (1594525.75 + 3508799.33)) < 0.02);
 check("September paid equals expense plus the increase in deferred commissions",
   september && Math.abs(september.tie) < 0.02);
-check("October stays blank until the engine roll ties to the close",
+check("October stays blank until the engine roll opens on the close",
   october
   && october.paid == null
   && october.expensed == null

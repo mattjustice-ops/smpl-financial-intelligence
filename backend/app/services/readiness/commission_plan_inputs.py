@@ -2,13 +2,14 @@
 
 - Policy: onboarding answers 7.14–7.20, read-only, with the Commission Policy Gate status and the
   readiness checks of those answers against the books.
-- Plans: each plan's opportunity type, capitalize flag and amortization months from the versioned
-  ``*_commission_plans`` tables.
-- Rates: trailing 12 months of the commission schedule, payouts ÷ commission base, by opportunity type.
-- Opening layer: the capitalized cohorts in the commission schedule through ``as_of`` (Actual through
-  its last loaded month, then Forecast), amortized straight-line from the payout month with cumulative
-  amortization rounded half-up to the cent — the convention of the deferred commissions roll-forward. The
-  schedule balance is checked against the loaded roll-forward at ``as_of``.
+- Plans: each plan's opportunity type, capitalize flag, amortization months and base rate from the
+  versioned ``*_commission_plans`` tables.
+- Rates: trailing 12 months of loaded commission payouts, payouts ÷ commission base, by opportunity type.
+  A plan base rate is used only when that opportunity type has no loaded payout rate.
+- Opening layer: capitalized payouts through ``as_of``, amortized straight-line from the payout month
+  with cumulative amortization rounded half-up to the cent. The compiled balance is checked against
+  the close GL deferred commissions. A commission schedule or a deferred-commission roll-forward file
+  is not a source.
 - Returns (7.21–7.24): how customers back after cancelling or a pause and expansion after a contraction are
   paid, the share of returned / expansion ARR above the customer's prior level measured from the customer ARR history
   (``actual_customer_arr_history``; CRM opportunities when it isn't loaded), and what the loaded payouts
@@ -182,6 +183,7 @@ def _plans(db: Session, org_id: uuid.UUID, missing: list[str]) -> dict[str, dict
             if not plan_id:
                 continue
             raw_type = str(r.get("eligible_opportunity_type") or "").strip().lower()
+            rate = _num(r.get("base_commission_rate"))
             plans[plan_id] = {
                 "plan_id": plan_id,
                 "role": r.get("role"),
@@ -191,6 +193,7 @@ def _plans(db: Session, org_id: uuid.UUID, missing: list[str]) -> dict[str, dict
                 "payout_lag_months": _months(r.get("payout_lag_months")),
                 "capitalize_payroll_taxes": _flag(r.get("capitalize_payroll_taxes")),
                 "clawback_window_months": _months(r.get("clawback_window_months")),
+                "base_commission_rate": float(rate) if rate is not None else None,
                 "source_table": table,
             }
             if plans[plan_id]["opportunity_type"] is None:
@@ -200,52 +203,60 @@ def _plans(db: Session, org_id: uuid.UUID, missing: list[str]) -> dict[str, dict
     return {}
 
 
-def _schedule_chain(
+def _payout_rows(
     db: Session,
     org_id: uuid.UUID,
     as_of: str,
     missing: list[str],
-    close: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Actual schedule rows through the close, then Forecast rows only after the close.
+    """Actual commission payouts and renewal commissions through ``as_of``.
 
-    A closed month stays on the actual commission schedule. The forecast schedule
-    does not fill July, August, or September once those months are closed.
+    Closed-month commissions on the statements are the GL. These payout rows are
+    the cash detail and the capitalized cohorts. A commission schedule or a
+    deferred-commission roll-forward file is not read.
     """
-    actual = _rows(db, "actual_commission_schedule", org_id)
-    if not actual:
-        missing.append("actual_commission_schedule is not loaded")
-        return [], []
-    tables = ["actual_commission_schedule"]
-    chain = [dict(r, period=to_period(str(r["period"]))) for r in actual if r.get("period")]
-    last_actual = max(r["period"] for r in chain)
-    close_month = to_period(close) if close else None
-    actual_through = min(as_of, close_month) if close_month else as_of
-    chain = [r for r in chain if r["period"] <= actual_through]
-    if close_month and last_actual < actual_through:
-        gap = period_range(_padd(last_actual, 1), actual_through)
-        missing.append(f"actual_commission_schedule has no rows for {gap[0]}–{gap[-1]}")
-    forecast_after = close_month or last_actual
-    if as_of > forecast_after:
-        forecast = _rows(db, "forecast_commission_schedule", org_id)
-        rows = [dict(r, period=to_period(str(r["period"]))) for r in (forecast or []) if r.get("period")]
-        rows = [r for r in rows if forecast_after < r["period"] <= as_of]
-        covered = {r["period"] for r in rows}
-        gap = [p for p in period_range(_padd(forecast_after, 1), as_of) if p not in covered]
-        if gap:
-            missing.append(f"forecast_commission_schedule has no rows for {gap[0]}–{gap[-1]}")
-        if rows:
-            tables.append("forecast_commission_schedule")
-        chain += rows
-    return chain, tables
+    tables: list[str] = []
+    rows: list[dict[str, Any]] = []
+    payouts = _rows(db, "actual_commission_payouts", org_id)
+    if payouts is None:
+        missing.append("actual_commission_payouts is not loaded")
+    else:
+        tables.append("actual_commission_payouts")
+        rows.extend(dict(r, period=to_period(str(r["period"])), payout_table="actual_commission_payouts")
+                    for r in payouts if r.get("period"))
+    renewals = _rows(db, "actual_renewal_commissions", org_id)
+    if renewals is None:
+        missing.append("actual_renewal_commissions is not loaded")
+    else:
+        tables.append("actual_renewal_commissions")
+        for r in renewals:
+            if not r.get("period"):
+                continue
+            rows.append(dict(
+                r,
+                period=to_period(str(r["period"])),
+                plan_id=str(r.get("plan_id") or "PLAN-RENEWAL"),
+                payout_table="actual_renewal_commissions",
+            ))
+    rows = [r for r in rows if r["period"] <= as_of]
+    return rows, tables
 
 
-def _rollforward_row(db: Session, org_id: uuid.UUID, as_of: str, tables: list[str]) -> tuple[str, dict[str, Any]] | None:
-    table = tables[-1].replace("_commission_schedule", "_deferred_commissions_rollforward")
-    for r in _rows(db, table, org_id) or []:
-        if r.get("period") and to_period(str(r["period"])) == as_of:
-            return table, r
-    return None
+def _gl_deferred_commissions(db: Session, org: Organization, as_of: str) -> float | None:
+    """Close deferred commissions from the GL. None when the ledger cannot be read."""
+    try:
+        from app.services.reporting.gl_balance_sheet import gl_balance_sheet_and_cash_flow_by_period
+
+        balance, _ = gl_balance_sheet_and_cash_flow_by_period(db, org.id, "actual")
+    except Exception:  # noqa: BLE001 — an unreadable ledger leaves the check unstated
+        db.rollback()
+        return None
+    row = balance.get(as_of) or {}
+    current = row.get("deferred_commissions_current")
+    noncurrent = row.get("deferred_commissions_noncurrent")
+    if current is None and noncurrent is None:
+        return None
+    return float(current or 0) + float(noncurrent or 0)
 
 
 def _kind(value: Any) -> str:
@@ -614,22 +625,39 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
     clawbacks = clawback_policy(answers, plans, clawback_rows, missing, terms)
     sales = sales_plan(db, org.id, answers, as_of)
     team = sales_team(db, org.id, answers, as_of, sales["measured"], close=facts.get("as_of"))
-    chain, tables = _schedule_chain(db, org.id, as_of, missing, facts.get("as_of"))
+    payouts, tables = _payout_rows(db, org.id, as_of, missing)
+    amort_months = [p["amortization_months"] for p in plans.values()
+                    if p.get("capitalize") and p.get("amortization_months")]
+    window_start = _padd(as_of, 1 - max(amort_months)) if amort_months else as_of
+    covered = {r["period"] for r in payouts if r.get("payout_table") == "actual_commission_payouts"}
+    gap = [p for p in period_range(window_start, as_of) if p not in covered]
+    if gap:
+        missing.append(
+            f"commission payouts have no rows for {gap[0]}–{gap[-1]}"
+            if len(gap) > 1 else f"commission payouts have no rows for {gap[0]}"
+        )
 
     cohorts: dict[str, list[tuple[Decimal, int]]] = defaultdict(list)
-    for r in chain:
-        amount = _num(r.get("capitalized_amount"))
+    for r in payouts:
+        plan = plans.get(str(r.get("plan_id") or ""))
+        amount = _num(r.get("commission_amount"))
         if not amount:
             continue
-        n = _months(r.get("amortization_months"))
+        if plan is None:
+            missing.append(f"{r['period']} {r.get('plan_id')}: payout plan is not in the commission plans")
+            continue
+        if plan.get("capitalize") is False:
+            continue
+        n = plan.get("amortization_months")
         if not n or n <= 0:
-            missing.append(f"{r['period']} {r.get('plan_id')}: capitalized {amount} with no amortization months")
+            missing.append(f"{r['period']} {plan['plan_id']}: capitalized {amount} with no amortization months")
             continue
         cohorts[r["period"]].append((amount, n))
     cohort_meta = {
         "cohort_months": len(cohorts),
         "first_cohort": min(cohorts) if cohorts else None,
         "amortization_months": sorted({n for layers in cohorts.values() for _, n in layers}),
+        "complete": not gap,
     }
     removals = clawback_removals(clawback_rows or [], plans, missing)
     for period, layers in removals.items():
@@ -641,7 +669,7 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
     trailing = period_range(_padd(as_of, -11), as_of)
     by_type: dict[str, dict[str, Any]] = {}
     unplanned: set[str] = set()
-    for r in chain:
+    for r in payouts:
         if r["period"] not in trailing:
             continue
         plan = plans.get(str(r.get("plan_id") or ""))
@@ -650,13 +678,16 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
             unplanned.add(str(r.get("plan_id")))
             continue
         t = by_type.setdefault(kind, {"base": ZERO, "payout": ZERO, "plans": set(), "by_period": defaultdict(Decimal)})
-        base, payout = _num(r.get("commission_base_arr")) or ZERO, _num(r.get("commission_payout")) or ZERO
+        base = _num(r.get("commission_base_arr"))
+        if base is None:
+            base = _num(r.get("booked_arr")) or ZERO
+        payout = _num(r.get("commission_amount")) or ZERO
         t["base"] += base
         t["payout"] += payout
         t["plans"].add(plan["plan_id"])
         t["by_period"][r["period"]] += base
     for plan_id in sorted(unplanned):
-        missing.append(f"Schedule plan {plan_id} is not in the commission plans; its payouts are not in any rate")
+        missing.append(f"Payout plan {plan_id} is not in the commission plans; its payouts are not in any rate")
     rates = {
         kind: {
             "rate": float(t["payout"] / t["base"]) if t["base"] else None,
@@ -664,41 +695,39 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
             "payout": float(t["payout"]),
             "plans": sorted(t["plans"]),
             "base_by_period": {p: float(v) for p, v in sorted(t["by_period"].items())},
+            "source": "payouts",
         }
         for kind, t in by_type.items()
     }
+    for plan in plans.values():
+        kind = plan.get("opportunity_type")
+        if not kind or kind in rates or plan.get("base_commission_rate") is None:
+            continue
+        rates[kind] = {
+            "rate": plan["base_commission_rate"],
+            "base": None,
+            "payout": None,
+            "plans": [plan["plan_id"]],
+            "base_by_period": {},
+            "source": "plan",
+        }
 
     checks: list[dict[str, Any]] = []
-    rf = _rollforward_row(db, org.id, as_of, tables) if tables else None
     payroll_tax_rate = None
-    if rf:
-        table, r = rf
-        for field, key in (("ending_deferred_commissions", "balance"), ("current_portion", "current_portion")):
-            loaded = _num(r.get(field))
-            if loaded is None:
-                missing.append(f"{table} {as_of}: {field} is blank")
-                continue
-            diff = Decimal(str(opening[key])) - loaded
+    from app.services.dashboard.query_utils import table_exists
+
+    if table_exists(db, "gl_actuals"):
+        gl_balance = _gl_deferred_commissions(db, org, as_of)
+        if gl_balance is None:
+            missing.append(f"GL deferred commissions at {as_of} are not loaded")
+        else:
+            diff = Decimal(str(opening["balance"])) - Decimal(str(gl_balance))
             checks.append({
-                "id": f"schedule_{key}_vs_rollforward",
-                # A roll-forward that rounds each month's amortization can sit a cent off the schedule's
-                # cumulative rounding.
-                "status": "pass" if abs(diff) <= CENT else "conflict",
-                "finding": f"Commission schedule {key.replace('_', ' ')} at {as_of} {opening[key]:,.2f} vs "
-                           f"{table} {field} {float(loaded):,.2f}; difference {float(diff):,.2f}",
+                "id": "payout_balance_vs_gl",
+                "status": "pass" if abs(diff) <= CENT and not gap else "conflict",
+                "finding": f"Capitalized payouts at {as_of} {opening['balance']:,.2f} vs "
+                           f"GL deferred commissions {gl_balance:,.2f}; difference {float(diff):,.2f}",
             })
-    elif tables:
-        missing.append(f"No deferred commissions roll-forward row at {as_of} to check the schedule against")
-    rf_tables = [t.replace("_commission_schedule", "_deferred_commissions_rollforward") for t in tables]
-    tax, paid = ZERO, ZERO
-    for table in rf_tables:
-        for r in _rows(db, table, org.id) or []:
-            if r.get("period") and to_period(str(r["period"])) in trailing:
-                t, p = _num(r.get("payroll_tax_on_commissions")), _num(r.get("total_commission_payouts"))
-                if t is not None and p:
-                    tax, paid = tax + t, paid + p
-    if paid:
-        payroll_tax_rate = float(tax / paid)
 
     return {
         "organization_id": str(org.id),

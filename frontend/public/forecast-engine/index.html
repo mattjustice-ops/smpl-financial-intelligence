@@ -1002,7 +1002,7 @@ function getDisplayIS(p){
     draftIs=fcRestoreDraftRevenueSplit(p,draftIs);
     var draftCfs=getDisplayCFS(p);
     var draftBase=enrichForecastIS(fcApplyPlanOverlayIS(draftIs,p));
-    return tieIsNiToCfs(fcApplyFinancingIS(draftBase,p),draftCfs);
+    return fcApplyCommissionIS(p, tieIsNiToCfs(fcApplyFinancingIS(draftBase,p),draftCfs));
   }
   var savedIs=fcScreenStmt(p,'is');
   if(savedIs) return enrichForecastIS(fcRestoreDraftRevenueSplit(p,savedIs));
@@ -1010,7 +1010,7 @@ function getDisplayIS(p){
   var wh=getOutlookIS(p);
   var base=wh?enrichForecastIS(fcApplyPlanOverlayIS(wh,p)):null;
   if(!base) return null;
-  return tieIsNiToCfs(fcApplyFinancingIS(base,p),cfs);
+  return fcApplyCommissionIS(p, tieIsNiToCfs(fcApplyFinancingIS(base,p),cfs));
 }
 
 var _fcCommissionRoll=null;
@@ -1030,25 +1030,29 @@ function fcCommissionArr(p){
   var series=SMPLPipeline.computeArrSeries(ALL_P,getCloseMonth(),{nb:lv.nb,exp:lv.exp,churn:lv.churn,ren_adj:lv.ren_adj},SRC);
   return series&&series.byPeriod?series.byPeriod[p]:null;
 }
-/** Forecast deferred commissions from the close and this engine's bookings. Blank when the close cohorts do not equal the close. */
+function fcCommissionRate(kind){
+  var inp=fcCommissionInputs();
+  if(inp&&inp.rates&&inp.rates[kind]&&inp.rates[kind].rate!=null) return Number(inp.rates[kind].rate);
+  var plans=(inp&&inp.plans)||[];
+  var plan=plans.find(function(pl){ return pl.opportunity_type===kind; });
+  return plan&&plan.base_commission_rate!=null?Number(plan.base_commission_rate):null;
+}
+/** Forecast deferred commissions open on the close GL and roll this forecast's bookings. */
 function fcForecastCommissionRoll(){
   if(_fcCommissionRoll) return _fcCommissionRoll;
   var inp=fcCommissionInputs();
   var closeDc=fcCloseDeferredCommissions();
   var opening=inp&&inp.opening?inp.opening:null;
-  var schedule=opening&&opening.balance!=null?Number(opening.balance):null;
-  var gap=(closeDc!=null&&schedule!=null)?closeDc-schedule:null;
   var missing=(inp&&inp.missing)||[];
-  var tied=closeDc!=null&&schedule!=null&&Math.abs(gap)<1&&!missing.length;
-  var out={tied:tied, close:closeDc, schedule:schedule, gap:gap, missing:missing, months:{}};
-  if(!tied){ _fcCommissionRoll=out; return out; }
-  var rate=function(k){ return inp.rates&&inp.rates[k]&&inp.rates[k].rate!=null?Number(inp.rates[k].rate):null; };
-  var nbRate=rate('new_business'), expRate=rate('expansion');
+  var ready=closeDc!=null&&opening&&opening.complete&&Array.isArray(opening.runoff);
+  var out={ready:ready, tied:ready, close:closeDc, missing:missing, months:{}};
+  if(!ready){ _fcCommissionRoll=out; return out; }
+  var nbRate=fcCommissionRate('new_business'), expRate=fcCommissionRate('expansion'), renRate=fcCommissionRate('renewal');
   var plans=inp.plans||[];
   var nbPlan=plans.find(function(pl){ return pl.opportunity_type==='new_business'; })||{};
   var expPlan=plans.find(function(pl){ return pl.opportunity_type==='expansion'; })||{};
   if(nbRate==null||expRate==null||!nbPlan.amortization_months||!expPlan.amortization_months){
-    out.tied=false; out.missing=missing.concat(['commission rates or amortization months are not loaded']);
+    out.ready=false; out.tied=false; out.missing=missing.concat(['commission rates or amortization months are not loaded']);
     _fcCommissionRoll=out; return out;
   }
   var runoff={};
@@ -1061,6 +1065,7 @@ function fcForecastCommissionRoll(){
     if(!arr||arr.arr_nb==null||arr.arr_exp==null){ out.months[p]=null; return; }
     var nb=Number(arr.arr_nb)*nbRate;
     var exp=Number(arr.arr_exp)*expRate;
+    var ren=(renRate!=null&&arr.arr_bop!=null)?Number(arr.arr_bop)*renRate:0;
     var capitalized=(nbPlan.capitalize===false?0:nb)+(expPlan.capitalize===false?0:exp);
     if(nbPlan.capitalize!==false) cohorts.push({start:idx, amount:nb, months:Number(nbPlan.amortization_months)});
     if(expPlan.capitalize!==false) cohorts.push({start:idx, amount:exp, months:Number(expPlan.amortization_months)});
@@ -1078,11 +1083,49 @@ function fcForecastCommissionRoll(){
     current=Math.min(dc, later+current);
     out.months[p]={
       beginning:beg, ending:dc, current:current, noncurrent:dc-current,
-      capitalized:capitalized, amort:amort, paid:nb+exp, expense:amort,
+      capitalized:capitalized, amort:amort, paid:nb+exp+ren, expense:amort+ren,
       change:beg-dc
     };
   });
   _fcCommissionRoll=out;
+  return out;
+}
+function fcCommissionExpenseDelta(p){
+  var roll=fcForecastCommissionRoll();
+  var month=roll&&roll.months?roll.months[p]:null;
+  var loaded=fcCommissionExpense(p);
+  if(!month||month.expense==null||loaded==null) return 0;
+  return month.expense-loaded;
+}
+function fcApplyCommissionIS(p, is){
+  if(!is||!isForecastPeriod(p)) return is;
+  var saved=typeof fcScreenStmt==='function'?fcScreenStmt(p,'is'):null;
+  if(saved) return is;
+  var d=fcCommissionExpenseDelta(p);
+  if(!d) return is;
+  var out=Object.assign({},is);
+  var add=function(k,v){ if(out[k]!=null) out[k]=Number(out[k])+v; };
+  add('sm',d);
+  add('total_opex',d);
+  ['ebitda','op_income','pretax','net_income','ni'].forEach(function(k){ add(k,-d); });
+  return out;
+}
+function fcApplyCommissionCFS(p, cfs){
+  if(!cfs||!isForecastPeriod(p)) return cfs;
+  var saved=typeof fcScreenStmt==='function'?fcScreenStmt(p,'cfs'):null;
+  if(saved) return cfs;
+  var roll=fcForecastCommissionRoll();
+  var month=roll&&roll.months?roll.months[p]:null;
+  if(!month) return cfs;
+  var out=Object.assign({},cfs);
+  var dNi=-fcCommissionExpenseDelta(p);
+  var oldDc=out.chg_dc!=null?Number(out.chg_dc):0;
+  var dDc=month.change-oldDc;
+  if(out.ni!=null) out.ni=Number(out.ni)+dNi;
+  out.chg_dc=month.change;
+  if(out.cfo!=null) out.cfo=Number(out.cfo)+dNi+dDc;
+  if(out.net_change!=null) out.net_change=Number(out.net_change)+dNi+dDc;
+  if(out.end_cash!=null) out.end_cash=Number(out.end_cash)+dNi+dDc;
   return out;
 }
 function fcApplyCommissionBS(p, bs){
@@ -1098,17 +1141,19 @@ function fcApplyCommissionBS(p, bs){
     out.deferred_commissions_current=null;
     out.deferred_commissions_noncurrent=null;
     if(out.total_assets!=null) out.total_assets=Number(out.total_assets)-old;
-    if(out.equity!=null) out.equity=Number(out.equity)-old;
-    if(out.total_le!=null) out.total_le=Number(out.total_le)-old;
     return out;
   }
   var next=month.current+month.noncurrent;
-  var delta=next-old;
+  var dNi=-fcCommissionExpenseDelta(p);
+  var cfs=typeof getDisplayCFS==='function'?getDisplayCFS(p):null;
+  var oldCash=out.cash!=null?Number(out.cash):null;
+  if(cfs&&cfs.end_cash!=null) out.cash=Number(cfs.end_cash);
+  var dCash=(oldCash!=null&&out.cash!=null)?Number(out.cash)-oldCash:0;
   out.deferred_commissions_current=month.current;
   out.deferred_commissions_noncurrent=month.noncurrent;
-  if(out.total_assets!=null) out.total_assets=Number(out.total_assets)+delta;
-  if(out.equity!=null) out.equity=Number(out.equity)+delta;
-  if(out.total_le!=null) out.total_le=Number(out.total_le)+delta;
+  if(out.total_assets!=null) out.total_assets=Number(out.total_assets)+(next-old)+dCash;
+  if(out.equity!=null) out.equity=Number(out.equity)+dNi;
+  if(out.total_le!=null) out.total_le=Number(out.total_le)+dNi;
   return out;
 }
 
@@ -1185,12 +1230,12 @@ function getCfsChain(){
 function getDisplayCFS(p){
   if(fcOpenDraftRow(p,'cfs')){
     var draftChain=getCfsChain();
-    if(draftChain[p]) return draftChain[p];
+    if(draftChain[p]) return fcApplyCommissionCFS(p, draftChain[p]);
   }
   var savedCfs=fcScreenStmt(p,'cfs');
   if(savedCfs) return savedCfs;
   var chain=getCfsChain();
-  if(chain[p]) return chain[p];
+  if(chain[p]) return fcApplyCommissionCFS(p, chain[p]);
   if(isForecastPeriod(p)) return null;
   return getOutlookCFS(p);
 }
@@ -7905,9 +7950,9 @@ function renderBS(area){
         </div>
         <div class="slide-sub">${(function(){
           var roll=fcForecastCommissionRoll();
-          if(roll&&roll.tied) return 'Forecast months open on the close deferred commissions and roll this forecast\\'s bookings. Ending deferred commissions are the balance sheet lines.';
-          var gap=roll&&roll.gap!=null?fM(roll.gap):'not loaded';
-          return 'Forecast deferred commissions stay blank. The close deferred commissions do not equal the commission schedule. Difference '+gap+'.';
+          if(roll&&roll.ready) return 'Closed months are the GL. Forecast months open on the close deferred commissions and roll this forecast\\'s bookings. Ending deferred commissions are the balance sheet lines.';
+          var miss=(roll&&roll.missing&&roll.missing.length)?roll.missing[0]:'commission payouts or plan rates are not loaded';
+          return 'Forecast deferred commissions stay blank. '+miss+'.';
         })()}</div>
         ${buildStmtTable(allP,cfg,[
           {type:'sec',lbl:'Deferred commissions'},

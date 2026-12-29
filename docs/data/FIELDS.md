@@ -27,7 +27,7 @@ Principles: [../PRINCIPLES.md](../PRINCIPLES.md). Map: [DATA_MAP.md](./DATA_MAP.
 | GL | `gl_actuals.account_number` / `amount` / `period` / `department` | Booked activity | Loaded GL |
 | Tax | `7200` Tax Expense | Income tax as booked | DW only — Jan–Jun hole possible |
 | Marketing spend | `6300`–`6340` | Program spend | GL only |
-| Commissions (GL intent) | `6200` amort; `6210` expensed; `1250`/`1550` deferred asset | ASC 340-40 presentation | DW schedules/roll-forward/GL — verify Completeness in OPEN_ITEMS |
+| Commissions (GL intent) | `6200` amort; `6210` expensed; `1250`/`1550` deferred asset | ASC 340-40 presentation | Closed months are the GL. Plans and payouts support the forecast roll. |
 | Cash bridge | Named cash-out lines + `bridge_check` / residual | GL-led bridge | Compile schedules; residual ≠ Other-operating plug |
 | Commentary | other-accounts remainder | Sum of unnamed parts | Computed from evidence that foots — not a plug field in DW |
 | ARR | Waterfall ending / movements | Subscription ARR story | ARR history / waterfall tables |
