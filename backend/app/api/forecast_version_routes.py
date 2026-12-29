@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.schemas.forecast_version import ForecastDraftCreate, ForecastPromoteResponse, ForecastVersionOut
 from app.services.forecast_export_book import load_forecast_export_book
+from app.services.forecast_version_gl import forecast_gl_book
 from app.services.forecast_version_service import (
     approve_forecast_version,
     delete_forecast_version,
@@ -44,6 +45,18 @@ def get_forecast_export_book(
         raise HTTPException(status_code=400, detail="as_of must be YYYY-MM")
     tables = load_forecast_export_book(db, organization_id, as_of)
     return {"as_of": as_of, "tables": tables}
+
+
+@forecast_versions_router.get("/gl-book")
+def get_forecast_gl_book(
+    organization_id: uuid.UUID,
+    as_of: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Live Forecast GL department and account rows. A selected copy does not replace this book."""
+    if not re.fullmatch(r"\d{4}-\d{2}", as_of or ""):
+        raise HTTPException(status_code=400, detail="as_of must be YYYY-MM")
+    return {"as_of": as_of, **forecast_gl_book(db, organization_id, as_of)}
 
 
 @forecast_versions_router.post("/draft", response_model=ForecastVersionOut)

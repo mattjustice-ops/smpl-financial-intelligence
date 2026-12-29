@@ -13,8 +13,10 @@ def test_statements_stay_with_the_engine() -> None:
     assert not is_export_table("forecast_mrr_waterfall")
     assert not is_export_table("forecast_cash_flow_bridge")
     assert not is_export_table("forecast_marketing_pipeline")
+    assert not is_export_table("forecast_gl_detail")
     assert "forecast_income_statement" in ENGINE_OWNED
     assert "forecast_marketing_pipeline" in ENGINE_OWNED
+    assert "forecast_gl_detail" in ENGINE_OWNED
 
 
 def test_detail_tables_are_exported() -> None:
@@ -24,7 +26,6 @@ def test_detail_tables_are_exported() -> None:
         "forecast_renewal_pipeline",
         "forecast_payroll_register",
         "forecast_invoice_billing_schedule",
-        "forecast_gl_detail",
         "forecast_customers",
     ):
         assert is_export_table(name)

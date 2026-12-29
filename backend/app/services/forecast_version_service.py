@@ -16,6 +16,7 @@ from app.models.organization import Organization
 from app.services.auth.service import AuthService
 from app.services.demo_csv.loader import PROMOTABLE_FORECAST_TABLES, promote_forecast_tables
 from app.services.forecast_waterfall_movements import normalize_forecast_waterfall_tables
+from app.services.forecast_version_gl import write_version_gl_detail
 from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger
 from app.services.organizations import get_organization_or_404
 from app.services.reporting.org_reporting_settings import resolve_org_reporting_window
@@ -199,8 +200,9 @@ def promote_forecast_version(
         balance_table="forecast_balance_sheet",
         cash_flow_table="forecast_cash_flow_statement",
     )
-    if posted:
-        loaded["gl_actuals"] = posted
+    detailed = write_version_gl_detail(db, organization_id, copy_name, tables_payload)
+    if posted or detailed:
+        loaded["gl_actuals"] = posted + detailed
 
     # Keep this copy beside every version already in reporting. Do not change the book in use.
     version.status = "final"
@@ -238,15 +240,17 @@ def approve_forecast_version(
         as_of_period=version.as_of_period,
         row_version=f"Forecast:{version.id}",
     )
+    copy_name = f"Forecast:{version.id}"
     post_engine_ledger(
         db,
         organization_id,
-        f"Forecast:{version.id}",
+        copy_name,
         tables_payload,
         income_table="forecast_income_statement",
         balance_table="forecast_balance_sheet",
         cash_flow_table="forecast_cash_flow_statement",
     )
+    write_version_gl_detail(db, organization_id, copy_name, tables_payload)
     version.approved_at = datetime.now(timezone.utc)
     db.add(version)
     db.commit()
