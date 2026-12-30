@@ -2,8 +2,10 @@
 
 - Policy: onboarding answers 7.14–7.20, read-only, with the Commission Policy Gate status and the
   readiness checks of those answers against the books.
-- Plans: each plan's opportunity type, capitalize flag, amortization months and base rate from the
-  versioned ``*_commission_plans`` tables.
+- Plans: each plan's opportunity type, capitalize flag, amortization months and base rate from the most
+  recently imported ``*_commission_plans`` file, with its import day and start month (``plan_schedule``).
+  The Forecast engine uses these rates.
+- Renewals: ARR up for renewal by month from ``forecast_renewal_pipeline``, the base for renewal commissions.
 - Rates: trailing 12 months of loaded commission payouts, payouts ÷ commission base, by opportunity type.
   A plan base rate is used only when that opportunity type has no loaded payout rate.
 - Opening layer: capitalized payouts through ``as_of``, amortized straight-line from the payout month
@@ -172,35 +174,87 @@ def _rows(db: Session, table: str, org_id: uuid.UUID) -> list[dict[str, Any]] | 
     return fetch_table_rows(db, table, org_id)
 
 
-def _plans(db: Session, org_id: uuid.UUID, missing: list[str]) -> dict[str, dict[str, Any]]:
-    for table in ("forecast_commission_plans", "actual_commission_plans"):
-        rows = _rows(db, table, org_id)
-        if not rows:
+PLAN_TABLES = ("forecast_commission_plans", "actual_commission_plans")
+PLAN_START_FIELDS = ("effective_date", "effective_from", "effective_start_date", "start_date")
+
+
+def _loaded_at(rows: list[dict[str, Any]]) -> str:
+    return max((str(r.get("created_at") or "") for r in rows), default="")
+
+
+def _current_plan_rows(db: Session, org_id: uuid.UUID) -> tuple[str | None, list[dict[str, Any]]]:
+    """The most recently imported comp plan file. An import replaces the earlier rows in its table."""
+    held = [(table, rows) for table in PLAN_TABLES if (rows := _rows(db, table, org_id))]
+    if not held:
+        return None, []
+    newest = max(_loaded_at(rows) for _, rows in held)
+    return next((table, rows) for table, rows in held if _loaded_at(rows) == newest)
+
+
+def plan_schedule(db: Session, org_id: uuid.UUID, missing: list[str]) -> list[dict[str, Any]]:
+    """Every row of the comp plan in use, with the month it starts and the day it was imported.
+
+    A file can carry the old and the new terms of one plan, told apart by the start date. A row with no
+    start date covers every open month.
+    """
+    table, rows = _current_plan_rows(db, org_id)
+    if table is None:
+        missing.append("No forecast_commission_plans or actual_commission_plans rows")
+        return []
+    out = []
+    for r in rows:
+        plan_id = str(r.get("plan_id") or "").strip()
+        if not plan_id:
             continue
-        plans = {}
-        for r in rows:
-            plan_id = str(r.get("plan_id") or "").strip()
-            if not plan_id:
-                continue
-            raw_type = str(r.get("eligible_opportunity_type") or "").strip().lower()
-            rate = _num(r.get("base_commission_rate"))
-            plans[plan_id] = {
-                "plan_id": plan_id,
-                "role": r.get("role"),
-                "opportunity_type": OPPORTUNITY_TYPES.get(raw_type),
-                "capitalize": _flag(r.get("capitalize")),
-                "amortization_months": _months(r.get("amortization_months")),
-                "payout_lag_months": _months(r.get("payout_lag_months")),
-                "capitalize_payroll_taxes": _flag(r.get("capitalize_payroll_taxes")),
-                "clawback_window_months": _months(r.get("clawback_window_months")),
-                "base_commission_rate": float(rate) if rate is not None else None,
-                "source_table": table,
-            }
-            if plans[plan_id]["opportunity_type"] is None:
-                missing.append(f"{table}: plan {plan_id} has no recognized eligible_opportunity_type ({raw_type or 'blank'})")
-        return plans
-    missing.append("No forecast_commission_plans or actual_commission_plans rows")
-    return {}
+        raw_type = str(r.get("eligible_opportunity_type") or "").strip().lower()
+        rate = _num(r.get("base_commission_rate"))
+        start = next((str(r[k]).strip() for k in PLAN_START_FIELDS if str(r.get(k) or "").strip()), None)
+        try:
+            effective_from = to_period(start) if start else None
+        except (TypeError, ValueError):
+            missing.append(f"{table}: plan {plan_id} start date {start} is not a date; the row is not used")
+            continue
+        out.append({
+            "plan_id": plan_id,
+            "role": r.get("role"),
+            "opportunity_type": OPPORTUNITY_TYPES.get(raw_type),
+            "capitalize": _flag(r.get("capitalize")),
+            "amortization_months": _months(r.get("amortization_months")),
+            "payout_lag_months": _months(r.get("payout_lag_months")),
+            "capitalize_payroll_taxes": _flag(r.get("capitalize_payroll_taxes")),
+            "clawback_window_months": _months(r.get("clawback_window_months")),
+            "base_commission_rate": float(rate) if rate is not None else None,
+            "source_table": table,
+            "effective_from": effective_from,
+            "loaded_at": str(r.get("created_at"))[:10] if r.get("created_at") else None,
+        })
+        if out[-1]["opportunity_type"] is None:
+            missing.append(f"{table}: plan {plan_id} has no recognized eligible_opportunity_type ({raw_type or 'blank'})")
+    return out
+
+
+def _plans(schedule: list[dict[str, Any]], as_of: str) -> dict[str, dict[str, Any]]:
+    """Each plan's terms in force at ``as_of``; a plan that starts later keeps its first terms."""
+    plans: dict[str, dict[str, Any]] = {}
+    for row in sorted(schedule, key=lambda r: r["effective_from"] or ""):
+        if row["plan_id"] not in plans or (row["effective_from"] or "") <= as_of:
+            plans[row["plan_id"]] = row
+    return plans
+
+
+def renewing_arr(db: Session, org_id: uuid.UUID, as_of: str) -> dict[str, dict[str, float]]:
+    """ARR up for renewal in each month after ``as_of``, and the same weighted by renewal probability."""
+    out: dict[str, dict[str, Decimal]] = {}
+    for r in _rows(db, "forecast_renewal_pipeline", org_id) or []:
+        when = r.get("renewal_period") or r.get("renewal_due_date")
+        arr, chance = _num(r.get("renewal_arr")), _num(r.get("renewal_probability"))
+        if not when or arr is None or chance is None or to_period(str(when)) <= as_of:
+            continue
+        month = out.setdefault(to_period(str(when)), {"arr": ZERO, "weighted": ZERO, "count": ZERO})
+        month["arr"] += arr
+        month["weighted"] += arr * (chance / 100 if chance > 1 else chance)
+        month["count"] += 1
+    return {p: {k: float(v) for k, v in m.items()} for p, m in sorted(out.items())}
 
 
 def _payout_rows(
@@ -733,7 +787,8 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
     from app.services.readiness.sales_plan_inputs import sales_plan
     from app.services.readiness.sales_team_inputs import sales_team
 
-    plans = _plans(db, org.id, missing)
+    schedule = plan_schedule(db, org.id, missing)
+    plans = _plans(schedule, as_of)
     returns = _returns(db, org.id, answers, plans, as_of, missing)
     clawback_rows = _rows(db, "actual_commission_clawbacks", org.id)
     if clawback_rows is not None:
@@ -860,6 +915,8 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
         "as_of": as_of,
         "policy": policy,
         "plans": list(plans.values()),
+        "plan_schedule": schedule,
+        "renewals": renewing_arr(db, org.id, as_of),
         "trailing": {"start": trailing[0], "end": trailing[-1]},
         "rates": rates,
         "payroll_tax_rate": payroll_tax_rate,

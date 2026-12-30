@@ -549,3 +549,64 @@ def test_plan_inputs_take_clawed_back_commissions_off_the_opening_balance(no_ans
     assert opening["clawback_removals"] == 1
     assert opening["amortization_months"] == [60]
     assert sum(r["amortization"] for r in opening["runoff"]) == pytest.approx(506.70)
+
+
+def _plan_db(tables: dict[str, list[tuple]]):
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+
+    s = Session(create_engine("sqlite://"))
+    for table, rows in tables.items():
+        s.execute(text(f"create table {table} ({PLAN_COLS}, effective_date text, created_at text)"))
+        for plan, kind, rate, start, loaded in rows:
+            s.execute(text(f"insert into {table} values (:o, :p, 'r', :k, 'Y', '60', '0', 'N', :r, :s, :l)"),
+                      {"o": ORG, "p": plan, "k": kind, "r": rate, "s": start, "l": loaded})
+    return s
+
+
+def test_the_most_recently_imported_plan_is_used() -> None:
+    from app.services.readiness.commission_plan_inputs import plan_schedule
+
+    older, newer = "2026-06-16 09:00:00", "2026-11-02 09:00:00"
+    forecast = [("PLAN-AE-NEW", "New Business", "0.10", None, older)]
+    actual = [("PLAN-AE-NEW", "New Business", "0.12", None, newer)]
+    rows = plan_schedule(_plan_db({"forecast_commission_plans": forecast, "actual_commission_plans": actual}), uuid.UUID(ORG), [])
+    assert [(r["base_commission_rate"], r["loaded_at"], r["source_table"]) for r in rows] == [
+        (0.12, "2026-11-02", "actual_commission_plans")]
+    # Imported together: the forecast file.
+    same = [("PLAN-AE-NEW", "New Business", "0.12", None, older)]
+    rows = plan_schedule(_plan_db({"forecast_commission_plans": forecast, "actual_commission_plans": same}), uuid.UUID(ORG), [])
+    assert rows[0]["source_table"] == "forecast_commission_plans"
+
+
+def test_a_plan_keeps_its_old_and_new_terms_by_start_date() -> None:
+    from app.services.readiness.commission_plan_inputs import _plans, plan_schedule
+
+    loaded = "2026-11-02 09:00:00"
+    missing: list[str] = []
+    rows = plan_schedule(_plan_db({"forecast_commission_plans": [
+        ("PLAN-AE-NEW", "New Business", "0.10", None, loaded),
+        ("PLAN-AE-NEW", "New Business", "0.12", "2027-01-01", loaded),
+        ("PLAN-AM-EXP", "Expansion", "0.06", "soon", loaded),
+    ]}), uuid.UUID(ORG), missing)
+    assert [(r["base_commission_rate"], r["effective_from"]) for r in rows] == [(0.10, None), (0.12, "2027-01")]
+    assert _plans(rows, "2026-09")["PLAN-AE-NEW"]["base_commission_rate"] == 0.10
+    assert _plans(rows, "2027-02")["PLAN-AE-NEW"]["base_commission_rate"] == 0.12
+    assert missing == ["forecast_commission_plans: plan PLAN-AM-EXP start date soon is not a date; the row is not used"]
+
+
+def test_renewing_arr_is_weighted_by_month_after_the_close() -> None:
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+
+    from app.services.readiness.commission_plan_inputs import renewing_arr
+
+    s = Session(create_engine("sqlite://"))
+    assert renewing_arr(s, uuid.UUID(ORG), "2026-09") == {}
+    s.execute(text("create table forecast_renewal_pipeline (organization_id text, renewal_period text, "
+                   "renewal_arr text, renewal_probability text)"))
+    for period, arr, chance in (("2026-09", "999", "0.9"), ("2026-10", "1000", "0.9"), ("2026-10", "500", "80"),
+                                ("2026-11", "200", None)):
+        s.execute(text("insert into forecast_renewal_pipeline values (:o, :p, :a, :c)"),
+                  {"o": ORG, "p": period, "a": arr, "c": chance})
+    assert renewing_arr(s, uuid.UUID(ORG), "2026-09") == {"2026-10": {"arr": 1500.0, "weighted": 1300.0, "count": 2.0}}
