@@ -890,6 +890,8 @@ function fcDefaultArrSeries(){
  * Forecast months bill the book monthly (beginning ARR ÷ 12, plus new business ÷ 12).
  * Deferred opens at the close-month balance and rolls with ending ARR.
  * Subscription = beginning deferred + billings − ending deferred.
+ * An ARR change made here moves subscription by the change in ending ARR ÷ 12, and is billed: the customers who
+ * stay or grow pay for it. Without that billing, less churn raised deferred and lowered revenue.
  */
 var _fcRevBridge=null;
 function fcRevenueBridge(){
@@ -905,6 +907,8 @@ function fcRevenueBridge(){
   }
   var prevEop=closeArr.arr_eop!=null?Number(closeArr.arr_eop):null;
   var out={};
+  var loaded=fcDefaultArrSeries();
+  var loadedDr=deferred, loadedPrev=loaded[close]&&loaded[close].arr_eop!=null?Number(loaded[close].arr_eop):prevEop;
   ALL_P.forEach(function(p){
     var a=series[p]||{};
     var bop=a.arr_bop!=null?Number(a.arr_bop):null;
@@ -916,6 +920,7 @@ function fcRevenueBridge(){
     }
     var billingsRecurring=(bop||0)/12;
     var billingsNb=nb/12;
+    var billingsChange=0;
     var billings=billingsRecurring+billingsNb;
     var begDR=deferred;
     var endDR=null;
@@ -926,9 +931,21 @@ function fcRevenueBridge(){
       chg=endDR-begDR;
       sub=begDR+billings-endDR;
       deferred=endDR;
+      var l=loaded[p];
+      if(l&&l.arr_eop!=null&&loadedPrev){
+        var loadedEnd=loadedDr*(Number(l.arr_eop)/loadedPrev);
+        var loadedSub=loadedDr+(Number(l.arr_bop)||0)/12+(Number(l.arr_nb)||0)/12-loadedEnd;
+        var moved=loadedSub+((eop||0)-Number(l.arr_eop))/12;
+        billingsChange=moved-sub;
+        if(Math.abs(billingsChange)<0.5) billingsChange=0;
+        sub+=billingsChange;
+        billings+=billingsChange;
+        loadedDr=loadedEnd;
+        loadedPrev=Number(l.arr_eop);
+      }
     }
     if(eop!=null) prevEop=eop;
-    out[p]={open:true,bopArr:bop,eopArr:eop,nb:nb,billingsRecurring:billingsRecurring,billingsNb:billingsNb,billings:billings,begDR:begDR,endDR:endDR,chg_dr:chg,sub:sub};
+    out[p]={open:true,bopArr:bop,eopArr:eop,nb:nb,billingsRecurring:billingsRecurring,billingsNb:billingsNb,billingsChange:billingsChange,billings:billings,begDR:begDR,endDR:endDR,chg_dr:chg,sub:sub};
   });
   _fcRevBridge=out;
   return out;
@@ -6429,6 +6446,7 @@ function fcArrRevenueBridgeHtml(allP, cfg){
     {type:'sec',lbl:'Billings — forecast months · monthly (beginning ARR ÷ 12, plus new business ÷ 12)'},
     {lbl:'Recurring billings',key:'billingsRecurring',indent:true,fy:'sum'},
     {lbl:'+ New business billings',key:'billingsNb',indent:true,fy:'sum'},
+    ...(openPs.some(function(p){ return pick(p,'billingsChange'); })?[{lbl:'+ Billings on the ARR you changed',key:'billingsChange',indent:true,fy:'sum'}]:[]),
     {lbl:'Total billings',key:'billings',type:'tot',fy:'sum'},
     {type:'sec',lbl:'Deferred revenue — forecast months · opens at the '+getCloseMoLabel()+' close and rolls with ARR'},
     {lbl:'Beginning deferred',key:'begDR',indent:true,fy:'firstOpen'},
