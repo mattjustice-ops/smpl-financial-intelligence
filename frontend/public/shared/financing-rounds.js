@@ -170,9 +170,9 @@
   }
 
   /**
-   * Full-year sources and uses. Closed months keep the actual bridge.
-   * Open months roll from the close, with the floor plug removed.
-   * Funded months add the confirmed round. Runway uses operating burn and ignores the wire.
+   * Full-year sources and uses. Every month is the GL cash walk, and ending cash is the statement balance.
+   * A confirmed round adds its own cash to the open months. Runway uses operating burn and ignores the wire.
+   * A month with no ending balance rolls from the month before it. The floor plug is never cash.
    */
   function directWalk(opts) {
     opts = opts || {};
@@ -186,6 +186,7 @@
     function roll(useRound) {
       var months = [];
       var prevEnd = null;
+      var roundCash = 0;
       periods.forEach(function (p) {
         var closed = !!(close && p <= close);
         var src = closed ? actual[p] : forecast[p];
@@ -217,7 +218,15 @@
         var fx = useRound && fundedFx[p] ? fundedFx[p] : blankEffect();
         base.beginning = prevEnd;
         base.interest = cents(base.interest + fx.interest);
-        base.financing = cents(fx.financing);
+        base.financing = cents((src && src.financing != null ? Number(src.financing) || 0 : 0) + fx.financing);
+        roundCash = cents(roundCash + fx.financing - fx.interest);
+        if (src && src.ending_cash != null) {
+          if (base.beginning == null && src.beginning_cash != null) base.beginning = Number(src.beginning_cash);
+          base.ending = cents(Number(src.ending_cash) + roundCash);
+          months.push(base);
+          prevEnd = base.ending;
+          return;
+        }
         if (base.beginning == null || !src) {
           months.push(base);
           prevEnd = null;

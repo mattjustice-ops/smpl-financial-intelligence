@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
-from app.services.dashboard.query_utils import fetch_scenario_rows, str_any, value_any
+from app.services.dashboard.query_utils import fetch_scenario_rows, scenario_periods, str_any, value_any
 from app.services.dashboard.schemas import WaterfallAttributionRow
 from app.services.mrr.bucket_columns import (
     CLOSED_WON_NEW_BUSINESS,
@@ -186,44 +186,51 @@ def deferred_revenue_attribution_view(db: Session, organization_id: uuid.UUID, *
     return rows
 
 
-def _cash_out(raw: dict, *keys: str) -> Decimal:
-    """A positive file amount is cash paid out. A negative amount is cash in.
-
-    Budget tax is negative in months with a tax benefit. Absolute value counts
-    that benefit as cash leaving, so the bridge misses by twice the benefit.
-    """
-    return -value_any(raw, *keys)
+# Waterfall row name for each GL walk line, and its sign as cash.
+CASH_WALK_TYPES: tuple[tuple[str, str, int], ...] = (
+    ("beginning_cash", "beginning_cash", 1),
+    ("cash_collections", "collections", 1),
+    ("payroll_cash_out", "payroll", -1),
+    ("commission_cash_out", "commission", -1),
+    ("vendor_cash_out", "vendor", -1),
+    ("tax_cash_out", "tax", -1),
+    ("interest_cash_out", "interest", -1),
+    ("other_operating_cash_out", "other_operating", -1),
+    ("capex", "capex", -1),
+    ("financing", "financing", 1),
+    ("ending_cash", "ending_cash", 1),
+)
 
 
 def cash_flow_attribution_view(db: Session, organization_id: uuid.UUID, **params) -> list[WaterfallAttributionRow]:
+    """The GL cash walk as waterfall rows. A walk line is cash out when positive, so a tax benefit adds cash."""
+    from app.services.reporting.cash_walk_gl import gl_cash_walk
+
+    wanted = set(
+        scenario_periods(
+            params["scenario"],
+            params["start_period"],
+            params["end_period"],
+            as_of_period=params.get("as_of_period"),
+        )
+    )
     rows: list[WaterfallAttributionRow] = []
-    for scenario, period, table_name, raw in fetch_scenario_rows(db, organization_id, suffix="cash_flow_bridge", **params):
-        metrics = {
-            "beginning_cash": value_any(raw, "beginning_cash"),
-            "cash_collections": value_any(raw, "cash_collections_from_invoices", "cash_collections", "collections"),
-            "payroll_cash_out": _cash_out(raw, "payroll_cash_out"),
-            "commission_cash_out": _cash_out(raw, "commission_cash_out"),
-            "vendor_cash_out": _cash_out(raw, "vendor_cash_out_n30", "vendor_cash_out"),
-            "tax_cash_out": _cash_out(raw, "tax_cash_out"),
-            # Interest and other operating cash are part of ending cash. Leaving
-            # them unmapped reported a break equal to those two lines.
-            "interest_cash_out": _cash_out(raw, "interest_cash_out"),
-            "other_operating_cash_out": _cash_out(raw, "other_operating_cash_out"),
-            "capex": _cash_out(raw, "capex", "capital_expenditures"),
-            "financing": value_any(raw, "financing_to_maintain_cash_floor", "financing", "debt_issuance_repayment"),
-            "ending_cash": value_any(raw, "ending_cash"),
-        }
-        for waterfall_type, amount in metrics.items():
-            rows.append(
-                WaterfallAttributionRow(
-                    organization_id=str(organization_id),
-                    scenario=scenario,
-                    period=period,
-                    waterfall_type=waterfall_type,
-                    amount=amount,
-                    cash_impact=amount,
-                    source_table=table_name,
-                    raw={k: str(v) for k, v in raw.items() if v is not None},
+    for scenario in sorted({item[0] for item in wanted}):
+        for period, walk in gl_cash_walk(db, organization_id, scenario).items():
+            if (scenario, period) not in wanted:
+                continue
+            for waterfall_type, line, sign in CASH_WALK_TYPES:
+                amount = sign * Decimal(str(walk[line]))
+                rows.append(
+                    WaterfallAttributionRow(
+                        organization_id=str(organization_id),
+                        scenario=scenario,
+                        period=period,
+                        waterfall_type=waterfall_type,
+                        amount=amount,
+                        cash_impact=amount,
+                        source_table="gl_actuals",
+                        raw={k: str(v) for k, v in walk.items()},
+                    )
                 )
-            )
     return rows

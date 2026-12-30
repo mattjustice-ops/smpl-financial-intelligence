@@ -50,7 +50,7 @@ const walk = fin.directWalk({
   floor: 10000000,
   actual: { "2026-06": { beginning_cash: 32000000, ending_cash: 30000000, collections: 100, payroll: 50, cash_floor: 10000000 } },
   forecast: {
-    "2026-07": { collections: 1000000, payroll: 4000000, commission: 0, vendor: 0, tax: 0, interest: 0, other_operating: 0, capex: 0, financing: 9000000 },
+    "2026-07": { collections: 1000000, payroll: 4000000, commission: 0, vendor: 0, tax: 0, interest: 0, other_operating: 0, capex: 0, financing_to_maintain_cash_floor: 9000000 },
     "2026-08": { collections: 1000000, payroll: 4000000, commission: 0, vendor: 0, tax: 0, interest: 0, other_operating: 0, capex: 0, financing: 0 },
     "2026-09": { collections: 1000000, payroll: 4000000, commission: 0, vendor: 0, tax: 0, interest: 0, other_operating: 0, capex: 0, financing: 0 },
   },

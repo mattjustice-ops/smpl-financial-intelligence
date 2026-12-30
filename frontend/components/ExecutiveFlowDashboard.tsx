@@ -322,6 +322,8 @@ const CASH_DRILLDOWN_TYPES = new Set([
   "commission_cash_out",
   "vendor_cash_out",
   "tax_cash_out",
+  "interest_cash_out",
+  "other_operating_cash_out",
   "capex",
   "financing",
 ]);

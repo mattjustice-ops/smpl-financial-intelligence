@@ -14,6 +14,7 @@ from decimal import Decimal
 from app.services.dashboard.waterfall_attribution_service import (
     cash_flow_attribution_view,
 )
+from app.services.reporting.cash_walk_gl import WALK_LINES, walk_net
 from app.services.financial_statements.financial_statement_mapper import (
     BALANCE_SHEET_LINES,
 )
@@ -21,104 +22,52 @@ from app.services.financial_statements.financial_statement_service import (
     ensure_balance_formulas,
 )
 
-# Every bridge column that moves cash, and so must reach the tie-out.
-BRIDGE_FLOW_COLUMNS = (
-    "cash_collections_from_invoices",
-    "payroll_cash_out",
-    "commission_cash_out",
-    "vendor_cash_out_n30",
-    "tax_cash_out",
-    "interest_cash_out",
-    "other_operating_cash_out",
-    "capex",
-    "financing_to_maintain_cash_floor",
-)
-
-
-def _bridge_row() -> dict[str, str]:
-    """A bridge month that foots exactly, with every outflow line populated."""
-    return {
-        "period": "2026-06",
-        "beginning_cash": "29497900.00",
-        "cash_collections_from_invoices": "7128500.00",
-        "payroll_cash_out": "2474700.00",
-        "commission_cash_out": "199900.00",
-        "vendor_cash_out_n30": "3662500.00",
-        "tax_cash_out": "102200.00",
-        "interest_cash_out": "40000.00",
-        "other_operating_cash_out": "250000.00",
-        "capex": "147000.00",
-        "financing_to_maintain_cash_floor": "0.00",
-        # 29,497,900 + 7,128,500 - 6,729,300 - 147,000 = 29,750,100
-        "ending_cash": "29750100.00",
+def _walk_row(**changes: float) -> dict[str, float]:
+    """A cash walk month that foots exactly, with every line populated."""
+    row = {
+        "collections": 7128500.0,
+        "payroll": 2474700.0,
+        "commission": 199900.0,
+        "vendor": 3662500.0,
+        "tax": 102200.0,
+        "interest": 40000.0,
+        "other_operating": 250000.0,
+        "capex": 147000.0,
+        "financing": 5000.0,
+        **changes,
     }
+    return {"beginning_cash": 29497900.0, **row, "ending_cash": 29497900.0 + walk_net(row)}
 
 
-def test_every_bridge_flow_column_reaches_the_waterfall(monkeypatch) -> None:
-    """No cash-moving column may be silently dropped on the way to the tie-out.
+def _amounts(monkeypatch, scenario: str, period: str, row: dict[str, float]) -> dict[str, Decimal]:
+    monkeypatch.setattr("app.services.reporting.cash_walk_gl.gl_cash_walk", lambda *a, **k: {period: row})
+    rows = cash_flow_attribution_view(
+        None, "00000000-0000-0000-0000-000000000001", scenario=scenario, start_period=period, end_period=period
+    )
+    assert {r.source_table for r in rows} == {"gl_actuals"}
+    return {r.waterfall_type: Decimal(str(r.amount)) for r in rows}
 
-    interest_cash_out and other_operating_cash_out were never mapped, so the
-    tie-out summed eight of ten flows while ending_cash reflected all ten.
+
+def test_every_walk_line_reaches_the_waterfall(monkeypatch) -> None:
+    """No cash line may be dropped on the way to the tie-out.
+
+    Interest and other operating were once never mapped, so the tie-out summed
+    eight of ten flows while ending cash reflected all ten.
     """
-    row = _bridge_row()
-
-    monkeypatch.setattr(
-        "app.services.dashboard.waterfall_attribution_service.fetch_scenario_rows",
-        lambda *a, **k: [("Actual", "2026-06", "actual_cash_flow_bridge", row)],
-    )
-
-    rows = cash_flow_attribution_view(None, "00000000-0000-0000-0000-000000000001")
-    amounts = {r.waterfall_type: Decimal(str(r.amount)) for r in rows}
-
-    beginning = amounts.pop("beginning_cash")
-    ending = amounts.pop("ending_cash")
-
-    assert beginning + sum(amounts.values()) == ending, (
-        "bridge flows must foot to ending_cash; a missing mapping reports a "
-        f"break on data that ties. got flows={sorted(amounts)}"
-    )
-
-    total_populated = sum(
-        Decimal(row[c]) for c in BRIDGE_FLOW_COLUMNS if Decimal(row[c]) != 0
-    )
-    total_mapped = sum(abs(v) for v in amounts.values())
-    assert total_mapped == total_populated, (
-        "every populated flow column must appear in the waterfall"
-    )
+    row = _walk_row()
+    amounts = _amounts(monkeypatch, "Actual", "2026-06", row)
+    beginning, ending = amounts.pop("beginning_cash"), amounts.pop("ending_cash")
+    assert beginning + sum(amounts.values()) == ending
+    assert len(amounts) == len(WALK_LINES)
+    assert sum(abs(v) for v in amounts.values()) == sum(Decimal(str(row[line])) for line in WALK_LINES)
 
 
 def test_a_tax_benefit_adds_cash(monkeypatch) -> None:
     """Budget January tax is negative. That cash comes in, and the ending already includes it."""
-    row = dict(_bridge_row())
-    row["tax_cash_out"] = "-67167.57"
-    outflows = (
-        "payroll_cash_out",
-        "commission_cash_out",
-        "vendor_cash_out_n30",
-        "tax_cash_out",
-        "interest_cash_out",
-        "other_operating_cash_out",
-        "capex",
-    )
-    ending = (
-        Decimal(row["beginning_cash"])
-        + Decimal(row["cash_collections_from_invoices"])
-        - sum((Decimal(row[key]) for key in outflows), Decimal("0"))
-        + Decimal(row["financing_to_maintain_cash_floor"])
-    )
-    row["ending_cash"] = format(ending, "f")
-
-    monkeypatch.setattr(
-        "app.services.dashboard.waterfall_attribution_service.fetch_scenario_rows",
-        lambda *a, **k: [("Budget", "2026-01", "budget_cash_flow_bridge", row)],
-    )
-
-    rows = cash_flow_attribution_view(None, "00000000-0000-0000-0000-000000000001")
-    amounts = {r.waterfall_type: Decimal(str(r.amount)) for r in rows}
-    beginning = amounts.pop("beginning_cash")
-    ending_cash = amounts.pop("ending_cash")
+    amounts = _amounts(monkeypatch, "Budget", "2026-01", _walk_row(tax=-67167.57))
+    beginning, ending = amounts.pop("beginning_cash"), amounts.pop("ending_cash")
     assert amounts["tax_cash_out"] == Decimal("67167.57")
-    assert beginning + sum(amounts.values()) == ending_cash
+    assert abs(beginning + sum(amounts.values()) - ending) < Decimal("0.01")
 
 
 def test_balance_check_is_zero_when_the_sheet_balances() -> None:
