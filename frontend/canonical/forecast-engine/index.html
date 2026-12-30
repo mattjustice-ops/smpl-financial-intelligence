@@ -10788,6 +10788,13 @@ function renderSens(area){
   },40);
 }
 
+/** SQLs, SALs and opportunities created on the base forecast file for one month and channel. Blank when the file has none. */
+function fcBaseFunnel(period, channel) {
+  const book = window.SMPL_FORECAST_GL_BOOK;
+  const month = book && book.funnel && book.funnel[period];
+  return (month && month[channel]) || {};
+}
+
 /** Open months only. Actual months stay in actual_marketing_pipeline. */
 function forecastMarketingPipelineRows(vid, orgId, asOf) {
   const n = v => (v == null || isNaN(v) ? null : v);
@@ -10796,11 +10803,16 @@ function forecastMarketingPipelineRows(vid, orgId, asOf) {
     const alloc = fcGtmAllocate(p);
     fcGtmMqlChannels().forEach(ch => {
       const slot = alloc.mqlChannels[ch.key] || {};
-      if (slot.mqls == null && slot.pipe == null && slot.won == null && slot.loadedSpend == null) return;
+      const base = fcBaseFunnel(p, ch.key);
+      if (slot.mqls == null && slot.pipe == null && slot.won == null && slot.loadedSpend == null
+        && base.sqls == null && base.opportunities_created == null) return;
       rows.push({
         forecast_version_id: vid, organization_id: orgId, version: 'Forecast', period: p, as_of_period: asOf,
         marketing_channel: ch.label,
         mqls: n(slot.mqls),
+        sqls: n(base.sqls),
+        sals: n(base.sals),
+        opportunities_created: n(base.opportunities_created),
         marketing_spend: n(slot.loadedSpend),
         pipeline_arr_created: n(slot.pipe),
         expected_closed_won_arr: n(slot.won),

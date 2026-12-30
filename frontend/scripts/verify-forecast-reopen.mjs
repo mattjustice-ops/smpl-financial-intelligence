@@ -100,6 +100,18 @@ const is = sandbox.getDisplayIS("2026-10");
 check("net income carries the commission change once", is.net_income === 692000 && is.sm === 108000);
 check("the commission change does not move tax", is.tax === 200000);
 
+// SQLs and opportunities created are saved with the version, from the base forecast file.
+vm.runInContext(["fcBaseFunnel", "forecastMarketingPipelineRows"].map(extract).join("\n"), Object.assign(sandbox, {
+  fcGtmMqlChannels: () => [{ key: "Direct", label: "Direct" }, { key: "Webinar", label: "Webinar" }],
+  fcGtmAllocate: () => ({ mqlChannels: { Direct: { mqls: 15, pipe: 262829, won: null, loadedSpend: 22258 }, Webinar: { mqls: 42 } } }),
+}));
+sandbox.window.SMPL_FORECAST_GL_BOOK.funnel = { "2026-10": { Direct: { sqls: 10, sals: 5, opportunities_created: 3 } } };
+const funnel = sandbox.forecastMarketingPipelineRows("V1", "org", "2026-09");
+const direct = funnel.find(r => r.period === "2026-10" && r.marketing_channel === "Direct");
+const webinar = funnel.find(r => r.period === "2026-10" && r.marketing_channel === "Webinar");
+check("a saved version keeps SQLs, SALs and opportunities created", direct.sqls === 10 && direct.sals === 5 && direct.opportunities_created === 3 && direct.mqls === 15);
+check("a channel the file has no SQLs for stays blank", webinar.sqls === null && webinar.opportunities_created === null);
+
 let failed = 0;
 for (const [label, ok] of checks) {
   console.log(ok ? "  ok   " : "  FAIL ", label);

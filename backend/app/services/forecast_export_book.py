@@ -106,6 +106,34 @@ def one_version_rows(rows: list[dict[str, Any]], version_id: str | None) -> list
     return own or [row for row in rows if not _stamp(row)]
 
 
+def _day(value: Any) -> str:
+    return str(_cell(value) or "")[:10]
+
+
+def with_snapshot_dates(rows: list[dict[str, Any]], uploaded: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Opportunities with the date their CRM snapshot was taken.
+
+    The file's own ``snapshot_date`` wins. Without one it is the day the file was imported. A version
+    saved before this field existed takes the day of the import it was copied from, and stays blank
+    when that import has since been replaced.
+    """
+    imported = {
+        (row.get("opportunity_id"), month_key(row.get("forecast_period") or row.get("period"))): row
+        for row in uploaded
+        if not _stamp(row)
+    }
+    out = []
+    for row in rows:
+        taken = _day(row.get("snapshot_date"))
+        if not taken:
+            source = imported.get((row.get("opportunity_id"), month_key(row.get("forecast_period") or row.get("period"))))
+            if source is not None:
+                day = _day(source.get("snapshot_date")) or _day(source.get("created_at"))
+                taken = day if day <= _day(row.get("created_at")) else ""
+        out.append({**{k: v for k, v in row.items() if k not in _OMIT_COLUMNS}, "snapshot_date": taken or None})
+    return out
+
+
 def _cell(value: Any) -> Any:
     if value is None:
         return None
@@ -164,7 +192,8 @@ def load_forecast_export_book(
         ]
         if "organization_id" not in columns:
             continue
-        keep = [col for col in columns if col not in _OMIT_COLUMNS]
+        deals = name == "forecast_opportunities"
+        keep = [col for col in columns if col not in _OMIT_COLUMNS or (deals and col == "created_at")]
         when = period_column(set(keep))
         selected = ", ".join(f'"{col}"' for col in keep)
         rows = db.execute(
@@ -177,7 +206,7 @@ def load_forecast_export_book(
             if when is not None and not row_is_open(item.get(when), as_of):
                 continue
             out.append(item)
-        out = one_version_rows(out, version_id)
+        out = with_snapshot_dates(one_version_rows(out, version_id), out) if deals else one_version_rows(out, version_id)
         if out:
             book[str(name)] = out
     return book

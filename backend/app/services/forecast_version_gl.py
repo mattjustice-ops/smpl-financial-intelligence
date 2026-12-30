@@ -117,6 +117,33 @@ def _book_rows(
     return [dict(row) for row in result.mappings()]
 
 
+def base_forecast_funnel(db: Session, organization_id: uuid.UUID, as_of: str) -> dict[str, dict[str, dict[str, float]]]:
+    """``{period: {channel: {sqls, sals, opportunities_created}}}`` on the base forecast file, for months after the close.
+
+    A loaded version's rows are left out: versions saved before these fields were kept have them blank.
+    """
+    if not table_exists(db, "forecast_marketing_pipeline"):
+        return {}
+    rows = db.execute(
+        text("select * from forecast_marketing_pipeline where cast(organization_id as text) = :org"),
+        {"org": str(organization_id)},
+    ).mappings()
+    out: dict[str, dict[str, dict[str, float]]] = {}
+    for row in rows:
+        period = str(row.get("period") or "")[:7]
+        channel = str(row.get("marketing_channel") or "").strip()
+        if period <= as_of or not channel or str(row.get("forecast_version_id") or "").strip():
+            continue
+        values = {
+            key: float(row[key])
+            for key in ("sqls", "sals", "opportunities_created")
+            if row.get(key) not in (None, "")
+        }
+        if values:
+            out.setdefault(period, {})[channel] = values
+    return out
+
+
 def forecast_gl_book(
     db: Session,
     organization_id: uuid.UUID,
@@ -160,6 +187,7 @@ def forecast_gl_book(
         "gl_rows": gl_rows,
         "close_balances": list(rolled.values()),
         "open_reqs": base_forecast_reqs(db, organization_id, as_of),
+        "funnel": base_forecast_funnel(db, organization_id, as_of),
     }
 
 
