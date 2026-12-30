@@ -71,7 +71,7 @@ check("a blank cell goes back to the base forecast", box.fcArrGoalCount() === 0)
 box.updateFcArrRemaining("churn", "2026-09", "50");
 check("a closed month cannot be typed", box.fcArrGoalCount() === 0);
 box.fcArrState.churn = 150;
-check("a slider moves both parts and they still add up", is(churn(), 360000, 360000, 720000));
+check("a slider moves the estimate, not the opportunities, and they still add up", is(churn(), 240000, 480000, 720000));
 box.updateFcArrRemaining("churn", "2026-10", "300");
 check("the amount typed is the amount shown under a slider", near(churn().remaining, 300000));
 box.fcArrState.churn = 100; box.fcArrGoals = {};
@@ -86,6 +86,45 @@ check("typed amounts are saved with the forecast, restored, and compared on an o
   && extract("fcResetPlanToLoaded").includes("fcArrGoals = {}")
   && extract("fcArrLeversMatchOpenDraft").includes("arrGoals"));
 check("an open draft shows its changed ARR", extract("fcScreenStmt").includes("kind !== 'arr' || !fcArrLeversMatchOpenDraft()"));
+
+// The exported opportunity file: one estimate line per event and month, so the file adds to the waterfall.
+const consts = html.slice(html.indexOf("const FC_ESTIMATE_PREFIX"), html.indexOf("function fcIsEstimateLine(")).replaceAll("const ", "var ");
+vm.runInContext(consts + ["fcIsEstimateLine", "fcWithEstimateLines", "fcPeriodKey", "fcNum", "forecastStamp", "fcSavedOpportunityMoves"].map(extract).join("\n"), box);
+const wf = (churnArr) => [
+  { period: "2026-09", churn_arr: 5 },
+  { period: "2026-10", new_business_arr: 1000, expansion_arr: 0, reactivation_arr: 0, contraction_arr: 20, churn_arr: churnArr },
+];
+const opp = (id, type, weighted) => ({ organization_id: "o", version: "Forecast", forecast_period: "2026-10-01", opportunity_id: id, customer_id: "c", customer_name: "C", opportunity_type: type, stage: "Open", amount_arr: weighted, probability: 1, weighted_arr: weighted, snapshot_date: "2026-12-01" });
+const file = { forecast_mrr_waterfall: wf(480), forecast_opportunities: [opp("A", "New Business", 1000), opp("B", "Contraction", 20), opp("C", "Churn", 240)] };
+const exported = box.fcWithEstimateLines(file, "V1", "o", "2026-09").forecast_opportunities;
+const est = exported.filter((r) => String(r.opportunity_id).startsWith("EST-"));
+check("the export has one estimate opportunity, only where there is a gap",
+  est.length === 1 && est[0].opportunity_id === "EST-2026-10-CHURN" && est[0].opportunity_type === "Churn" && est[0].weighted_arr === 240 && est[0].stage === "Estimate");
+check("the estimate has the same columns as the opportunities", Object.keys(est[0]).join() === Object.keys(exported[0]).join() && est[0].customer_id === null && est[0].forecast_period === "2026-10-01");
+check("saving again replaces the estimate and does not add another", (() => {
+  const again = box.fcWithEstimateLines({ forecast_mrr_waterfall: wf(300), forecast_opportunities: exported }, "V1", "o", "2026-09").forecast_opportunities;
+  const e = again.filter((r) => String(r.opportunity_id).startsWith("EST-"));
+  return e.length === 1 && e[0].weighted_arr === 60 && again.length === 4;
+})());
+check("a saved forecast reads its opportunities without the estimate", (() => {
+  const line = Object.assign({}, est[0], { opportunity_id: "EST-2026-10-NB", opportunity_type: "New Business" });
+  return box.fcSavedOpportunityMoves({ forecast_opportunities: exported.concat(line) })["2026-10"]["New Business"] === 1000;
+})());
+check("the save and the download both carry it", html.includes("    tables = fcWithEstimateLines(tables, vid, orgId, asOf);\n    const body={"));
+
+// The click behind an ARR waterfall amount: opportunities and the estimate, adding to the amount. No extra rows on the tab.
+vm.runInContext(extract("fcOpenArrEvent"), box);
+let opened = null;
+box.SMPLSourceTrace = { open: (o) => { opened = o; } };
+box.SRC.opp_pipeline["2026-10"].Churn.deals = [{ customer: "Leave Co", weighted: 240000, outcome: "open" }];
+box.fcOpenArrEvent("2026-10", "Churn", "- Churn");
+const shown = opened.trace.bookings;
+check("an open month lists the opportunities and the estimate, adding to the amount",
+  shown.deals.length === 2 && near(shown.deals.reduce((s, d) => s + d.amount, 0), -480000) && near(shown.total, -480000));
+box.fcOpenArrEvent("2026-09", "Contraction", "- Contraction");
+check("a closed month opens its closed opportunities", !opened.trace && opened.dealType === "Contraction" && opened.period === "2026-09");
+check("each contract event label opens and closes its rows",
+  extract("fcGtmEventRows").includes("fcGtmToggleEvent('${e.key}',this)") && extract("fcGtmToggleEvent").includes("tr.hidden = !open"));
 check("every reader of the ARR model uses the same inputs", html.split("SMPLPipeline.computeArrSeries(").length === 3);
 
 let failed = 0;

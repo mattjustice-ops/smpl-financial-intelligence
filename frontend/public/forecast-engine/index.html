@@ -503,7 +503,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
 <script src="/shared/smpl-outlook.js?v=48"></script>
-<script src="/shared/source-trace.js?v=4"></script>
+<script src="/shared/source-trace.js?v=5"></script>
 <script src="/shared/smpl-provenance.js?v=7"></script>
 <script src="/shared/smpl-pipeline.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
@@ -1681,7 +1681,7 @@ function buildStmtTable(allP, cfg, rows, getPeriodData, options) {
       const colorCls = stmtColorCls(r, v, colorMode);
       const shown = stmtFmtVal(v);
       const inner = r.dealType
-        ? `<button type="button" class="src-num" title="Deals behind this amount" onclick="event.stopPropagation();SMPLSourceTrace.open({period:'${p}',grain:'opportunities',dealType:'${r.dealType}',title:'${String(r.lbl).replace(/'/g,'')}'})">${shown}</button>`
+        ? `<button type="button" class="src-num" title="Deals behind this amount" onclick="event.stopPropagation();fcOpenArrEvent('${p}','${r.dealType}','${String(r.lbl).replace(/'/g,'')}')">${shown}</button>`
         : fcStmtSrcNum(p, r.trace, r.lbl, shown);
       return `<td class="${colCls} ${colorCls}">${inner}</td>`;
     }).join('');
@@ -1805,12 +1805,12 @@ function fcArrOppWeighted(type, p) {
   const bucket = SRC.opp_pipeline && SRC.opp_pipeline[p] && SRC.opp_pipeline[p][type];
   return bucket ? Number(bucket.weighted) || 0 : 0;
 }
-/** { nb: { opps, remaining, total }, … } for an open month. The total is the ARR on screen. */
+/** { nb: { opps, remaining, total }, … } for an open month. The total is the ARR on screen. A slider moves the estimate, never the opportunities. */
 function fcArrEvents(p) {
   const arr = getForecastARR(p) || {};
   const out = {};
   FC_ARR_EVENTS.forEach(e => {
-    const opps = fcArrOppWeighted(e.type, p) * fcArrEventScale(e.key);
+    const opps = fcArrOppWeighted(e.type, p);
     const held = e.key === 'churn' && arr.arr_churn == null ? arr.arr_nr_churn : arr['arr_' + e.key];
     const total = held == null ? opps : Math.abs(Number(held));
     const remaining = total - opps;
@@ -1832,7 +1832,7 @@ function updateFcArrRemaining(key, period, raw) {
   const opps = fcArrOppWeighted(e.type, period);
   const ren = SRC.renewals && SRC.renewals[period];
   const shift = key === 'churn' && ren && ren.arr ? ren.arr * fcArrState.ren / 100 : 0;
-  const goal = clear ? null : opps + Math.max(0, Math.max(0, Number(raw) * 1000) + shift) / fcArrEventScale(key);
+  const goal = clear ? null : Math.max(opps, (opps + Math.max(0, Number(raw) * 1000) + shift) / fcArrEventScale(key));
   const base = ((fcArrSrc().baseline || window.SMPL_BASELINE_ENGINE || {})[period] || {}).arr || {};
   const loaded = Math.abs(Number(key === 'churn' && base.arr_churn == null ? base.arr_nr_churn : base['arr_' + key]) || 0);
   const month = Object.assign({}, fcArrGoals[period]);
@@ -1842,6 +1842,23 @@ function updateFcArrRemaining(key, period, raw) {
   fcArrGoals = Object.assign({}, fcArrGoals, { [period]: month });
   if (!Object.keys(month).length) delete fcArrGoals[period];
   refresh();
+}
+/** The records behind one event. An open month lists its opportunities and the estimate still to come, so they add to the amount on screen. */
+function fcOpenArrEvent(period, type, title) {
+  if (period <= getCloseMonth()) return SMPLSourceTrace.open({ period, grain: 'opportunities', dealType: type, title });
+  const e = FC_ARR_EVENTS.find(x => x.type === type);
+  const ev = fcArrEvents(period)[e.key];
+  const sign = e.neg ? -1 : 1;
+  const bucket = SRC.opp_pipeline && SRC.opp_pipeline[period] && SRC.opp_pipeline[period][type];
+  const deals = ((bucket && bucket.deals) || []).filter(d => d.outcome !== 'lost')
+    .map(d => ({ customer: d.customer || d.id, type, stage: d.stage, amount: sign * (Number(d.weighted) || 0) }));
+  const count = deals.length;
+  if (ev.remaining) deals.push({ customer: 'Estimated, no opportunity yet', type, stage: 'Estimate', amount: sign * ev.remaining });
+  return SMPLSourceTrace.open({ period, title, trace: {
+    period, forecast: true,
+    note: 'This month has not closed. ' + count + ' opportunities at weighted ARR' + (ev.remaining ? ', plus the estimate that has no opportunity yet.' : '.'),
+    bookings: { loaded: true, forecast: true, heading: type, deals, deal_count: deals.length, deal_offset: 0, total: sign * ev.total, total_label: type },
+  } });
 }
 function resetFcArrGoals() {
   fcArrGoals = {};
@@ -8774,7 +8791,7 @@ function fcGtmPipeMonth(p) {
     isActual: false,
     nb, exp, cont, churn, react, ren,
     wtdNb, wtdExp, wtdCont, wtdChurn, wtdReact, wtdRen, events,
-    wonOpps: events.nb.opps + events.exp.opps + events.react.opps,
+    wonOpps: events.nb.opps * fcArrEventScale('nb') + events.exp.opps * fcArrEventScale('exp') + events.react.opps,
     grossRen: ren.arr || 0, renN: ren.count || 0, dealN, logos, netWtd,
   };
 }
@@ -9078,13 +9095,23 @@ function renderRevenue(area) {
 }
 
 /** One contract event: from opportunities, the estimate still to come (typed in open months), and the total. */
+const fcGtmOpenEvents = {};
+/** Show or hide the opportunities and the estimate under one contract event. */
+function fcGtmToggleEvent(key, button) {
+  const open = fcGtmOpenEvents[key] = !fcGtmOpenEvents[key];
+  button.setAttribute('aria-expanded', String(open));
+  button.firstElementChild.textContent = open ? '▾' : '▸';
+  document.querySelectorAll(`tr[data-event="${key}"]`).forEach(tr => { tr.hidden = !open; });
+}
 function fcGtmEventRows(e, periods, pipeByP) {
   const close = getCloseMonth();
   const total = { nb: 'wtdNb', exp: 'wtdExp', react: 'wtdReact', cont: 'wtdCont', churn: 'wtdChurn' }[e.key];
   const money = v => (v ? (e.neg ? '−' : '') + fM(v, 1) : '—');
   const part = (p, k) => (pipeByP[p].events ? pipeByP[p].events[e.key][k] : 0);
   const sum = f => periods.reduce((s, p) => s + (Number(f(p)) || 0), 0);
-  const row = (label, f, cls, cell) => `<tr class="${cls}"><td>${label}</td>`
+  const open = !!fcGtmOpenEvents[e.key];
+  const toggle = `<button type="button" class="src-num" style="text-align:left" aria-expanded="${open}" title="Show or hide the opportunities and the estimate" onclick="fcGtmToggleEvent('${e.key}',this)"><span aria-hidden="true">${open ? '▾' : '▸'}</span> ${e.label}</button>`;
+  const row = (label, f, detail, cell) => `<tr${detail ? ` data-event="${e.key}"${open ? '' : ' hidden'}` : ''}><td${detail ? ' style="padding-left:26px"' : ''}>${label}</td>`
     + periods.map(p => `<td class="${p > close ? 'fc-c' : 'act-c'}">${cell ? cell(p) : money(f(p))}</td>`).join('')
     + `<td class="fy-c">${money(sum(f))}</td></tr>`;
   const input = p => {
@@ -9097,9 +9124,9 @@ function fcGtmEventRows(e, periods, pipeByP) {
     return `<input class="hc-hire" style="width:52px;max-width:100%;color:var(--amber)${typed ? ';font-weight:700;text-decoration:underline' : ''}" type="number" min="0" step="1"
       value="${Math.round(v / 1000)}" title="${title}" onchange="updateFcArrRemaining('${e.key}','${p}',this.value)">`;
   };
-  return row(`${e.label} from opportunities`, p => part(p, 'opps'), '')
-    + row(`Estimated ${e.label.toLowerCase()} remaining`, p => part(p, 'remaining'), '', input)
-    + row(`${e.label} total`, p => pipeByP[p][total], 'tot');
+  return row(toggle, p => pipeByP[p][total], false)
+    + row('From opportunities', p => part(p, 'opps'), true)
+    + row('Estimated, no opportunity yet', p => part(p, 'remaining'), true, input);
 }
 
 function renderPipeline(area){
@@ -11480,6 +11507,46 @@ function fcForecastSaveProblems(tables) {
 /** Loaded detail the engine does not recalculate. These two are also saved, so promote does not replace them with a thinner summary. Marketing pipeline MQLs are the GTM screen on this version. */
 const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_pipeline_waterfall'];
 
+const FC_ESTIMATE_PREFIX = 'EST-';
+const FC_EVENT_COLUMN = { nb: 'new_business_arr', exp: 'expansion_arr', react: 'reactivation_arr', cont: 'contraction_arr', churn: 'churn_arr' };
+function fcIsEstimateLine(row) { return String((row && row.opportunity_id) || '').indexOf(FC_ESTIMATE_PREFIX) === 0; }
+/**
+ * The opportunity file with one estimate line per event and month: the ARR waterfall in the same forecast less
+ * the weighted opportunities. The file then adds to the waterfall. Lines from an earlier save are replaced.
+ */
+function fcWithEstimateLines(tables, vid, orgId, asOf) {
+  const deals = (tables.forecast_opportunities || []).filter(r => !fcIsEstimateLine(r));
+  const out = deals.slice();
+  const keep = ['organization_id', 'version', 'forecast_version_id', 'as_of_period', 'period', 'version_id'];
+  (tables.forecast_mrr_waterfall || []).forEach(month => {
+    const p = fcPeriodKey(month.period);
+    if (!p || p <= asOf) return;
+    const sample = deals.find(r => fcPeriodKey(r.forecast_period || r.period) === p) || deals[0];
+    FC_ARR_EVENTS.forEach(e => {
+      const total = fcNum(month[FC_EVENT_COLUMN[e.key]]);
+      if (total == null) return;
+      const named = deals.reduce((s, r) => s + (r.opportunity_type === e.type && fcPeriodKey(r.forecast_period || r.period) === p ? Math.abs(fcNum(r.weighted_arr) || 0) : 0), 0);
+      const amount = Math.round((Math.abs(total) - named) * 100) / 100;
+      if (Math.abs(amount) < 1) return;
+      const line = {};
+      Object.keys(sample || {}).forEach(k => { line[k] = keep.indexOf(k) >= 0 ? sample[k] : null; });
+      if (!sample) Object.assign(line, forecastStamp(vid, orgId, asOf, p));
+      if ('period' in line) line.period = p;
+      out.push(Object.assign(line, {
+        forecast_period: sample && sample.forecast_period && fcPeriodKey(sample.forecast_period) === p ? sample.forecast_period : p,
+        opportunity_id: FC_ESTIMATE_PREFIX + p + '-' + e.key.toUpperCase(),
+        customer_name: 'Estimated, no opportunity yet',
+        opportunity_type: e.type,
+        stage: 'Estimate',
+        amount_arr: amount,
+        probability: 1,
+        weighted_arr: amount,
+      }));
+    });
+  });
+  return Object.assign({}, tables, { forecast_opportunities: out });
+}
+
 async function loadForecastExportBook(orgId, asOf) {
   const res = await fetch(
     '/api/v1/forecast/versions/export-book?organization_id=' + encodeURIComponent(orgId) + '&as_of=' + encodeURIComponent(asOf),
@@ -11888,7 +11955,7 @@ function fcSavedOpportunityMoves(tables){
     const period = fcPeriodKey(row.forecast_period || row.period);
     const kind = row.opportunity_type;
     const amount = fcNum(row.weighted_arr);
-    if (!period || amount == null) return;
+    if (!period || amount == null || fcIsEstimateLine(row)) return;
     if (kind !== 'New Business' && kind !== 'Expansion' && kind !== 'Reactivation' && kind !== 'Contraction') return;
     if (!byPeriod[period]) byPeriod[period] = { 'New Business': 0, Expansion: 0, Reactivation: 0, Contraction: 0 };
     byPeriod[period][kind] += amount;
@@ -12563,6 +12630,7 @@ if(getCloseMonth()) updLabels();
       }
       tables = applyForecastExportBook(engineTables, book).save;
     }
+    tables = fcWithEstimateLines(tables, vid, orgId, asOf);
     const body={
       version_name:name,
       as_of_period:asOf,
