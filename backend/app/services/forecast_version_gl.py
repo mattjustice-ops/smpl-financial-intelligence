@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.models.demo_finance import GlActual
 from app.services.dashboard.query_utils import table_exists
+from app.services.reporting.board_workforce import base_forecast_reqs
 from app.services.reporting.gl_income_statement import (
     build_cogs_detail_rows,
     build_opex_detail_rows,
@@ -158,6 +159,7 @@ def forecast_gl_book(
         "gl_cogs": build_cogs_detail_rows(rows),
         "gl_rows": gl_rows,
         "close_balances": list(rolled.values()),
+        "open_reqs": base_forecast_reqs(db, organization_id, as_of),
     }
 
 

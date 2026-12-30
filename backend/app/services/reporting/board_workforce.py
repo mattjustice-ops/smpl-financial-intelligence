@@ -21,7 +21,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Iterable
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -200,6 +200,32 @@ def _req_region(row: dict[str, Any], roster: list[RosterEmployee] | None, start:
     return next(iter(found)) if len(found) == 1 else ""
 
 
+def _req_approved(row: dict[str, Any]) -> bool:
+    """The file's approval flag. A saved forecast version records the approval in ``approved_status`` instead."""
+    if "approved_flag" not in row:
+        return True
+    flag = str(row.get("approved_flag") or "").strip().lower()
+    if flag:
+        return flag in {"yes", "y", "true", "1"}
+    return str(row.get("approved_status") or "").strip().lower() in APPROVED_REQ_STATUSES
+
+
+def base_forecast_reqs(db: Session, organization_id: uuid.UUID, as_of_period: str) -> list[dict[str, Any]]:
+    """Open requisitions on the base forecast file. A loaded version's rows are that version's edits, not the base."""
+    table = REQ_TABLES["Forecast"]
+    if not table_exists(db, table):
+        return []
+    rows = [
+        dict(row)
+        for row in db.execute(
+            text(f'select * from "{table}" where cast(organization_id as text) = :org'), {"org": str(organization_id)}
+        ).mappings()
+    ]
+    base = [row for row in rows if not str(row.get("forecast_version_id") or "").strip()]
+    roster, _ = load_roster(db, organization_id, "Forecast")
+    return _open_reqs(base, as_of_period, roster)
+
+
 def _open_reqs(
     reqs: list[dict[str, Any]], as_of_period: str, roster: list[RosterEmployee] | None = None
 ) -> list[dict[str, Any]]:
@@ -209,7 +235,7 @@ def _open_reqs(
         start = _req_start(row)
         if status not in APPROVED_REQ_STATUSES:
             continue
-        if "approved_flag" in row and str(row.get("approved_flag") or "").strip().lower() not in {"yes", "y", "true", "1"}:
+        if not _req_approved(row):
             continue
         if start is None or start <= as_of_period:
             continue
