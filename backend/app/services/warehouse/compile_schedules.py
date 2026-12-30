@@ -229,85 +229,6 @@ def bookings_and_movements(
     return bookings, lines
 
 
-def _as_date(value: Any) -> date | None:
-    if value in (None, ""):
-        return None
-    if isinstance(value, date):
-        return value
-    return date.fromisoformat(str(value)[:10])
-
-
-def arr_from_subscription_book(
-    subscriptions: list[dict[str, Any]],
-    opportunities: list[dict[str, Any]],
-    period: str,
-    labels: EventLabels,
-) -> dict[str, Any] | None:
-    """ARR for one month from the subscription book and the opportunities.
-
-    Beginning is the ARR active on the 1st. Ending is the ARR active on
-    month-end. Churn is a customer who is gone, valued after that customer's
-    opportunities for the month. The result is tied only when those movements
-    land on the month-end book.
-    """
-    year_text, month_text = period.split("-", 1)
-    year, month = int(year_text), int(month_text)
-    start = date(year, month, 1)
-    end = date(year, month, calendar.monthrange(year, month)[1])
-    beginning_by: dict[str, Decimal] = {}
-    ending_by: dict[str, Decimal] = {}
-    covered = False
-    for row in subscriptions:
-        opened = _as_date(row.get("start_date") or row.get("contract_start_date"))
-        closed = _as_date(row.get("end_date") or row.get("contract_end_date"))
-        if opened is None or opened > end or (closed is not None and closed < start):
-            continue
-        covered = True
-        amount = _dec(row.get("current_arr"))
-        customer = str(row.get("customer_id") or "")
-        if opened <= start and (closed is None or closed >= start):
-            beginning_by[customer] = beginning_by.get(customer, Decimal("0")) + amount
-        if opened <= end and (closed is None or closed >= end):
-            ending_by[customer] = ending_by.get(customer, Decimal("0")) + amount
-    if not covered:
-        return None
-
-    _, lines = bookings_and_movements(opportunities, labels)
-    lines["churn"] = Decimal("0")
-    by_customer: dict[str, dict[str, Decimal]] = {}
-    for row in opportunities:
-        line = labels.movement(row.get("opportunity_type"), row.get("waterfall_line"), row.get("movement_type"))
-        if line not in {"new", "expansion", "contraction", "reactivation"}:
-            continue
-        customer = str(row.get("customer_id") or "")
-        bucket = by_customer.setdefault(
-            customer,
-            {name: Decimal("0") for name in ("new", "expansion", "contraction", "reactivation")},
-        )
-        bucket[line] += abs(_dec(row.get("amount_arr")))
-
-    churn = Decimal("0")
-    customers = set(beginning_by) | set(ending_by) | set(by_customer)
-    for customer in customers:
-        begin = beginning_by.get(customer, Decimal("0"))
-        finish = ending_by.get(customer, Decimal("0"))
-        moved = by_customer.get(customer, {})
-        up = moved.get("new", Decimal("0")) + moved.get("expansion", Decimal("0")) + moved.get("reactivation", Decimal("0"))
-        down = moved.get("contraction", Decimal("0"))
-        if finish == 0 and (begin > 0 or up > 0 or down > 0):
-            churn += begin + up - down
-    lines["churn"] = churn
-    beginning = sum(beginning_by.values(), Decimal("0"))
-    ending = sum(ending_by.values(), Decimal("0"))
-    rolled = rollup_arr(beginning, lines)
-    return {
-        "beginning": beginning,
-        "ending": ending,
-        "lines": lines,
-        "tied": money(rolled["ending"]) == money(ending),
-    }
-
-
 def movements_from_history(rows: list[dict[str, Any]], labels: EventLabels) -> tuple[Decimal | None, dict[str, Decimal]]:
     """Customer movements already labeled on the ARR history file."""
     lines = {name: Decimal("0") for name in ("new", "expansion", "contraction", "churn", "reactivation")}
@@ -378,18 +299,27 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
     bookings, opportunity_lines = bookings_and_movements(opportunities, labels)
     bookings_value: Decimal | None = bookings if opportunities else None
 
-    book = arr_from_subscription_book(_subscriptions(db, org, period), opportunities, period, labels)
+    from app.services.mrr.service import bucket_policy
+    from app.services.warehouse.compile_customer_grain import HISTORY_TABLE, contract_movements
+
+    contracts = _contracts(db, org)
+    movements = contract_movements(contracts, period, bucket_policy(db, organization_id)) if contracts else None
     history: list[dict[str, Any]] = []
     arr_lines = opportunity_lines
     beginning: Decimal | None = None
     source = "opportunities"
     replace_loaded = False
-    if book is not None and book["tied"]:
-        arr_lines = book["lines"]
-        beginning = book["beginning"]
-        source = "subscriptions"
-        replace_loaded = True
-    elif book is None:
+    if movements is not None:
+        # The customer table is the waterfall: the uploaded rows when the company sends them, else the contracts.
+        table = _history(db, org, period) if _customer_loaded(db, HISTORY_TABLE, org, period) else movements
+        _, lines = movements_from_history(table, labels)
+        opening = sum((_dec(row["beginning_arr"]) for row in movements), Decimal("0"))
+        closing = sum((_dec(row["ending_arr"]) for row in movements), Decimal("0"))
+        if money(rollup_arr(opening, lines)["ending"]) == money(closing):
+            arr_lines, beginning, source, replace_loaded = lines, opening, "contracts", True
+        else:
+            logger.warning("customer ARR rows do not reach the contracts open at %s month-end; no waterfall written", period)
+    elif not contracts:
         history = _history(db, org, period)
         if history:
             history_beginning, arr_lines = movements_from_history(history, labels)
@@ -481,8 +411,8 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
                 db,
                 organization_id,
                 period,
+                movements=movements,
                 opportunities=opportunities,
-                subscriptions=_subscriptions(db, org, period),
                 labels=labels,
             )
             or wrote
@@ -778,6 +708,7 @@ def _opportunities(db: Session, org: str, period: str) -> list[dict[str, Any]]:
     wanted = [
         name
         for name in (
+            "opportunity_id",
             "customer_id",
             "customer_name",
             "opportunity_type",
@@ -805,6 +736,28 @@ def _opportunities(db: Session, org: str, period: str) -> list[dict[str, Any]]:
             """
         ),
         {"org": org, "period": period},
+    ).mappings()
+    return [dict(row) for row in rows]
+
+
+def _contracts(db: Session, org: str) -> list[dict[str, Any]]:
+    """Every contract line, ended ones included, so a customer that left and came back is seen."""
+    if table_exists(db, "actual_subscriptions"):
+        rows = db.execute(
+            text(
+                "select customer_id, contract_start_date as start_date, contract_end_date as end_date, current_arr "
+                "from actual_subscriptions where organization_id = :org"
+            ),
+            {"org": org},
+        ).mappings()
+        found = [dict(row) for row in rows]
+        if found:
+            return found
+    if not table_exists(db, "subscriptions"):
+        return []
+    rows = db.execute(
+        text("select customer_id, start_date, end_date, current_arr from subscriptions where organization_id = :org"),
+        {"org": org},
     ).mappings()
     return [dict(row) for row in rows]
 

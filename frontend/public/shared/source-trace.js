@@ -186,7 +186,7 @@
         }).concat([{ customer: esc(bookings.total_label || "Total"), type: "", stage: "", amount: money(bookings.total) }]), [
           { label: "Customer", key: "customer" },
           { label: "Type", key: "type" },
-          { label: "Stage", key: "stage" },
+          { label: bookings.stage_label || "Stage", key: "stage" },
           { label: "Amount", key: "amount", num: true },
         ]);
         var dealStart = Number(bookings.deal_offset) || 0;

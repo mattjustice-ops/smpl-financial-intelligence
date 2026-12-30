@@ -1,8 +1,12 @@
-"""Compile customer ARR history for a close month from subscriptions + opportunities.
+"""Customer ARR by month from the contracts: what each customer had last month-end, has now, and the change.
 
-Writes ``actual_customer_arr_history`` only when the customer did not upload that
-month. Stamps first-month revenue and latest-new-business dates so no-start /
-winback / first-year lines follow the onboarding bucket policy.
+The contracts write every row. The change is classified by the customer's own definitions (onboarding 4.10
+restart window and 4.12 New Business period, in ``app.services.mrr``): a customer with no earlier ARR is a
+new logo, one that came back is a winback or a reactivation by how long it was gone. CRM opportunities check the result. They never add, drop, or change a row.
+
+``actual_customer_arr_history`` opens with every customer's balance and then holds one row per change. A customer
+whose ARR did not move is flat: it has no row that month, and its last ending balance still stands. Every month is
+written that way. An uploaded month is left alone.
 """
 
 from __future__ import annotations
@@ -10,6 +14,7 @@ from __future__ import annotations
 import calendar
 import logging
 import uuid
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
@@ -18,11 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.services.dashboard.query_utils import table_exists
-from app.services.mrr.engine import (
-    NEW_BUSINESS,
-    MovementType,
-    customer_age,
-)
+from app.services.mrr.engine import BucketPolicy, MovementType, compute_waterfall
 from app.services.mrr.service import bucket_policy
 from app.services.warehouse.event_labels import EventLabels
 
@@ -51,12 +52,18 @@ FORWARD_COLUMNS = (
     "succeeds_contract_id",
 )
 
-LINE_TO_MOVEMENT = {
-    "new": MovementType.NEW,
-    "expansion": MovementType.EXPANSION,
-    "contraction": MovementType.CONTRACTION,
-    "churn": MovementType.CHURN,
-    "reactivation": MovementType.REACTIVATION,
+FLAT = "Flat"
+# The movement each line belongs to, for the check against the CRM's opportunity type.
+LINE_MOVEMENT = {
+    "new_logo": "new",
+    "winback": "reactivation",
+    "first_year_expansion": "expansion",
+    "first_year_contraction": "contraction",
+    "no_start": "churn",
+    "expansion": "expansion",
+    "contraction": "contraction",
+    "churn": "churn",
+    "reactivation": "reactivation",
 }
 
 MOVEMENT_LABEL = {
@@ -112,23 +119,123 @@ def _period_date(period: str) -> date:
     return date(int(period[:4]), int(period[5:7]), 1)
 
 
-def _opportunity_closed(opp: dict[str, Any], labels: EventLabels) -> bool:
-    """Actual history only includes closed-won bookings and closed reducing deals."""
-    stage_bits = (
-        opp.get("waterfall_type"),
-        opp.get("pipeline_movement_type"),
-        opp.get("close_status"),
-        opp.get("stage"),
-    )
-    if labels.is_closed_won(*stage_bits):
-        return True
-    joined = " ".join(str(bit or "").casefold() for bit in stage_bits)
-    if "closed lost" in joined or joined.strip() in {"churn", "contraction", "lost"}:
-        return True
-    line = labels.movement(opp.get("opportunity_type"), opp.get("waterfall_line"), opp.get("movement_type"))
-    if line in {"churn", "contraction"} and ("closed" in joined or "lost" in joined or "churn" in joined):
-        return True
-    return False
+def _month_end(month: date) -> date:
+    return date(month.year, month.month, calendar.monthrange(month.year, month.month)[1])
+
+
+def _next_month(month: date) -> date:
+    return date(month.year + month.month // 12, month.month % 12 + 1, 1)
+
+
+def _prior_month(month: date) -> date:
+    return date(month.year - (month.month == 1), (month.month - 2) % 12 + 1, 1)
+
+
+def month_end_arr(contracts: list[dict[str, Any]], period: str) -> dict[str, dict[date, Decimal]]:
+    """Each customer's contract ARR on every month-end through ``period``."""
+    last = _period_date(period)
+    out: dict[str, dict[date, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    for row in contracts:
+        customer = str(row.get("customer_id") or "").strip()
+        opened = _as_date(row.get("start_date") or row.get("contract_start_date"))
+        closed = _as_date(row.get("end_date") or row.get("contract_end_date"))
+        amount = _dec(row.get("current_arr"))
+        if row.get("current_arr") in (None, "") and row.get("current_mrr") not in (None, ""):
+            amount = _dec(row.get("current_mrr")) * 12
+        if not customer or opened is None or amount == 0:
+            continue
+        month = opened.replace(day=1)
+        while month <= last and (closed is None or closed >= _month_end(month)):
+            out[customer][month] += amount
+            month = _next_month(month)
+    return out
+
+
+def contract_movements(
+    contracts: list[dict[str, Any]], period: str, policy: BucketPolicy
+) -> list[dict[str, Any]] | None:
+    """One row per customer with ARR at either month-end: beginning, change, ending, and the kind of change.
+
+    None in the first month of the contract file. There is no month before it to compare with.
+    """
+    month = _period_date(period)
+    prior = _prior_month(month)
+    book = month_end_arr(contracts, period)
+    begin = {customer: months[prior] for customer, months in book.items() if months.get(prior)}
+    end = {customer: months[month] for customer, months in book.items() if months.get(month)}
+    if not begin:
+        return None
+    active = {
+        customer: [when for when, arr in months.items() if arr > 0 and when < month] for customer, months in book.items()
+    }
+    rows = []
+    for found in compute_waterfall(
+        period=month,
+        prior_mrr_by_customer=begin,
+        current_mrr_by_customer=end,
+        historical_active_customers={customer for customer, months in active.items() if months},
+        mrr_history=active,
+        bucket_policy=policy,
+    ):
+        line = found.waterfall_line or ""
+        flat = found.movement_type == MovementType.UNCHANGED
+        first = found.first_mrr_period
+        lifetime = min(active.get(found.customer_id) or [month])
+        rows.append(
+            {
+                "customer_id": found.customer_id,
+                "movement_type": FLAT if flat else MOVEMENT_LABEL[line],
+                "beginning_arr": money(found.beginning_mrr),
+                "movement_arr": money(found.ending_mrr - found.beginning_mrr),
+                "ending_arr": money(found.ending_mrr),
+                "waterfall_column": WATERFALL_COLUMN.get(line, ""),
+                "waterfall_line": line,
+                "customer_bucket": found.customer_bucket or "",
+                "churn_type": "no_start" if line == "no_start" else "",
+                "first_mrr_period": lifetime.isoformat()[:7],
+                "customer_age_months": "" if found.customer_age_months is None else str(found.customer_age_months),
+                "first_month_revenue": lifetime.isoformat()[:7],
+                "latest_new_business_date": first.isoformat()[:7] if first else "",
+                "last_new_business_revenue": money(found.ending_mrr) if line in {"new_logo", "winback"} else "",
+            }
+        )
+    return rows
+
+
+def crm_changes(opportunities: list[dict[str, Any]], labels: EventLabels) -> dict[str, dict[str, Any]]:
+    """The CRM's own view of the month by customer: the net change, its types, and the largest opportunity.
+
+    Renewals do not change ARR. A lost new, expansion, or reactivation deal did not happen.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for opp in opportunities:
+        line = labels.movement(opp.get("opportunity_type"), opp.get("waterfall_line"), opp.get("movement_type"))
+        customer = str(opp.get("customer_id") or "").strip()
+        amount = abs(_dec(opp.get("amount_arr")))
+        if not line or not customer or amount == 0:
+            continue
+        reducing = line in {"contraction", "churn"}
+        if not reducing and any("lost" in str(opp.get(k) or "").casefold() for k in ("close_status", "stage")):
+            continue
+        found = out.setdefault(customer, {"net": Decimal("0"), "types": {}, "id": "", "largest": Decimal("0")})
+        found["net"] += -amount if reducing else amount
+        found["types"][line] = str(opp.get("opportunity_type") or line)
+        if amount > found["largest"]:
+            found.update(largest=amount, id=str(opp.get("opportunity_id") or ""), name=opp.get("customer_name"),
+                         segment=opp.get("segment"), billing_cadence=opp.get("billing_cadence"))
+    return out
+
+
+def crm_note(line: str, change: Any, found: dict[str, Any] | None) -> str:
+    """How the CRM compares with one customer's contract change. It is a check, never a source."""
+    moved = _dec(change)
+    if found is None:
+        return "No opportunity in the CRM" if moved else ""
+    if abs(found["net"] - moved) >= 1:
+        return f"The CRM has {found['net']:,.2f}"
+    if len(found["types"]) == 1 and LINE_MOVEMENT.get(line) not in found["types"]:
+        return f"The CRM says {next(iter(found['types'].values()))}"
+    return "Matches the CRM"
 
 
 def _table_columns(db: Session, table: str) -> set[str]:
@@ -212,226 +319,53 @@ def compile_customer_arr_history(
     organization_id: uuid.UUID,
     period: str,
     *,
+    movements: list[dict[str, Any]] | None,
     opportunities: list[dict[str, Any]],
-    subscriptions: list[dict[str, Any]],
     labels: EventLabels,
 ) -> bool:
-    """Write compiled customer ARR history for ``period`` when none was uploaded."""
+    """Write the month's customer rows from the contract movements when none were uploaded."""
     org = str(organization_id)
-    if not table_exists(db, HISTORY_TABLE):
+    if not movements or not table_exists(db, HISTORY_TABLE) or _customer_loaded(db, HISTORY_TABLE, org, period):
         return False
-    if _customer_loaded(db, HISTORY_TABLE, org, period):
-        return False
-    if not opportunities and not subscriptions:
-        return False
-
-    policy = bucket_policy(db, organization_id)
-    period_dt = _period_date(period)
-    names = _customer_names(db, org)
-    begin_by, end_by = _arr_by_customer(subscriptions, period)
-    active_months = _active_months_before(db, org, period_dt)
-    lifetime_first = _lifetime_first_month(active_months)
-
-    rows: list[dict[str, Any]] = []
-    for opp in opportunities:
-        if not _opportunity_closed(opp, labels):
+    listed = _customer_list(db, org)
+    crm = crm_changes(opportunities, labels)
+    rows = []
+    for moved in movements:
+        if moved["movement_type"] == FLAT:
             continue
-        line_key = labels.movement(
-            opp.get("opportunity_type"),
-            opp.get("waterfall_line"),
-            opp.get("movement_type"),
+        customer = moved["customer_id"]
+        deal = crm.get(customer)
+        known = {**(listed.get(customer) or {}), **{key: value for key, value in (deal or {}).items() if value}}
+        note = crm_note(moved["waterfall_line"], moved["movement_arr"], deal) if opportunities else ""
+        rows.append(
+            {
+                "version": "Actual",
+                "customer_name": str(known.get("customer_name") or known.get("name") or customer),
+                "segment": str(known.get("segment") or ""),
+                "billing_cadence": str(known.get("billing_cadence") or ""),
+                "opportunity_id": known.get("id") or "",
+                "movement_id": known.get("id") or "",
+                "note": note,
+                **moved,
+            }
         )
-        if not line_key:
-            continue
-        movement = LINE_TO_MOVEMENT.get(line_key)
-        if movement is None:
-            continue
-        customer = str(opp.get("customer_id") or "").strip()
-        if not customer:
-            continue
-        amount = abs(_dec(opp.get("amount_arr")))
-        if amount == 0:
-            continue
-
-        before = active_months.get(customer) or []
-        age = customer_age(period_dt, movement, before, policy)
-        waterfall_line = (age.line if age and age.line else line_key)
-        if waterfall_line == "new":
-            waterfall_line = "new_logo"
-        bucket = age.bucket if age else (
-            NEW_BUSINESS if line_key in {"new", "reactivation"} else "Customer Success"
-        )
-        age_months = age.age_months if age else None
-        latest_nb = age.first_mrr_period if age else None
-        if movement == MovementType.NEW and (not before or (age and age.line in {"new_logo", "winback"})):
-            latest_nb = period_dt
-        first_month = lifetime_first.get(customer) or latest_nb
-
-        begin = begin_by.get(customer, Decimal("0"))
-        end = end_by.get(customer)
-        if end is None:
-            delta = -amount if line_key in {"contraction", "churn"} else amount
-            end = begin + delta
-            if end < 0:
-                end = Decimal("0")
-
-        row: dict[str, Any] = {
-            "version": "Actual",
-            "customer_id": customer,
-            "customer_name": str(opp.get("customer_name") or names.get(customer) or customer),
-            "segment": str(opp.get("segment") or ""),
-            "movement_type": MOVEMENT_LABEL.get(waterfall_line, line_key.replace("_", " ").title()),
-            "beginning_arr": money(begin),
-            "movement_arr": money(-amount) if line_key in {"contraction", "churn"} else money(amount),
-            "ending_arr": money(end),
-            "waterfall_column": WATERFALL_COLUMN.get(waterfall_line, f"{line_key}_arr"),
-            "waterfall_line": waterfall_line,
-            "customer_bucket": bucket,
-            "movement_id": str(opp.get("movement_id") or opp.get("opportunity_id") or ""),
-            "note": "",
-            "churn_type": "no_start" if waterfall_line == "no_start" else "",
-            "first_mrr_period": (first_month.isoformat()[:7] if first_month else ""),
-            "customer_age_months": str(age_months) if age_months is not None else "",
-            "movement_subcategory": "",
-            # Forward-compatible blanks
-            "parent_id": "",
-            "subsidiary_id": "",
-            "product_code": "",
-            "product_name": "",
-            "is_core_product": "",
-            "uom": "",
-            "qty_this_month": "",
-            "qty_last_month": "",
-            "billing_cadence": str(opp.get("billing_cadence") or ""),
-            "classification_subtype": "",
-            "first_month_revenue": first_month.isoformat()[:7] if first_month else "",
-            "latest_new_business_date": latest_nb.isoformat()[:7] if latest_nb else "",
-            "last_new_business_revenue": (
-                money(amount) if waterfall_line in {"new_logo", "winback"} else ""
-            ),
-            "contract_id": "",
-            "succeeds_contract_id": "",
-        }
-        rows.append(row)
-
-    if not rows:
-        return False
     return _write_history_rows(db, org, period, rows, f"{COMPILED_PREFIX}customer_grain:{period}")
 
 
-def _arr_by_customer(
-    subscriptions: list[dict[str, Any]], period: str
-) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
-    year, month = int(period[:4]), int(period[5:7])
-    start = date(year, month, 1)
-    end = date(year, month, calendar.monthrange(year, month)[1])
-    beginning: dict[str, Decimal] = {}
-    ending: dict[str, Decimal] = {}
-    for row in subscriptions:
-        opened = _as_date(row.get("start_date") or row.get("contract_start_date"))
-        closed = _as_date(row.get("end_date") or row.get("contract_end_date"))
-        if opened is None or opened > end or (closed is not None and closed < start):
-            continue
-        customer = str(row.get("customer_id") or "")
-        if not customer:
-            continue
-        amount = _dec(row.get("current_arr") or row.get("current_mrr") or 0)
-        # current_mrr is monthly; prefer ARR when present
-        if row.get("current_arr") in (None, "") and row.get("current_mrr") not in (None, ""):
-            amount = _dec(row.get("current_mrr")) * 12
-        if opened <= start and (closed is None or closed >= start):
-            beginning[customer] = beginning.get(customer, Decimal("0")) + amount
-        if opened <= end and (closed is None or closed >= end):
-            ending[customer] = ending.get(customer, Decimal("0")) + amount
-    return beginning, ending
-
-
-def _customer_names(db: Session, org: str) -> dict[str, str]:
+def _customer_list(db: Session, org: str) -> dict[str, dict[str, Any]]:
+    """Name, segment, and billing cadence by customer from the loaded customer list."""
     if not table_exists(db, "actual_customers"):
         return {}
-    columns = _table_columns(db, "actual_customers")
-    if "customer_id" not in columns:
-        return {}
-    name_col = "customer_name" if "customer_name" in columns else None
-    if not name_col:
+    present = [
+        name for name in ("customer_name", "segment", "billing_cadence") if name in _table_columns(db, "actual_customers")
+    ]
+    if "customer_name" not in present:
         return {}
     rows = db.execute(
-        text(
-            f"""
-            select customer_id, {name_col}
-            from actual_customers
-            where organization_id = :org
-            """
-        ),
+        text(f"select customer_id, {', '.join(present)} from actual_customers where organization_id = :org"),
         {"org": org},
-    ).all()
-    return {str(cid): str(name or cid) for cid, name in rows if cid}
-
-
-def _active_months_before(db: Session, org: str, period_dt: date) -> dict[str, list[date]]:
-    """Months before ``period_dt`` with positive ARR, by customer."""
-    found: dict[str, set[date]] = {}
-    if table_exists(db, HISTORY_TABLE):
-        rows = db.execute(
-            text(
-                f"""
-                select customer_id, period, ending_arr, beginning_arr, movement_type
-                from "{HISTORY_TABLE}"
-                where organization_id = :org
-                  and left(cast(period as text), 7) < :period
-                """
-            ),
-            {"org": org, "period": period_dt.isoformat()[:7]},
-        ).mappings()
-        for raw in rows:
-            customer = str(raw.get("customer_id") or "")
-            month = _as_date(raw.get("period"))
-            if not customer or month is None:
-                continue
-            ending = _dec(raw.get("ending_arr"))
-            beginning = _dec(raw.get("beginning_arr"))
-            if ending > 0 or beginning > 0:
-                found.setdefault(customer, set()).add(month.replace(day=1))
-    if table_exists(db, "actual_subscriptions"):
-        rows = db.execute(
-            text(
-                """
-                select customer_id, contract_start_date, contract_end_date, current_arr
-                from actual_subscriptions
-                where organization_id = :org
-                """
-            ),
-            {"org": org},
-        ).mappings()
-        last = date(period_dt.year, period_dt.month, 1)
-        # step back one month as inclusive upper bound for "before"
-        if last.month == 1:
-            stop = date(last.year - 1, 12, 1)
-        else:
-            stop = date(last.year, last.month - 1, 1)
-        for raw in rows:
-            if _dec(raw.get("current_arr")) <= 0:
-                continue
-            customer = str(raw.get("customer_id") or "")
-            opened = _as_date(raw.get("contract_start_date"))
-            closed = _as_date(raw.get("contract_end_date"))
-            if not customer or opened is None:
-                continue
-            cursor = opened.replace(day=1)
-            end_cap = stop
-            if closed is not None:
-                end_cap = min(stop, closed.replace(day=1))
-            while cursor <= end_cap:
-                found.setdefault(customer, set()).add(cursor)
-                if cursor.month == 12:
-                    cursor = date(cursor.year + 1, 1, 1)
-                else:
-                    cursor = date(cursor.year, cursor.month + 1, 1)
-    return {cid: sorted(months) for cid, months in found.items()}
-
-
-def _lifetime_first_month(active_months: dict[str, list[date]]) -> dict[str, date]:
-    return {cid: months[0] for cid, months in active_months.items() if months}
+    ).mappings()
+    return {str(row["customer_id"]): dict(row) for row in rows if row["customer_id"]}
 
 
 def _write_history_rows(
@@ -466,23 +400,20 @@ def _write_history_rows(
         {"org": org},
     ).scalar()
     start = int(nxt or 1)
-    for index, values in enumerate(rows):
-        payload: dict[str, Any] = {
+    payloads = [
+        {
             "organization_id": org,
             "source_row_number": start + index,
             "source_filename": filename,
             "period": f"{period}-01",
+            **values,
         }
-        payload.update(values)
-        used = [
-            key
-            for key in payload
-            if key in columns or key in {"organization_id", "source_row_number", "source_filename"}
-        ]
-        names = ", ".join(f'"{key}"' for key in used)
+        for index, values in enumerate(rows)
+    ]
+    managed = {"organization_id", "source_row_number", "source_filename"}
+    used = [key for key in (payloads[0] if payloads else ()) if key in columns or key in managed]
+    names = ", ".join(f'"{key}"' for key in used)
+    if payloads:
         marks = ", ".join(f":{key}" for key in used)
-        db.execute(
-            text(f'insert into "{HISTORY_TABLE}" ({names}) values ({marks})'),
-            {key: payload[key] for key in used},
-        )
+        db.execute(text(f'insert into "{HISTORY_TABLE}" ({names}) values ({marks})'), payloads)
     return True

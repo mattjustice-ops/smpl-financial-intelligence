@@ -233,6 +233,10 @@ def _opportunity_trace(
     movement: str,
     offset: int,
 ) -> dict[str, Any]:
+    if movement in MOVEMENT_LINES and not forecast:
+        customers = _load_movement_pieces(db, organization_id, period, movement, forecast=False)
+        if customers is not None:
+            return _customer_change_trace(db, organization_id, period, grain, movement, customers, offset)
     deals = _load_deals(db, organization_id, period, closed=not forecast)
     if movement:
         deals = [deal for deal in deals if deal.get("type") == movement]
@@ -249,6 +253,60 @@ def _opportunity_trace(
         )
         body["bookings"]["note"] = body["note"]
     return body
+
+
+def _customer_change_trace(
+    db: Session,
+    organization_id: uuid.UUID,
+    period: str,
+    grain: str,
+    movement: str,
+    customers: list[dict[str, Any]],
+    offset: int,
+) -> dict[str, Any]:
+    """A closed ARR line opens to the customers whose contracts changed, with the CRM check beside each."""
+    label = MOVEMENT_LABEL[movement]
+    body = _empty(period, grain, forecast=False, note="")
+    body["bookings"] = _bookings(
+        [{**row, "stage": row.get("check") or ""} for row in customers],
+        forecast=False, aside=False, movement=movement, offset=offset,
+    )
+    note = f"No customer had a {label} this month."
+    if customers:
+        note = f"Each customer's contract change in the month. They add to the {label} line."
+        if len(customers) > DEAL_PAGE:
+            note += f" {len(customers)} customers. The total includes every one."
+    extra = _crm_without_change(db, organization_id, period, movement)
+    if extra:
+        listed = ", ".join(f"{deal['customer']} ${abs(deal['arr']):,.0f}" for deal in extra[:5])
+        more = f" and {len(extra) - 5} more" if len(extra) > 5 else ""
+        note += f" The CRM also has a {label} with no contract change, not counted here: {listed}{more}."
+    body["bookings"].update(note=note, stage_label="CRM check")
+    body["note"] = note
+    return body
+
+
+def _crm_without_change(db: Session, organization_id: uuid.UUID, period: str, movement: str) -> list[dict[str, Any]]:
+    """CRM deals of this kind for customers whose contracts did not change in the month."""
+    changed = {
+        str(row[0] or "")
+        for row in db.execute(
+            text(
+                "select customer_id from actual_customer_arr_history where organization_id = :org "
+                "and substr(cast(period as text), 1, 7) = :period and coalesce(waterfall_line, '') <> ''"
+            ),
+            {"org": str(organization_id), "period": period},
+        )
+    }
+    out = []
+    for raw in fetch_table_rows(db, "actual_opportunities", organization_id):
+        if _deal_period(raw) != period or raw.get("opportunity_type") != movement or is_estimate_line(raw):
+            continue
+        deal = _deal(raw, closed=True)
+        if str(raw.get("customer_id") or "") in changed or (movement not in REDUCING and deal.get("outcome") == "lost"):
+            continue
+        out.append(deal)
+    return sorted(out, key=lambda deal: -abs(deal["arr"]))
 
 
 def _forecast_event_total(db: Session, organization_id: uuid.UUID, period: str, movement: str) -> float | None:
@@ -347,6 +405,7 @@ def _load_movement_pieces(
             "waterfall_line",
             "movement_arr",
             "opportunity_id",
+            "note",
         )
         if name in columns
     ]
@@ -366,6 +425,7 @@ def _load_movement_pieces(
             "customer": str(raw.get("customer_name") or raw.get("customer_id") or ""),
             "type": LINE_LABEL[line],
             "stage": str(raw.get("movement_type") or ""),
+            "check": str(raw.get("note") or ""),
             "owner": "",
             "amount": amount,
             "arr": abs(amount),

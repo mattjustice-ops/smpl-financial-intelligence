@@ -15,10 +15,10 @@ BUCKETS = ("New Business", "Expansion", "Contraction", "Churn", "Reactivation")
 # back to the movement bucket the revenue paragraph expects.
 _LINE_LABEL_TO_BUCKET = {
     "New Logo": "New Business",
-    "Winback": "New Business",
-    "First-Year Expansion": "New Business",
-    "First-Year Contraction": "New Business",
-    "No-Start": "New Business",
+    "Winback": "Reactivation",
+    "First-Year Expansion": "Expansion",
+    "First-Year Contraction": "Contraction",
+    "No-Start": "Churn",
     "Expansion": "Expansion",
     "Contraction": "Contraction",
     "Churn": "Churn",

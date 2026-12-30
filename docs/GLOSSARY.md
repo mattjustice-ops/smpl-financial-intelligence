@@ -26,6 +26,7 @@ Terms as used by the platform and principles layer.
 | Tie-out | Checks that numbers foot; failing checks block or flag loads. |
 | Usage meters / vendor usage | Unit × unit-cost feeds for metered CoR / related accounts. |
 | Waterfall | ARR/MRR or pipeline roll-forward by movement type. |
+| Customer ARR change | One customer's contract ARR at this month-end less the last month-end. Flat means no change: no row that month, and the last ending balance stands. New business means no earlier ARR. A customer that left and came back is named by how long it was gone, under the company's saved definitions. |
 | Forecast P&L account row | One department and one GL account on the forecast engine P&L. Each department is its own block. The forecast cell is millions. |
 | Forecast revenue split | Subscription, recurring services, and implementation on a forecast income statement. Total revenue is those three lines. |
 | Forecast GTM MQLs | The marketing pipeline channel MQL counts on the forecast engine GTM screen. Those channels are the same names as the actual marketing pipeline. A saved version stores those counts on its marketing pipeline. |

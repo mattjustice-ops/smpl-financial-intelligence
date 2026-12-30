@@ -503,7 +503,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
 <script src="/shared/smpl-outlook.js?v=48"></script>
-<script src="/shared/source-trace.js?v=5"></script>
+<script src="/shared/source-trace.js?v=6"></script>
 <script src="/shared/smpl-provenance.js?v=7"></script>
 <script src="/shared/smpl-pipeline.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
@@ -9469,7 +9469,7 @@ function showPipeMonth(p, btn){
     <div class="card">
       <div class="card-title">${isAct ? 'Historical opportunities' : 'Opportunity pipeline'} — ${dealN}</div>
       <div class="card-sub">${isAct
-        ? (fcGtmIsCrmBucket(opps['New Business']) ? 'Closed deals from the CRM — won totals by type equal booked ARR' : 'No CRM deals loaded for this month')
+        ? (fcGtmIsCrmBucket(opps['New Business']) ? 'Closed deals from the CRM. ARR comes from the contracts, so a deal the CRM labels differently can sit on another line' : 'No CRM deals loaded for this month')
         : 'NB / expansion / churn risk — renewals are on the left'}</div>
       ${types.map(t=>{const d=opps[t]||{total:0,weighted:0,count:0};return`<div class="var-row">
         <span class="var-lbl"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${typeColors[t]};margin-right:5px;vertical-align:middle"></span>${t}</span>
