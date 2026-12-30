@@ -443,7 +443,7 @@ button.src-num:hover{color:var(--teal)}
 <script src="/shared/board-commentary.js?v=63"></script>
 <script src="/shared/board-data.js?v=16"></script>
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
-<script src="/shared/financing-rounds.js?v=1"></script>
+<script src="/shared/financing-rounds.js?v=2"></script>
 <script src="/shared/board-ledger.js?v=8"></script>
 <script>
 // ─── DATA ─────────────────────────────────────────────────────────────────
@@ -2449,7 +2449,7 @@ function boardWalkTable(walk) {
     ['Other operating', 'other', true],
     ['CapEx', 'capex', true],
     ['Financing', 'financing', false],
-    ['Unexplained cash', 'unexplained', false],
+    ['Unclassified cash', 'unclassified', false],
     ['Ending cash', 'ending', false],
   ];
   var head = walk.funded.map(function (m) {

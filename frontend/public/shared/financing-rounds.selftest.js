@@ -50,7 +50,7 @@ const walk = fin.directWalk({
   floor: 10000000,
   actual: { "2026-06": { beginning_cash: 32000000, ending_cash: 30000000, collections: 100, payroll: 50, cash_floor: 10000000 } },
   forecast: {
-    "2026-07": { collections: 1000000, payroll: 4000000, commission: 0, vendor: 0, tax: 0, interest: 0, other_operating: 0, capex: 0, financing: 9000000 },
+    "2026-07": { collections: 1000000, payroll: 4000000, commission: 0, vendor: 0, tax: 0, interest: 0, other_operating: 0, capex: 0, financing: 0 },
     "2026-08": { collections: 1000000, payroll: 4000000, commission: 0, vendor: 0, tax: 0, interest: 0, other_operating: 0, capex: 0, financing: 0 },
     "2026-09": { collections: 1000000, payroll: 4000000, commission: 0, vendor: 0, tax: 0, interest: 0, other_operating: 0, capex: 0, financing: 0 },
   },
@@ -58,13 +58,39 @@ const walk = fin.directWalk({
 });
 assert.strictEqual(walk.juneCash, 30000000);
 assert.strictEqual(walk.unfunded[6].ending, 27000000);
-assert.strictEqual(
-  walk.unfunded[5].beginning + walk.unfunded[5].collections - walk.unfunded[5].payroll
-    - walk.unfunded[5].commission - walk.unfunded[5].vendor - walk.unfunded[5].tax
-    - walk.unfunded[5].interest - walk.unfunded[5].other - walk.unfunded[5].capex
-    + walk.unfunded[5].financing + walk.unfunded[5].unexplained,
-  walk.unfunded[5].ending
-);
+assert.strictEqual(walk.unfunded[5].collections, 100);
+assert.strictEqual(walk.unfunded[5].commission, null);
+assert.strictEqual(walk.unfunded[5].ending, 30000000);
+assert.strictEqual(walk.unfunded[5].unclassified, null);
+
+const glWalk = fin.directWalk({
+  periods: ["2026-01", "2026-02"],
+  closeMonth: "2026-01",
+  actual: {
+    "2026-01": {
+      beginning_cash: 1000,
+      ending_cash: 700,
+      collections: null,
+      payroll: null,
+      unclassified: -300,
+    },
+  },
+  forecast: {
+    "2026-02": {
+      beginning_cash: 700,
+      ending_cash: 650,
+      capex: 20,
+      interest: 10,
+      unclassified: -20,
+    },
+  },
+  rounds: [],
+});
+assert.strictEqual(glWalk.unfunded[0].collections, null);
+assert.strictEqual(glWalk.unfunded[0].unclassified, -300);
+assert.strictEqual(glWalk.unfunded[0].ending, 700);
+assert.strictEqual(glWalk.unfunded[1].ending, 650);
+assert.strictEqual(glWalk.unfunded[1].capex, 20);
 assert.strictEqual(walk.unfunded[6].financing, 0);
 assert.strictEqual(walk.funded[6].financing, 0);
 

@@ -143,11 +143,15 @@
   }
 
   function line(row, keys) {
-    if (!row) return 0;
+    if (!row) return null;
     for (var i = 0; i < keys.length; i++) {
       if (row[keys[i]] != null && row[keys[i]] !== "") return Number(row[keys[i]]) || 0;
     }
-    return 0;
+    return null;
+  }
+
+  function amount(value) {
+    return value == null || value === "" ? 0 : Number(value) || 0;
   }
 
   var LINES = {
@@ -166,13 +170,15 @@
   };
 
   function operatingNet(row) {
-    return row.collections - row.payroll - row.commission - row.vendor - row.tax - row.interest - row.other - row.capex;
+    return amount(row.collections) - amount(row.payroll) - amount(row.commission) - amount(row.vendor)
+      - amount(row.tax) - amount(row.interest) - amount(row.other) - amount(row.capex)
+      + amount(row.unclassified);
   }
 
   /**
-   * Full-year sources and uses. Closed months keep the actual bridge.
-   * Open months roll from the close, with the floor plug removed.
-   * Funded months add the confirmed round. Runway uses operating burn and ignores the wire.
+   * Full-year sources and uses. Every month reads the GL cash walk.
+   * Open months keep that ending cash. Funded months add the confirmed round.
+   * Runway uses operating burn and ignores the wire.
    */
   function directWalk(opts) {
     opts = opts || {};
@@ -186,6 +192,7 @@
     function roll(useRound) {
       var months = [];
       var prevEnd = null;
+      var roundCash = 0;
       periods.forEach(function (p) {
         var closed = !!(close && p <= close);
         var src = closed ? actual[p] : forecast[p];
@@ -200,34 +207,33 @@
           interest: line(src, LINES.interest),
           other: line(src, LINES.other),
           capex: line(src, LINES.capex),
-          financing: 0,
-          unexplained: src && src.unexplained != null ? Number(src.unexplained) : (src && src.bridge_check != null ? Number(src.bridge_check) : 0),
+          financing: line(src, LINES.financing),
+          unclassified: src && src.unclassified != null ? Number(src.unclassified) : null,
           beginning: null,
           ending: null,
           missing: !src,
         };
         if (floor == null && src && src.cash_floor != null) floor = Number(src.cash_floor);
-        if (closed && src && src.ending_cash != null) {
-          base.beginning = src.beginning_cash != null ? Number(src.beginning_cash) : prevEnd;
-          base.financing = line(src, LINES.financing);
-          base.ending = Number(src.ending_cash);
-          if (src.unexplained == null && src.bridge_check == null && base.beginning != null) {
-            base.unexplained = cents(base.ending - (base.beginning + operatingNet(base) + base.financing));
-          }
+        var fx = !closed && useRound && fundedFx[p] ? fundedFx[p] : blankEffect();
+        if (!closed && useRound) roundCash = cents(roundCash - amount(fx.interest) + amount(fx.financing));
+        if (!closed && useRound && prevEnd != null) base.beginning = prevEnd;
+        else base.beginning = src && src.beginning_cash != null ? Number(src.beginning_cash) : prevEnd;
+        if (!closed) {
+          base.interest = base.interest == null && !fx.interest ? null : cents(amount(base.interest) + fx.interest);
+          base.financing = base.financing == null && !fx.financing ? null : cents(amount(base.financing) + fx.financing);
+        }
+        if (src && src.ending_cash != null) {
+          base.ending = cents(Number(src.ending_cash) + (!closed && useRound ? roundCash : 0));
           months.push(base);
           prevEnd = base.ending;
           return;
         }
-        var fx = useRound && fundedFx[p] ? fundedFx[p] : blankEffect();
-        base.beginning = prevEnd;
-        base.interest = cents(base.interest + fx.interest);
-        base.financing = cents(fx.financing);
         if (base.beginning == null || !src) {
           months.push(base);
           prevEnd = null;
           return;
         }
-        base.ending = cents(base.beginning + operatingNet(base) + base.financing);
+        base.ending = cents(base.beginning + operatingNet(base) + amount(base.financing));
         months.push(base);
         prevEnd = base.ending;
       });

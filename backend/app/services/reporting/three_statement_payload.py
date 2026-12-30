@@ -676,143 +676,15 @@ def build_cash_bridge_data(
     start_period: str,
     end_period: str,
 ) -> dict[str, dict[str, dict[str, float | None]]]:
-    """Direct cash bridge rows by scenario and period (from *_cash_flow_bridge tables)."""
-    scenarios: dict[str, dict[str, dict[str, float | None]]] = {}
-    field_specs: tuple[tuple[str, tuple[str, ...]], ...] = (
-        ("beginning_cash", ("beginning_cash",)),
-        ("ending_cash", ("ending_cash",)),
-        ("collections", ("cash_collections", "collections", "cash_collections_from_invoices")),
-        ("payroll", ("payroll_cash_out",)),
-        ("commission", ("commission_cash_out",)),
-        ("vendor", ("vendor_cash_out_n30",)),
-        ("tax", ("tax_cash_out",)),
-        ("interest", ("interest_cash_out",)),
-        ("other_operating", ("other_operating_cash_out",)),
-        ("capex", ("capex",)),
-        ("financing", ("financing_to_maintain_cash_floor", "financing")),
-        ("cash_floor", ("cash_floor",)),
+    """Cash walk by scenario and period, from the same GL the statements read."""
+    from app.services.reporting.cash_walk_gl import build_cash_walk_data
+
+    return build_cash_walk_data(
+        db,
+        organization_id,
+        start_period=start_period,
+        end_period=end_period,
     )
-    allowed = set(period_range(start_period, end_period))
-    # Prior-year collections sit on the same bridge. Actual keeps them so a year-to-date
-    # comparison can sum both windows. Budget and forecast stay on the fiscal year.
-    actual_allowed = set(period_range(f"{int(start_period[:4]) - 1}-01", end_period))
-    for scenario, prefix in (("Actual", "actual"), ("Forecast", "forecast"), ("Budget", "budget")):
-        period_ok = actual_allowed if scenario == "Actual" else allowed
-        rows = _read_statement_table(db, organization_id, f"{prefix}_cash_flow_bridge")
-        by_period: dict[str, dict[str, float | None]] = {}
-        for raw in rows:
-            period_raw = raw.get("period") or raw.get("posting_period")
-            if not period_raw:
-                continue
-            period = to_period(str(period_raw))
-            if period not in period_ok:
-                continue
-            bucket: dict[str, float | None] = {}
-            for dst, aliases in field_specs:
-                val = _loaded_collections(raw) if dst == "collections" else _row_field_value(raw, *aliases)
-                if val is not None:
-                    bucket[dst] = val
-            if bucket:
-                by_period[period] = bucket
-        if by_period:
-            scenarios[scenario] = by_period
-    _read_actual_commission_cash_from_gl(db, organization_id, scenarios)
-    _align_bridge_balances_to_statement(db, organization_id, scenarios, allowed)
-    return scenarios
-
-
-def _actual_walk_sum(row: dict[str, float | None]) -> float:
-    """Closed-month sources and uses, before unexplained cash."""
-    return (
-        float(row.get("beginning_cash") or 0)
-        + float(row.get("collections") or 0)
-        - float(row.get("payroll") or 0)
-        - float(row.get("commission") or 0)
-        - float(row.get("vendor") or 0)
-        - float(row.get("tax") or 0)
-        - float(row.get("interest") or 0)
-        - float(row.get("other_operating") or 0)
-        - float(row.get("capex") or 0)
-        + float(row.get("financing") or 0)
-    )
-
-
-def _read_actual_commission_cash_from_gl(
-    db: Session,
-    organization_id: uuid.UUID,
-    scenarios: dict[str, dict[str, dict[str, float | None]]],
-) -> None:
-    """Closed-month commissions cash is the GL cash line. A missing line is $0.
-
-    The other walk lines stay as stored. After the commission line is the GL
-    amount, unexplained cash is ending cash minus that walk. It is not folded
-    into other operating.
-    """
-    actual = scenarios.get("Actual")
-    if not actual:
-        return
-    from app.services.warehouse.compile_schedules import _gl_commission_cash_paid
-
-    for period, row in actual.items():
-        paid = _gl_commission_cash_paid(db, organization_id, period)
-        row["commission"] = 0.0 if paid is None else float(paid)
-        if row.get("beginning_cash") is None or row.get("ending_cash") is None:
-            continue
-        residual = round(float(row["ending_cash"]) - _actual_walk_sum(row), 2)
-        row["unexplained"] = residual
-        row["bridge_check"] = residual
-
-
-def _align_bridge_balances_to_statement(
-    db: Session,
-    organization_id: uuid.UUID,
-    scenarios: dict[str, dict[str, dict[str, float | None]]],
-    allowed: set[str],
-) -> None:
-    """Force bridge beginning/ending cash onto the CFS spine for Budget and Forecast.
-
-    Bridge line items (collections, payroll, …) stay as the only source of that detail.
-    Balances must not contradict the cash flow statement / balance sheet. Prefer CFS;
-    fall back to BS cash for ending when a CFS row is absent.
-    """
-    for scenario, prefix in (("Budget", "budget"), ("Forecast", "forecast")):
-        bucket = scenarios.get(scenario)
-        if not bucket:
-            continue
-        bs_rows, cfs_rows = _gl_statement_rows(db, organization_id, prefix)
-        cfs_by = {
-            to_period(str(raw.get("period") or raw.get("posting_period"))): raw
-            for raw in cfs_rows
-            if raw.get("period") or raw.get("posting_period")
-        }
-        bs_by = {
-            to_period(str(raw.get("period") or raw.get("posting_period"))): raw
-            for raw in bs_rows
-            if raw.get("period") or raw.get("posting_period")
-        }
-        for period, row in bucket.items():
-            if period not in allowed:
-                continue
-            cfs = cfs_by.get(period) or {}
-            bs = bs_by.get(period) or {}
-            beg = _row_field_value(cfs, "beginning_cash")
-            end = _row_field_value(cfs, "ending_cash")
-            if end is None:
-                end = _row_field_value(bs, "cash")
-            if beg is not None:
-                row["beginning_cash"] = beg
-            if end is not None:
-                row["ending_cash"] = end
-
-
-def _align_budget_balances_to_statement(
-    db: Session,
-    organization_id: uuid.UUID,
-    scenarios: dict[str, dict[str, dict[str, float | None]]],
-    allowed: set[str],
-) -> None:
-    """Backward-compatible alias — prefer `_align_bridge_balances_to_statement`. """
-    _align_bridge_balances_to_statement(db, organization_id, scenarios, allowed)
 
 
 def build_unified_outlook_payload(
