@@ -196,6 +196,10 @@ check("save stores revenue, depreciation, interest, tax, and every balance sheet
   html.includes("setEnding('1600', oa)") &&
   html.includes("setEnding('1250', dcC)") &&
   html.includes("statement: 'Balance Sheet'"));
+check("open months roll the close balance sheet and cash flow by the Forecast GL",
+  html.includes("function fcForecastGlStatements(") &&
+  html.includes("The reporting copy is not the source") &&
+  html.includes("fcForecastGlBookReady()"));
 check("save keeps other assets and deferred commissions on the forecast balance sheet",
   html.includes("function fcExportBalanceSheets(") &&
   html.includes("other_assets") &&

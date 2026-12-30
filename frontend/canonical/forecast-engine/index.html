@@ -1111,8 +1111,19 @@ function fcApplyCommissionIS(p, is){
   ['ebitda','op_income','pretax','net_income','ni'].forEach(function(k){ add(k,-d); });
   return out;
 }
+function fcCommissionNiThrough(p){
+  var roll=fcForecastCommissionRoll();
+  if(!roll||!roll.months) return 0;
+  var sum=0;
+  (typeof FC_P!=='undefined'?FC_P:[]).forEach(function(m){
+    if(m>p) return;
+    if(roll.months[m]) sum+=-fcCommissionExpenseDelta(m);
+  });
+  return sum;
+}
 function fcApplyCommissionCFS(p, cfs){
   if(!cfs||!isForecastPeriod(p)) return cfs;
+  if(cfs._commissionApplied) return cfs;
   var saved=typeof fcScreenStmt==='function'?fcScreenStmt(p,'cfs'):null;
   if(saved) return cfs;
   var roll=fcForecastCommissionRoll();
@@ -1127,6 +1138,7 @@ function fcApplyCommissionCFS(p, cfs){
   if(out.cfo!=null) out.cfo=Number(out.cfo)+dNi+dDc;
   if(out.net_change!=null) out.net_change=Number(out.net_change)+dNi+dDc;
   if(out.end_cash!=null) out.end_cash=Number(out.end_cash)+dNi+dDc;
+  out._commissionApplied=true;
   return out;
 }
 function fcApplyCommissionBS(p, bs){
@@ -1140,7 +1152,8 @@ function fcApplyCommissionBS(p, bs){
     +(bs.deferred_commissions_noncurrent!=null?Number(bs.deferred_commissions_noncurrent):0);
   if(!month) return bs;
   var next=month.current+month.noncurrent;
-  var dNi=-fcCommissionExpenseDelta(p);
+  var dNi=typeof fcForecastGlBookReady==='function'&&fcForecastGlBookReady()
+    ? fcCommissionNiThrough(p) : -fcCommissionExpenseDelta(p);
   var cfs=typeof getDisplayCFS==='function'?getDisplayCFS(p):null;
   var oldCash=out.cash!=null?Number(out.cash):null;
   if(cfs&&cfs.end_cash!=null) out.cash=Number(cfs.end_cash);
@@ -1151,6 +1164,215 @@ function fcApplyCommissionBS(p, bs){
   if(out.equity!=null) out.equity=Number(out.equity)+dNi;
   if(out.total_le!=null) out.total_le=Number(out.total_le)+dNi;
   return out;
+}
+
+function fcGlNorm(v){
+  return String(v||'').trim().toLowerCase();
+}
+function fcForecastGlBookReady(){
+  var book=window.SMPL_FORECAST_GL_BOOK;
+  return !!(book && Array.isArray(book.gl_rows) && book.gl_rows.length
+    && Array.isArray(book.close_balances) && book.close_balances.length);
+}
+function fcClassifyBsLine(row){
+  if(fcGlNorm(row&&row.statement).indexOf('balance')<0) return null;
+  var mapped=fcGlNorm(row.mapped_line);
+  if(mapped==='exclude') return null;
+  var mappedLine={cash:'cash',ar:'accounts_receivable',ap:'accounts_payable',deferred_revenue:'deferred_revenue'}[mapped];
+  if(mappedLine) return mappedLine;
+  var byType={
+    cash:'cash', ar:'accounts_receivable', 'accounts receivable':'accounts_receivable',
+    prepaids:'prepaids_and_other_current_assets', 'current assets':'prepaids_and_other_current_assets',
+    'deferred commissions':'deferred_commissions_current',
+    'deferred commissions noncurrent':'deferred_commissions_noncurrent',
+    'fixed assets':'property_and_equipment_net', 'pp&e':'property_and_equipment_net',
+    'property and equipment':'property_and_equipment_net',
+    'construction in progress':'property_and_equipment_net', cip:'property_and_equipment_net',
+    'accumulated depreciation':'accumulated_depreciation',
+    'other assets':'other_assets',
+    'accounts payable':'accounts_payable', ap:'accounts_payable',
+    'accrued expenses':'other_liabilities', accrued:'other_liabilities',
+    'deferred revenue':'deferred_revenue', debt:'debt',
+    'other liabilities':'other_liabilities', equity:'equity'
+  };
+  var line=byType[fcGlNorm(row.expense_type)]||byType[fcGlNorm(row.account_group)];
+  if(line!=='equity') return line||'unmapped';
+  var name=fcGlNorm(row.account_name);
+  if(name.indexOf('retained')>=0) return 'retained_earnings_account';
+  if(name.indexOf('stock comp')>=0 || name.indexOf('sbc')>=0) return 'apic_stock_compensation';
+  return 'paid_in_capital';
+}
+function fcClassifyPlLine(row){
+  var statement=fcGlNorm(row&&row.statement);
+  if(statement.indexOf('balance')>=0) return null;
+  var mapped=fcGlNorm(row.mapped_line);
+  if(mapped==='exclude') return null;
+  if(mapped==='revenue'||mapped==='cogs'||mapped==='sm'||mapped==='rd'||mapped==='ga') return mapped;
+  var category=fcGlNorm(row.statement_category)||fcGlNorm(row.category)||statement;
+  var byCat={
+    revenue:'revenue', cogs:'cogs', 'cost of revenue':'cogs', 'cost of goods sold':'cogs', 'cost of sales':'cogs',
+    'd&a':'da', 'depreciation and amortization':'da', interest:'interest', 'interest expense':'interest',
+    tax:'tax', taxes:'tax', 'income tax':'tax', other:'other', 'other income':'other', 'other expense':'other',
+    'operating expense':'opex', opex:'opex', 'sales and marketing':'sm',
+    'research and development':'rd', 'general and administrative':'ga'
+  };
+  var line=byCat[category];
+  var group=fcGlNorm(row.account_group);
+  var opexGroup={'s&m':'sm','r&d':'rd','g&a':'ga','d&a':'da',interest:'interest'};
+  if(line==='other' && opexGroup[group]==='interest') return 'interest';
+  if(line!=='opex') return line||'unmapped';
+  if(opexGroup[group]) return opexGroup[group];
+  var dept=fcGlNorm(row.department);
+  var opexDept={
+    sales:'sm', marketing:'sm', 'sales and marketing':'sm', 'customer success':'sm',
+    engineering:'rd', product:'rd', 'research and development':'rd',
+    finance:'ga', 'g&a':'ga', 'general and administrative':'ga', all:'ga', support:'ga'
+  };
+  return opexDept[dept]||'unmapped';
+}
+function fcGlIncomeMonth(rows){
+  var b={revenue:0,cogs:0,sm:0,rd:0,ga:0,unmapped:0,da:0,interest:0,other:0,tax:0};
+  (rows||[]).forEach(function(row){
+    var line=fcClassifyPlLine(row);
+    if(!line) return;
+    var amount=Number(row.amount)||0;
+    if(line==='revenue') b.revenue+=-amount;
+    else b[line]=(b[line]||0)+amount;
+  });
+  var totalOpex=b.sm+b.rd+b.ga+b.unmapped;
+  var pretax=b.revenue-b.cogs-totalOpex-b.da-b.interest-b.other;
+  return {da:b.da, net_income:pretax-b.tax};
+}
+function fcFootDisplayBs(bs){
+  if(!bs) return bs;
+  var out=Object.assign({},bs);
+  out.total_assets=(Number(out.cash)||0)+(Number(out.ar)||0)+(Number(out.prepaids)||0)
+    +(Number(out.deferred_commissions_current)||0)+(Number(out.deferred_commissions_noncurrent)||0)
+    +(Number(out.ppe)||0)+(Number(out.other_assets)||0);
+  out.total_liab=(Number(out.ap)||0)+(Number(out.dr)||0)+(Number(out.debt)||0)+(Number(out.other_liab)||0);
+  out.total_liabilities=out.total_liab;
+  if(out.equity!=null) out.total_le=out.total_liab+Number(out.equity);
+  return out;
+}
+var _fcGlStmtCache=null;
+function invalidateForecastGlStatements(){_fcGlStmtCache=null; invalidateCfsChain();}
+/** Open months roll the close balances by Forecast GL activity. The reporting copy is not the source. */
+function fcForecastGlStatements(){
+  if(_fcGlStmtCache) return _fcGlStmtCache;
+  if(!fcForecastGlBookReady()) return null;
+  var book=window.SMPL_FORECAST_GL_BOOK;
+  var close=typeof getCloseMonth==='function'?getCloseMonth():'';
+  var periods=(typeof FC_P!=='undefined'&&FC_P.length)?FC_P:[];
+  var running={
+    cash:0, accounts_receivable:0, prepaids_and_other_current_assets:0,
+    deferred_commissions_current:0, deferred_commissions_noncurrent:0,
+    property_and_equipment_net:0, other_assets:0, accounts_payable:0,
+    deferred_revenue:0, debt:0, other_liabilities:0,
+    paid_in_capital:0, apic_stock_compensation:0, retained_earnings_account:0, unmapped:0
+  };
+  (book.close_balances||[]).forEach(function(row){
+    var line=fcClassifyBsLine(Object.assign({statement:'Balance Sheet'}, row));
+    if(!line || line==='retained_earnings_account') return;
+    if(line==='accumulated_depreciation') line='property_and_equipment_net';
+    running[line]=(running[line]||0)+(Number(row.amount)||0);
+  });
+  var closeBs=typeof getOutlookBS==='function'?getOutlookBS(close):null;
+  var closeAssets=running.cash+running.accounts_receivable+running.prepaids_and_other_current_assets
+    +running.deferred_commissions_current+running.deferred_commissions_noncurrent
+    +running.property_and_equipment_net+running.other_assets;
+  var closeLiab=-(running.accounts_payable+running.deferred_revenue+running.debt+running.other_liabilities);
+  var equity=closeBs&&closeBs.equity!=null?Number(closeBs.equity):(closeAssets-closeLiab);
+  var priorCash=running.cash;
+  var activityByPeriod={};
+  var nonCashByPeriod={};
+  var incomeRows={};
+  (book.gl_rows||[]).forEach(function(row){
+    var period=String(row.period||'').slice(0,7);
+    if(!period) return;
+    if(fcGlNorm(row.statement).indexOf('balance')>=0){
+      var line=fcClassifyBsLine(row);
+      if(!line || line==='retained_earnings_account') return;
+      var amount=Number(row.amount)||0;
+      if(!activityByPeriod[period]) activityByPeriod[period]={};
+      if(!nonCashByPeriod[period]) nonCashByPeriod[period]={};
+      if(line==='accumulated_depreciation'){
+        activityByPeriod[period].property_and_equipment_net=(activityByPeriod[period].property_and_equipment_net||0)+amount;
+        nonCashByPeriod[period].property_and_equipment_net=(nonCashByPeriod[period].property_and_equipment_net||0)+amount;
+        return;
+      }
+      activityByPeriod[period][line]=(activityByPeriod[period][line]||0)+amount;
+      if(fcGlNorm(row.department)==='balance sheet activity'){
+        nonCashByPeriod[period][line]=(nonCashByPeriod[period][line]||0)+amount;
+      }
+    } else {
+      if(!incomeRows[period]) incomeRows[period]=[];
+      incomeRows[period].push(row);
+    }
+  });
+  var bsOut={};
+  var cfsOut={};
+  var wc={
+    accounts_receivable:'chg_ar', prepaids_and_other_current_assets:'chg_pre',
+    deferred_commissions_current:'chg_dc', deferred_commissions_noncurrent:'chg_dc',
+    accounts_payable:'chg_ap', deferred_revenue:'chg_dr', other_liabilities:'chg_ol'
+  };
+  periods.forEach(function(period){
+    var activity=activityByPeriod[period]||{};
+    var nonCash=nonCashByPeriod[period]||{};
+    Object.keys(activity).forEach(function(line){
+      running[line]=(running[line]||0)+activity[line];
+    });
+    var income=fcGlIncomeMonth(incomeRows[period]||[]);
+    var ni=income.net_income;
+    equity=equity+ni-(activity.apic_stock_compensation||0)-(activity.paid_in_capital||0);
+    var assets=running.cash+running.accounts_receivable+running.prepaids_and_other_current_assets
+      +running.deferred_commissions_current+running.deferred_commissions_noncurrent
+      +running.property_and_equipment_net+running.other_assets;
+    var liab=-(running.accounts_payable+running.deferred_revenue+running.debt+running.other_liabilities);
+    bsOut[period]={
+      cash:running.cash, ar:running.accounts_receivable,
+      prepaids:running.prepaids_and_other_current_assets,
+      deferred_commissions_current:running.deferred_commissions_current,
+      deferred_commissions_noncurrent:running.deferred_commissions_noncurrent,
+      ppe:running.property_and_equipment_net, property_and_equipment_net:running.property_and_equipment_net,
+      other_assets:running.other_assets,
+      ap:-running.accounts_payable, dr:-running.deferred_revenue, deferred_rev:-running.deferred_revenue,
+      debt:-running.debt, other_liab:-running.other_liabilities,
+      equity:equity, total_assets:assets, total_liab:liab, total_liabilities:liab, total_le:liab+equity,
+      is_actual:false, _src:'forecast_gl'
+    };
+    var cf={
+      chg_ar:0, chg_pre:0, chg_dc:0, chg_ap:0, chg_dr:0, chg_ol:0,
+      capex:0, chg_oa:0, cff:0, sbc:0, equity_issuance:0, unclassified:0
+    };
+    var nonCashTotal=0;
+    Object.keys(nonCash).forEach(function(line){ nonCashTotal+=-nonCash[line]; });
+    cf.sbc=-(nonCash.apic_stock_compensation||0);
+    cf.other_non_cash=nonCashTotal-income.da-cf.sbc;
+    Object.keys(activity).forEach(function(line){
+      var cashEffect=-(activity[line]-(nonCash[line]||0));
+      if(wc[line]) cf[wc[line]]+=cashEffect;
+      else if(line==='property_and_equipment_net') cf.capex+=cashEffect;
+      else if(line==='other_assets') cf.chg_oa+=cashEffect;
+      else if(line==='debt' || line==='paid_in_capital') cf.cff+=cashEffect;
+      else if(line==='apic_stock_compensation') cf.cff+=cashEffect;
+      else if(line!=='cash') cf.unclassified+=cashEffect;
+    });
+    var wcTotal=cf.chg_ar+cf.chg_pre+cf.chg_dc+cf.chg_ap+cf.chg_dr+cf.chg_ol;
+    cf.cfo=ni+nonCashTotal+wcTotal+cf.unclassified;
+    cf.cfi=cf.capex+cf.chg_oa;
+    cf.beg_cash=priorCash;
+    cf.ni=ni;
+    cf.da=income.da;
+    cf.net_change=cf.cfo+cf.cfi+cf.cff;
+    cf.end_cash=cf.beg_cash+cf.net_change;
+    cf.is_actual=false;
+    cf._src='forecast_gl';
+    cfsOut[period]=cf;
+    priorCash=running.cash;
+  });
+  _fcGlStmtCache={bs:bsOut, cfs:cfsOut};
+  return _fcGlStmtCache;
 }
 
 function getDisplayBS(p){
@@ -1180,7 +1402,13 @@ function getDisplayBS(p){
   if(savedBs) return savedBs;
   // Cash = displayed CFS ending cash (same spine as the Cash Flow tab).
   var cfs=getDisplayCFS(p);
-  var wh=getOutlookBS(p);
+  var rolled=isForecastPeriod(p)&&typeof fcForecastGlStatements==='function'?fcForecastGlStatements():null;
+  var wh=null;
+  if(isForecastPeriod(p)&&typeof fcForecastGlBookReady==='function'&&fcForecastGlBookReady()){
+    wh=rolled&&rolled.bs[p]?Object.assign({},rolled.bs[p]):null;
+  } else {
+    wh=getOutlookBS(p);
+  }
   if(wh){
     // Lever / plan changes carried by the cash flow chain (cumulative vs the loaded forecast).
     var ov=cfs&&cfs._ov;
@@ -1200,7 +1428,9 @@ function getDisplayBS(p){
       add('total_le',ov.ap+(ov.dr||0)+(ov.debt||0)+ov.eq);
       if(ov.debt) wh.debt=(Number(wh.debt)||0)+ov.debt;
     }
-    return fcApplyCommissionBS(p, tieBsCashToCfs(enrichForecastBS(wh,cfs),cfs));
+    var shown=fcApplyCommissionBS(p, tieBsCashToCfs(enrichForecastBS(wh,cfs),cfs));
+    if(isForecastPeriod(p)&&typeof fcForecastGlBookReady==='function'&&fcForecastGlBookReady()) return fcFootDisplayBs(shown);
+    return shown;
   }
   return null;
 }
@@ -1208,7 +1438,7 @@ function getDisplayBS(p){
 var _cfsChainCache=null;
 var _fcFinFx=null;
 var _scenarioDirty=false;
-function invalidateCfsChain(){_cfsChainCache=null;}
+function invalidateCfsChain(){_cfsChainCache=null;_fcGlStmtCache=null;}
 var _fcPlCache=null;
 function markScenarioDirty(){
   if (!window._fcSnapshotLock && window._fcScreenVersion && window._fcScreenVersion.status === 'draft' && typeof fcPaintScreenNote === 'function') {
@@ -1226,12 +1456,12 @@ function getCfsChain(){
 function getDisplayCFS(p){
   if(fcOpenDraftRow(p,'cfs')){
     var draftChain=getCfsChain();
-    if(draftChain[p]) return fcApplyCommissionCFS(p, draftChain[p]);
+    if(draftChain[p]) return draftChain[p];
   }
   var savedCfs=fcScreenStmt(p,'cfs');
   if(savedCfs) return savedCfs;
   var chain=getCfsChain();
-  if(chain[p]) return fcApplyCommissionCFS(p, chain[p]);
+  if(chain[p]) return chain[p];
   if(isForecastPeriod(p)) return null;
   return getOutlookCFS(p);
 }
@@ -1936,6 +2166,7 @@ function buildCFSChain(cfg){
   var chain={};
   var prev_end=null;
   var ov={ar:0,ap:0,dr:0,ppe:0,cash:0,eq:0,debt:0};
+  var priorPlanCash=0;
   allP.forEach(function(p){
     if(!isForecastPeriod(p)){
       var act=cfsFromWarehouse(p);
@@ -1948,7 +2179,9 @@ function buildCFSChain(cfg){
       prev_end=act.end_cash;
       return;
     }
-    var wh=cfsFromWarehouse(p);
+    var rolled=typeof fcForecastGlStatements==='function'?fcForecastGlStatements():null;
+    var bookReady=typeof fcForecastGlBookReady==='function'&&fcForecastGlBookReady();
+    var wh=bookReady?(rolled&&rolled.cfs[p]?Object.assign({},rolled.cfs[p]):null):cfsFromWarehouse(p);
     if(!wh){ prev_end=null; return; }
     var o=fcPlanOverlay(p);
     var wc=fcWcLeverDelta(p,o);
@@ -1971,13 +2204,24 @@ function buildCFSChain(cfg){
     add('cff',dCff);
     var end=wh.end_cash+ov.cash;
     var beg=prev_end!=null?prev_end:(wh.beg_cash!=null?wh.beg_cash+ov.cash-dCfo-dCapex-dCff:null);
-    if(beg!=null){ row.beg_cash=beg; row.net_change=end-beg; }
-    row.end_cash=end;
+    if(bookReady&&beg!=null&&wh.beg_cash!=null&&wh.end_cash!=null){
+      var monthNet=(wh.end_cash-wh.beg_cash)+(ov.cash-priorPlanCash);
+      row.beg_cash=beg;
+      row.net_change=monthNet;
+      row.end_cash=beg+monthNet;
+    } else {
+      if(beg!=null){ row.beg_cash=beg; row.net_change=end-beg; }
+      row.end_cash=end;
+    }
+    priorPlanCash=ov.cash;
     row.is_actual=false;
-    row._src=(ov.cash||ov.ar||ov.ap||ov.dr||ov.ppe||ov.eq)?'warehouse_plus_changes':'warehouse';
+    row._src=bookReady
+      ? ((ov.cash||ov.ar||ov.ap||ov.dr||ov.ppe||ov.eq)?'forecast_gl_plus_changes':'forecast_gl')
+      : ((ov.cash||ov.ar||ov.ap||ov.dr||ov.ppe||ov.eq)?'warehouse_plus_changes':'warehouse');
     row._ov=Object.assign({},ov);
+    row=fcApplyCommissionCFS(p, row);
     chain[p]=row;
-    prev_end=end;
+    prev_end=row.end_cash!=null?row.end_cash:end;
   });
   return chain;
 }
@@ -6412,6 +6656,8 @@ async function loadForecastGlBook() {
     if (!res.ok) return;
     window.SMPL_FORECAST_GL_BOOK = await res.json();
     _fcPlCache = null;
+    if (typeof invalidateForecastGlStatements === 'function') invalidateForecastGlStatements();
+    else if (typeof invalidateCfsChain === 'function') invalidateCfsChain();
   } catch (e) {
     /* The P&L keeps the warehouse rows already on screen. */
   }
@@ -7757,14 +8003,17 @@ function renderCash(area){
     {lbl:'Net Income',key:'ni',indent:true},
     {lbl:'Depreciation & Amortization',key:'da',indent:true},
     {lbl:'Stock-Based Compensation',key:'sbc',indent:true},
+    {lbl:'Other Non-Cash',key:'other_non_cash',indent:true},
     {lbl:'Change in Accounts Receivable',key:'chg_ar',indent:true},
     {lbl:'Change in Deferred Revenue',key:'chg_dr',indent:true},
     {lbl:'Change in Accounts Payable',key:'chg_ap',indent:true},
     {lbl:'Change in Prepaids',key:'chg_pre',indent:true},
     {lbl:'Change in Deferred Commissions',key:'chg_dc',indent:true},
+    {lbl:'Change in Other Liabilities',key:'chg_ol',indent:true},
     {lbl:'Cash from Operations (CFO)',key:'cfo',type:'sub',highlight:true},
     {type:'sec',lbl:'Investing Activities'},
     {lbl:'Capital Expenditures',key:'capex',indent:true,inv:true},
+    {lbl:'Change in Other Assets',key:'chg_oa',indent:true},
     {lbl:'Cash from Investing (CFI)',key:'cfi',type:'sub'},
     {type:'sec',lbl:'Financing Activities'},
     {lbl:'Funding round',key:'cff',indent:true},
@@ -7931,7 +8180,7 @@ function renderBS(area){
 
   area.innerHTML=`<div class="slide">
     <div class="slide-title">Balance Sheet · ${hz.replace('p','+')} Horizon</div>
-    <div class="slide-sub">Cash ties to CFS ending cash ${tieOk?'<span class="tie-ok">✓</span>':'<span style="color:var(--amber)">⚠</span>'} · Loaded balance sheet with plan and lever changes</div>
+    <div class="slide-sub">Cash ties to CFS ending cash ${tieOk?'<span class="tie-ok">✓</span>':'<span style="color:var(--amber)">⚠</span>'} · Open months roll the close by the Forecast GL, with plan and lever changes</div>
     ${buildKPIs(res)}
     <div>
         <div class="ts-stmt-hdr">
@@ -10653,6 +10902,7 @@ function buildForecastTableRows(res, lv, vid, orgId, asOf){
       depreciation_and_amortization:n(c.da),stock_based_compensation:n(c.sbc),change_in_accounts_receivable:n(c.chg_ar),
       change_in_deferred_revenue:n(c.chg_dr),change_in_accounts_payable:n(c.chg_ap),change_in_prepaids:n(c.chg_pre),
       change_in_deferred_commissions:n(c.chg_dc),
+      other_non_cash:n(c.other_non_cash),change_in_other_liabilities:n(c.chg_ol),
       net_cash_from_operating_activities:n(c.cfo),capital_expenditures:n(c.capex),net_cash_from_investing_activities:n(c.cfi),
       net_cash_from_financing_activities:n(c.cff),net_change_in_cash:n(c.net_change),ending_cash:n(c.end_cash)};}),
     forecast_balance_sheet:rowsFor(r=>{const b=exportBs[r.p]||r.bs;return b&&{cash:n(b.cash),accounts_receivable:n(b.ar),ppe_net:n(b.ppe),
@@ -11402,6 +11652,7 @@ function fcIndexSavedForecast(tables, levers){
       sbc: fcNum(r.stock_based_compensation), chg_ar: fcNum(r.change_in_accounts_receivable),
       chg_dr: fcNum(r.change_in_deferred_revenue), chg_ap: fcNum(r.change_in_accounts_payable),
       chg_pre: fcNum(r.change_in_prepaids), chg_dc: fcNum(r.change_in_deferred_commissions),
+      other_non_cash: fcNum(r.other_non_cash), chg_ol: fcNum(r.change_in_other_liabilities),
       cfo: fcNum(r.net_cash_from_operating_activities),
       capex: fcNum(r.capital_expenditures), cfi: fcNum(r.net_cash_from_investing_activities),
       cff: fcNum(r.net_cash_from_financing_activities), net_change: fcNum(r.net_change_in_cash),
