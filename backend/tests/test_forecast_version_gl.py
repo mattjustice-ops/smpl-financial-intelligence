@@ -13,7 +13,12 @@ from sqlalchemy.orm import sessionmaker
 from app.db.base import Base
 from app.models.demo_finance import GlActual
 from app.services.forecast_gl_detail import service as forecast_gl_detail_service
-from app.services.forecast_version_gl import detail_foots_income, footing_lines, write_version_gl_detail
+from app.services.forecast_version_gl import (
+    detail_foots_income,
+    footing_lines,
+    version_detail_problems,
+    write_version_gl_detail,
+)
 from app.services.reporting.gl_income_statement import fetch_gl_pl_rows_for_book
 
 
@@ -34,6 +39,28 @@ def test_detail_that_does_not_equal_the_statement_does_not_foot() -> None:
     detail = [{"period": "2026-10", "line_type": "sm", "department": "Marketing", "gl_account": "Paid Search", "forecast_amount": "80"}]
     assert not detail_foots_income(detail, income)
     assert footing_lines(detail, income) == {}
+
+
+def test_version_problems_name_the_line_and_the_missing_field() -> None:
+    row = {
+        "period": "2026-10",
+        "line_type": "sm",
+        "department": "Marketing",
+        "account_number": "6300",
+        "account_name": "Paid Search",
+        "expense_type": "Marketing Programs",
+        "forecast_amount": "100",
+    }
+    income = [{"period": "2026-10", "sales_and_marketing": "100"}]
+    assert version_detail_problems({"forecast_income_statement": income, "forecast_gl_detail": [row]}) == []
+    short = version_detail_problems(
+        {"forecast_income_statement": income, "forecast_gl_detail": [{**row, "forecast_amount": "80"}]}
+    )
+    assert short == ["2026-10 Sales & Marketing: the accounts do not equal the income statement."]
+    blank = version_detail_problems(
+        {"forecast_income_statement": income, "forecast_gl_detail": [{**row, "expense_type": ""}]}
+    )
+    assert blank == ["2026-10 Paid Search: no expense type."]
 
 
 def test_copy_gl_detail_does_not_sync_onto_the_live_forecast() -> None:

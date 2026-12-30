@@ -3,6 +3,7 @@
 from app.services.forecast_export_book import (
     ENGINE_OWNED,
     is_export_table,
+    one_version_rows,
     period_column,
     row_is_open,
 )
@@ -46,3 +47,13 @@ def test_open_months_only() -> None:
     assert not row_is_open("2026-09-01", "2026-09")
     assert not row_is_open("2026-08", "2026-09")
     assert not row_is_open(None, "2026-09")
+
+
+def test_a_loaded_version_does_not_double_the_pipeline() -> None:
+    upload = {"opportunity_id": "A", "forecast_version_id": None}
+    in_use = {"opportunity_id": "A", "forecast_version_id": "v1"}
+    other = {"opportunity_id": "A", "forecast_version_id": "v2"}
+    assert one_version_rows([upload, in_use, other], "v1") == [in_use]
+    assert one_version_rows([upload, other], "v1") == [upload]
+    assert one_version_rows([upload, in_use], None) == [upload]
+    assert one_version_rows([{"customer_id": "C"}], "v1") == [{"customer_id": "C"}]

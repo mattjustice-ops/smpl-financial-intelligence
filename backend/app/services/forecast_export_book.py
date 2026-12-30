@@ -17,6 +17,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.forecast_version_service import resolve_reporting_forecast_version_id
+
 _NAME = re.compile(r"^forecast_[a-z0-9_]+$")
 _COLUMN = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -88,6 +90,22 @@ def row_is_open(value: Any, as_of: str) -> bool:
     return bool(month and month > as_of)
 
 
+def _stamp(row: dict[str, Any]) -> str:
+    return str(row.get("forecast_version_id") or "").strip()
+
+
+def one_version_rows(rows: list[dict[str, Any]], version_id: str | None) -> list[dict[str, Any]]:
+    """Rows of the forecast in use. The original upload counts only when that version has none here.
+
+    Loading a version writes its own stamped copy beside the original upload. Reading
+    both would double the pipeline on every new save.
+    """
+    if not rows or "forecast_version_id" not in rows[0]:
+        return rows
+    own = [row for row in rows if version_id and _stamp(row) == version_id]
+    return own or [row for row in rows if not _stamp(row)]
+
+
 def _cell(value: Any) -> Any:
     if value is None:
         return None
@@ -123,6 +141,8 @@ def load_forecast_export_book(
         )
     ).scalars().all()
     org = str(organization_id)
+    in_use = resolve_reporting_forecast_version_id(db, organization_id)
+    version_id = str(in_use) if in_use else None
     book: dict[str, list[dict[str, Any]]] = {}
     for name in names:
         if not is_export_table(str(name)):
@@ -157,6 +177,7 @@ def load_forecast_export_book(
             if when is not None and not row_is_open(item.get(when), as_of):
                 continue
             out.append(item)
+        out = one_version_rows(out, version_id)
         if out:
             book[str(name)] = out
     return book

@@ -258,6 +258,51 @@ def detail_foots_income(detail: list[dict[str, Any]], income: list[dict[str, Any
     return all(covered[period] <= foots.get(period, set()) for period in covered)
 
 
+_LINE_LABEL = {
+    "revenue": "Revenue",
+    "cogs": "Cost of revenue",
+    "sm": "Sales & Marketing",
+    "rd": "Research & Development",
+    "ga": "General & Administrative",
+    "da": "Depreciation",
+    "interest": "Interest",
+    "tax": "Tax",
+}
+
+
+def version_detail_problems(tables: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """Why a version's own accounts cannot stand behind its income statement. Empty when they can."""
+    income = [row for row in (tables.get("forecast_income_statement") or []) if isinstance(row, dict)]
+    detail = [row for row in (tables.get("forecast_gl_detail") or []) if isinstance(row, dict)]
+    if not income:
+        return []
+    if not detail:
+        return ["This version has no department and account rows."]
+    foots = footing_lines(detail, income)
+    problems: list[str] = []
+    for saved in income:
+        period = str(saved.get("period") or "")[:7]
+        for line, keys in _LINE_IS.items():
+            amount = _num(saved, *keys)
+            if amount is None or line in foots.get(period, set()):
+                continue
+            covered = any(str(row.get("period") or "")[:7] == period and _detail_line(row) == line for row in detail)
+            if abs(amount) > 1 or covered:
+                problems.append(f"{period} {_LINE_LABEL[line]}: the accounts do not equal the income statement.")
+    for row in detail:
+        if _is_balance_sheet_detail(row):
+            continue
+        missing = [
+            key.replace("_", " ")
+            for key in ("department", "account_number", "account_name", "expense_type")
+            if not str(row.get(key) or "").strip()
+        ]
+        if missing:
+            name = str(row.get("account_name") or row.get("gl_account") or "An account")
+            problems.append(f"{str(row.get('period') or '')[:7]} {name}: no {', '.join(missing)}.")
+    return problems
+
+
 def _is_balance_sheet_detail(row: dict[str, Any]) -> bool:
     statement = str(row.get("statement") or "").strip().lower()
     line = str(row.get("line_type") or "").strip().lower()

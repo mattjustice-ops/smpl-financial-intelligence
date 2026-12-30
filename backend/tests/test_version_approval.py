@@ -41,6 +41,22 @@ def db_session():
     session.close()
 
 
+TABLES = {
+    "forecast_income_statement": [{"period": "2026-10", "revenue": "1"}],
+    "forecast_gl_detail": [
+        {
+            "period": "2026-10",
+            "line_type": "revenue",
+            "department": "Revenue",
+            "account_number": "4000",
+            "account_name": "Subscription Revenue",
+            "expense_type": "Revenue",
+            "forecast_amount": "1",
+        }
+    ],
+}
+
+
 def _org(db) -> Organization:
     org = Organization(id=uuid.uuid4(), name="Approve Co", status="active", plan="growth")
     db.add(org)
@@ -119,13 +135,14 @@ def test_forecast_approve_writes_version_copy_and_leaves_the_book(db_session, mo
 
     monkeypatch.setattr(fvs, "promote_forecast_tables", _tables)
     monkeypatch.setattr(fvs, "post_engine_ledger", _ledger)
+    monkeypatch.setattr(fvs, "write_version_gl_detail", lambda *args: 1)
     monkeypatch.setattr("app.services.reporting.outlook_cache.forget_outlook", lambda oid: None)
     version = ForecastVersion(
         organization_id=org.id,
         version_name="Draft A",
         status="draft",
         as_of_period="2026-09",
-        results={"tables": {"forecast_income_statement": [{"period": "2026-10", "revenue": "1"}]}},
+        results={"tables": TABLES},
     )
     db_session.add(version)
     db_session.commit()
@@ -136,6 +153,26 @@ def test_forecast_approve_writes_version_copy_and_leaves_the_book(db_session, mo
     assert calls["row_version"] == f"Forecast:{version.id}"
     assert calls["ledger"] == f"Forecast:{version.id}"
     assert db_session.get(Organization, org.id).active_forecast_version_id == active_id
+
+
+def test_forecast_approve_stops_when_the_version_has_no_accounts_of_its_own(db_session, monkeypatch) -> None:
+    org = _org(db_session)
+    monkeypatch.setattr(fvs, "require_org_promoter", lambda db, oid: (org, None))
+    monkeypatch.setattr(fvs, "get_organization_or_404", lambda db, oid, module=None: org)
+    version = ForecastVersion(
+        organization_id=org.id,
+        version_name="Totals only",
+        status="draft",
+        as_of_period="2026-09",
+        results={"tables": {"forecast_income_statement": [{"period": "2026-10", "revenue": "1"}]}},
+    )
+    db_session.add(version)
+    db_session.commit()
+    with pytest.raises(HTTPException) as exc:
+        fvs.approve_forecast_version(db_session, org.id, version.id)
+    assert exc.value.status_code == 409
+    assert "no department and account rows" in str(exc.value.detail)
+    assert db_session.get(ForecastVersion, version.id).approved_at is None
 
 
 def test_budget_save_clears_approval_and_promote_requires_it(db_session, monkeypatch) -> None:
@@ -234,6 +271,7 @@ def test_forecast_load_writes_the_copy_and_leaves_the_book(db_session, monkeypat
 
     monkeypatch.setattr(fvs, "promote_forecast_tables", _tables)
     monkeypatch.setattr(fvs, "post_engine_ledger", _ledger)
+    monkeypatch.setattr(fvs, "write_version_gl_detail", lambda *args: 1)
     monkeypatch.setattr("app.services.reporting.outlook_cache.forget_outlook", lambda oid: None)
     version = ForecastVersion(
         organization_id=org.id,
@@ -241,7 +279,7 @@ def test_forecast_load_writes_the_copy_and_leaves_the_book(db_session, monkeypat
         status="draft",
         as_of_period="2026-09",
         approved_at=datetime.now(timezone.utc),
-        results={"tables": {"forecast_income_statement": [{"period": "2026-10", "revenue": "1"}]}},
+        results={"tables": TABLES},
     )
     db_session.add(version)
     db_session.commit()

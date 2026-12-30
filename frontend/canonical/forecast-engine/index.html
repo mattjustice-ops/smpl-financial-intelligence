@@ -582,16 +582,17 @@ function getForecastARR(p){
 }
 
 function getOutlookIS(p){
-  var draft=fcOpenDraftRow(p,'is');
-  if(draft) return draft;
+  if(isForecastPeriod(p)&&fcForecastGlBookReady()) return fcLedgerIncome(p);
   if(!window.SMPLOutlook) return null;
   var row=window.SMPLOutlook.getWarehouseIS(p,ALL_P,getCloseMonth());
   return outlookRowHasValues(row)?row:null;
 }
 
 function getOutlookCFS(p){
-  var draft=fcOpenDraftRow(p,'cfs');
-  if(draft) return draft;
+  if(isForecastPeriod(p)&&fcForecastGlBookReady()){
+    var rolled=fcForecastGlStatements();
+    return rolled&&rolled.cfs[p]?rolled.cfs[p]:null;
+  }
   if(!window.SMPLOutlook) return null;
   var row=window.SMPLOutlook.getWarehouseCFS(p,ALL_P,getCloseMonth());
   return outlookRowHasValues(row)?row:null;
@@ -611,8 +612,10 @@ function cfsFromWarehouse(p){
 }
 
 function getOutlookBS(p){
-  var draft=fcOpenDraftRow(p,'bs');
-  if(draft) return draft;
+  if(isForecastPeriod(p)&&fcForecastGlBookReady()){
+    var rolled=fcForecastGlStatements();
+    return rolled&&rolled.bs[p]?rolled.bs[p]:null;
+  }
   if(!window.SMPLOutlook) return null;
   var row=window.SMPLOutlook.getWarehouseBS(p,ALL_P,getCloseMonth());
   return outlookRowHasValues(row)?row:null;
@@ -642,6 +645,19 @@ function fcArrLeversMatchOpenDraft(){
   if(lv.churn!=null && fcArrState.churn!==asPct(lv.churn)) return false;
   if(lv.ren_adj!=null && fcArrState.ren!==asPct(lv.ren_adj)) return false;
   return true;
+}
+
+/** Saved revenue of the open draft while its revenue inputs are unchanged. Null means the engine works revenue out again. */
+function fcDraftRevenueRow(p){
+  if(!fcArrLeversMatchOpenDraft()) return null;
+  var plan=window._fcScreenVersion.levers.plan||{};
+  var same=function(a,b){ return JSON.stringify(a||{})===JSON.stringify(b||{}); };
+  if(!same(plan.recSvcPctEdits,fcRecSvcPctEdits)||!same(plan.implFeeEdits,fcImplFeeEdits)) return null;
+  var is=fcOpenDraftRow(p,'is'), cfs=fcOpenDraftRow(p,'cfs');
+  if(!is||is.revenue==null||!cfs||cfs.chg_dr==null) return null;
+  var row=fcRestoreDraftRevenueSplit(p,is);
+  if(row._revenueSplitMissing||!fcRowHasRevenueSplit(row)) return null;
+  return {sub:fcRowSub(row), rsvc:fcRowRecSvc(row), impl:fcRowImpl(row), chg_dr:Number(cfs.chg_dr)||0};
 }
 
 function enrichForecastIS(is){
@@ -819,22 +835,22 @@ function fcPlanOverlay(p){
   if(!w) return null;
   var lv=getLevers(), seed=fcLeverSeed();
   var wRev=Number(w.revenue)||0;
-  var keepDraftRevenue=fcArrLeversMatchOpenDraft();
-  var bridge=keepDraftRevenue?null:fcRevenueBridge()[p];
-  var dSub=keepDraftRevenue?0:(bridge&&bridge.sub!=null?bridge.sub-fcRowSub(w):fcArrLeverSubDelta(p));
+  var kept=fcDraftRevenueRow(p);
+  var bridge=kept?null:fcRevenueBridge()[p];
+  var dSub=kept?kept.sub-fcRowSub(w):(bridge&&bridge.sub!=null?bridge.sub-fcRowSub(w):fcArrLeverSubDelta(p));
   if(Math.abs(dSub)<0.5) dSub=0;
   var dDr=0;
-  if(bridge&&bridge.chg_dr!=null){
+  var nextDr=kept?kept.chg_dr:(bridge&&bridge.chg_dr!=null?bridge.chg_dr:null);
+  if(nextDr!=null){
     var cfs=getOutlookCFS(p);
     var loadedDr=cfs&&cfs.chg_dr!=null?Number(cfs.chg_dr):0;
-    dDr=bridge.chg_dr-loadedDr;
+    dDr=nextDr-loadedDr;
     if(Math.abs(dDr)<0.5) dDr=0;
   }
-  var dRsvc=(fcRowSub(w)+dSub)*fcRecSvcPct(p)-fcRowRecSvc(w);
-  var dImpl=fcImplRevenue(p)-fcRowImpl(w);
+  var dRsvc=kept?kept.rsvc-fcRowRecSvc(w):(fcRowSub(w)+dSub)*fcRecSvcPct(p)-fcRowRecSvc(w);
+  var dImpl=kept?kept.impl-fcRowImpl(w):fcImplRevenue(p)-fcRowImpl(w);
   if(Math.abs(dRsvc)<0.5) dRsvc=0;
   if(Math.abs(dImpl)<0.5) dImpl=0;
-  if(keepDraftRevenue){ dRsvc=0; dImpl=0; dDr=0; }
   var dRev=dSub+dRsvc+dImpl;
   var rev=wRev+dRev;
   // Cost levers move each ratio away from its loaded value; added revenue carries the COGS ratio.
@@ -843,9 +859,8 @@ function fcPlanOverlay(p){
   var dCogs=dRev*cl+wRev*(cl-c0);
   var ratioDelta=function(k){ return seed[k]!=null?rev*(lv[k]-seed[k]/100):0; };
   var d=computeFcDeptPlPeriod(p).delta;
-  var planSeed=fcPlanSeedDelta(p);
-  var dSm=(d.sm-(planSeed.sm||0))+ratioDelta('sm'), dRd=(d.rd-(planSeed.rd||0))+ratioDelta('rd'), dGa=(d.ga-(planSeed.ga||0))+ratioDelta('ga');
-  var dUnmapped=(d.unmapped||0)-(planSeed.unmapped||0);
+  var dSm=d.sm+ratioDelta('sm'), dRd=d.rd+ratioDelta('rd'), dGa=d.ga+ratioDelta('ga');
+  var dUnmapped=d.unmapped||0;
   if(Math.abs(dCogs)<0.5) dCogs=0;
   if(!dRev&&!dCogs&&!dDr&&[dSm,dRd,dGa,dUnmapped].every(function(v){ return Math.abs(v)<0.5; })) return null;
   var dOpex=dSm+dRd+dGa+dUnmapped;
@@ -997,13 +1012,6 @@ function fcApplyPlanOverlayIS(is,p){
  * open months. An open month with no loaded forecast row is missing (null), never estimated.
  */
 function getDisplayIS(p){
-  var draftIs=fcOpenDraftRow(p,'is');
-  if(draftIs){
-    draftIs=fcRestoreDraftRevenueSplit(p,draftIs);
-    var draftCfs=getDisplayCFS(p);
-    var draftBase=enrichForecastIS(fcApplyPlanOverlayIS(draftIs,p));
-    return fcApplyCommissionIS(p, tieIsNiToCfs(fcApplyFinancingIS(draftBase,p),draftCfs));
-  }
   var savedIs=fcScreenStmt(p,'is');
   if(savedIs) return enrichForecastIS(fcRestoreDraftRevenueSplit(p,savedIs));
   var cfs=getDisplayCFS(p);
@@ -1243,6 +1251,95 @@ function fcGlIncomeMonth(rows){
   var pretax=b.revenue-b.cogs-totalOpex-b.da-b.interest-b.other;
   return {da:b.da, net_income:pretax-b.tax};
 }
+/** Income statement for an open month, added up from the engine's ledger. */
+function fcLedgerIncome(p){
+  var rows=(window.SMPL_FORECAST_GL_BOOK.gl_rows||[]).filter(function(r){
+    return String(r.period||'').slice(0,7)===p && fcGlNorm(r.statement).indexOf('balance')<0;
+  });
+  if(!rows.length) return null;
+  var b={revenue:0,cogs:0,sm:0,rd:0,ga:0,unmapped:0,da:0,interest:0,other:0,tax:0};
+  var impl=0, rec=0;
+  rows.forEach(function(r){
+    var line=fcClassifyPlLine(r);
+    if(!line) return;
+    var amount=Number(r.amount)||0;
+    if(line!=='revenue'){ b[line]=(b[line]||0)+amount; return; }
+    b.revenue+=-amount;
+    if(String(r.account_number)==='4100') impl+=-amount;
+    if(String(r.account_number)==='4200') rec+=-amount;
+  });
+  var opex=b.sm+b.rd+b.ga+b.unmapped;
+  var gross=b.revenue-b.cogs, ebitda=gross-opex, op=ebitda-b.da;
+  var pretax=op-b.interest-b.other, ni=pretax-b.tax;
+  var out={revenue:b.revenue, sub_rev:b.revenue-impl-rec, rec_svc_rev:rec, impl_rev:impl, svc_rev:rec+impl,
+    cogs:b.cogs, gross_profit:gross, gm_pct:b.revenue?gross/b.revenue:null, sm:b.sm, rd:b.rd, ga:b.ga,
+    total_opex:opex, ebitda:ebitda, da:b.da, op_income:op, interest:b.interest, pretax:pretax, tax:b.tax,
+    net_income:ni, ni:ni, is_actual:false, _src:'forecast_gl'};
+  if(b.unmapped) out.unmapped=b.unmapped;
+  if(b.other) out.other=b.other;
+  return out;
+}
+/** Move an amount across rows by their size. False when there is no row to carry it. */
+function fcSpreadOver(rows, amount){
+  if(!amount) return true;
+  var total=rows.reduce(function(sum,r){ return sum+Math.abs(r.amount); },0);
+  if(!total) return false;
+  rows.forEach(function(r){ r._add=(r._add||0)+amount*Math.abs(r.amount)/total; });
+  return true;
+}
+var FC_PAY_TYPES=['salaries and wages','bonus','payroll taxes','retirement match','benefits'];
+/**
+ * Operating expense and cost of revenue for an open month by department and account. Account edits sit on their
+ * account, headcount changes on that team's pay accounts, and a change made to a whole line on that line's accounts.
+ * The income statement is the same ledger with the same changes, so these rows add up to it.
+ */
+function fcEngineExpenseRows(p){
+  var pl=computeFcDeptPlPeriod(p);
+  var meta={}, byAccount={};
+  (window.SMPL_FORECAST_GL_BOOK&&window.SMPL_FORECAST_GL_BOOK.gl_rows||[]).forEach(function(r){
+    var line=fcClassifyPlLine(r);
+    if(!line) return;
+    var key=line+'|'+fcGlNorm(r.department)+'|'+fcGlNorm(r.account_name);
+    if(!meta[key]) meta[key]=r;
+    if(!byAccount[fcGlNorm(r.account_name)]) byAccount[fcGlNorm(r.account_name)]=r;
+  });
+  var rows=[];
+  var add=function(line,team,account,amount){
+    var m=meta[line+'|'+fcGlNorm(team)+'|'+fcGlNorm(account)]||byAccount[fcGlNorm(account)]||{};
+    rows.push({line:line, department:team, account_name:account, amount:Number(amount)||0,
+      account_number:m.account_number||'', account_group:m.account_group||'', expense_type:m.expense_type||''});
+  };
+  if(pl.source!=='gl') return rows;
+  FC_PL_LINES.forEach(function(l){
+    var teams=pl.lines[l.key].teams||{};
+    Object.keys(teams).forEach(function(team){
+      Object.keys(teams[team].accounts).forEach(function(account){ add(l.key,team,account,teams[team].accounts[account].amt); });
+    });
+  });
+  var cogs=fcGlCogsDetail(p)||{};
+  Object.keys(cogs).forEach(function(key){ var k=fcPlSplitKey(key); add('cogs',k.team,k.account,cogs[key]); });
+  var hc=fcPlHcDelta(p), hcByLine={sm:0,rd:0,ga:0};
+  FC_HC_DEPTS.forEach(function(d){
+    var amount=Number(hc[d.key])||0;
+    if(Math.abs(amount)<0.5) return;
+    var line=FC_PL_HC_LINE[d.key]||'ga';
+    hcByLine[line]+=amount;
+    fcSpreadOver(rows.filter(function(r){
+      return r.line===line && fcHcMapDept(r.department)===d.key && FC_PAY_TYPES.indexOf(fcGlNorm(r.expense_type))>=0;
+    }),amount);
+  });
+  var o=fcPlanOverlay(p);
+  if(o){
+    fcSpreadOver(rows.filter(function(r){ return r.line==='cogs'; }),o.dCogs);
+    [['sm',o.dSm],['rd',o.dRd],['ga',o.dGa]].forEach(function(x){
+      var whole=x[1]-(Number(pl.delta[x[0]])||0);
+      if(Math.abs(whole)>=0.5) fcSpreadOver(rows.filter(function(r){ return r.line===x[0]; }),whole);
+    });
+  }
+  fcSpreadOver(rows.filter(function(r){ return r.line==='sm'&&fcGlNorm(r.expense_type)==='commissions'; }),fcCommissionExpenseDelta(p));
+  rows.forEach(function(r){ r.amount+=r._add||0; delete r._add; });
+  return rows;
+}
 function fcFootDisplayBs(bs){
   if(!bs) return bs;
   var out=Object.assign({},bs);
@@ -1376,28 +1473,6 @@ function fcForecastGlStatements(){
 }
 
 function getDisplayBS(p){
-  var draftBs=fcOpenDraftRow(p,'bs');
-  if(draftBs){
-    var draftCfs=getDisplayCFS(p);
-    var row=Object.assign({},draftBs);
-    var dov=draftCfs&&draftCfs._ov;
-    if(dov){
-      var dadd=function(k,d){ if(d&&row[k]!=null) row[k]=Number(row[k])+d; };
-      dadd('ar',dov.ar);
-      dadd('ap',dov.ap);
-      dadd('dr',dov.dr);
-      dadd('cash',dov.cash);
-      dadd('ppe',dov.ppe);
-      dadd('property_and_equipment_net',dov.ppe);
-      dadd('total_assets',dov.ar+dov.ppe+dov.cash);
-      dadd('total_liab',dov.ap+(dov.dr||0)+(dov.debt||0));
-      dadd('total_liabilities',dov.ap+(dov.dr||0)+(dov.debt||0));
-      dadd('equity',dov.eq);
-      dadd('total_le',dov.ap+(dov.dr||0)+(dov.debt||0)+dov.eq);
-      if(dov.debt) row.debt=(Number(row.debt)||0)+dov.debt;
-    }
-    return fcApplyCommissionBS(p, tieBsCashToCfs(enrichForecastBS(row,draftCfs),draftCfs));
-  }
   var savedBs=fcScreenStmt(p,'bs');
   if(savedBs) return savedBs;
   // Cash = displayed CFS ending cash (same spine as the Cash Flow tab).
@@ -1454,10 +1529,6 @@ function getCfsChain(){
 }
 
 function getDisplayCFS(p){
-  if(fcOpenDraftRow(p,'cfs')){
-    var draftChain=getCfsChain();
-    if(draftChain[p]) return draftChain[p];
-  }
   var savedCfs=fcScreenStmt(p,'cfs');
   if(savedCfs) return savedCfs;
   var chain=getCfsChain();
@@ -7365,12 +7436,13 @@ function computeFcHcComp() {
   return plan;
 }
 
-/** Headcount plan at data defaults: loaded plan hires, no RIFs / attrition / freezes. */
+/** Headcount plan at data defaults: loaded plan hires, no RIFs / attrition / freezes. The company calendar is the same on both sides. */
 function computeFcHcCompBaseline() {
   const saved = fcHcState;
   fcHcState = {
     focus: saved.focus, hires: null, rifs: [], attritionPct: null,
     freeze: { marketing: false, rd: false, ga: false }, seededFrom: null,
+    holidays: saved.holidays, holidayRows: saved.holidayRows,
   };
   try {
     return computeFcHcComp();
@@ -11133,57 +11205,75 @@ function forecastGlDetailRows(vid, orgId, asOf) {
       period, as_of_period: asOf, line_type: line, statement_category: category,
       department: department || '', gl_account: more.account_number || account, account_name: account,
       account_number: more.account_number || '', account_group: group || '',
+      expense_type: more.expense_type || '',
       statement: more.statement || 'Income Statement', notes: more.notes || '',
       forecast_amount: Number(amount),
     });
   };
+  const category = { cogs: 'COGS' };
   FC_P.forEach(period => {
-    const pl = computeFcDeptPlPeriod(period);
-    if (pl.source === 'gl') {
-      FC_PL_LINES.forEach(line => {
-        const teams = (pl.lines[line.key] && pl.lines[line.key].teams) || {};
-        Object.keys(teams).forEach(team => {
-          if (!fcHcMapDept(team) && line.key !== 'unmapped') return;
-          Object.keys(teams[team].accounts).forEach(account => {
-            if (String(account).indexOf('Statement total') >= 0) return;
-            const cell = teams[team].accounts[account];
-            push(period, line.key, team, account, cell.amt, 'Operating Expense',
-              line.key === 'sm' ? 'S&M' : line.key === 'rd' ? 'R&D' : line.key === 'ga' ? 'G&A' : '');
-          });
-        });
-        (pl.lines[line.key].adj || []).forEach(adj => {
-          const dept = FC_HC_DEPTS.find(d => adj.label.indexOf(d.label) >= 0);
-          push(period, line.key, dept ? dept.srcDepts[0] : '', adj.label, adj.amt, 'Operating Expense',
-            line.key === 'sm' ? 'S&M' : line.key === 'rd' ? 'R&D' : 'G&A');
-        });
+    fcEngineExpenseRows(period).forEach(row => {
+      push(period, row.line, row.department, row.account_name, row.amount, category[row.line] || 'Operating Expense', row.account_group, {
+        account_number: row.account_number, expense_type: row.expense_type,
       });
-      const cogs = fcGlCogsDetail(period);
-      Object.keys(cogs || {}).forEach(key => {
-        const parts = fcPlSplitKey(key);
-        if (!fcHcMapDept(parts.team) && parts.team !== 'Support') return;
-        push(period, 'cogs', parts.team, parts.account, cogs[key], 'COGS', 'COGS');
-      });
-    }
+    });
     const income = typeof getDisplayIS === 'function' ? getDisplayIS(period) : null;
     if (income) {
       const sub = typeof fcRowSub === 'function' ? fcRowSub(income) : income.sub_rev;
       const impl = typeof fcRowImpl === 'function' ? fcRowImpl(income) : income.impl_rev;
       const svc = typeof fcRowRecSvc === 'function' ? fcRowRecSvc(income) : income.rec_svc_rev;
-      if (sub != null) push(period, 'revenue', 'Revenue', 'Subscription Revenue', Math.abs(Number(sub)), 'Revenue', 'Revenue', { account_number: '4000' });
-      if (impl != null) push(period, 'revenue', 'Revenue', 'Implementation & Onboarding Revenue', Math.abs(Number(impl)), 'Revenue', 'Revenue', { account_number: '4100' });
-      if (svc != null) push(period, 'revenue', 'Revenue', 'Recurring Services Revenue', Math.abs(Number(svc)), 'Revenue', 'Revenue', { account_number: '4200' });
-      if (income.da != null) push(period, 'da', 'G&A', 'Depreciation and Amortization', Number(income.da), 'D&A', 'D&A', { account_number: '7000' });
-      if (income.interest != null) push(period, 'interest', 'Finance', 'Interest Expense', Number(income.interest), 'Interest', 'Interest', { account_number: '7100' });
-      if (income.tax != null) push(period, 'tax', 'Finance', 'Tax Expense', Number(income.tax), 'Taxes', 'Tax', { account_number: '7200' });
+      if (sub != null) push(period, 'revenue', 'Revenue', 'Subscription Revenue', Math.abs(Number(sub)), 'Revenue', 'Revenue', { account_number: '4000', expense_type: 'Revenue' });
+      if (impl != null) push(period, 'revenue', 'Revenue', 'Implementation & Onboarding Revenue', Math.abs(Number(impl)), 'Revenue', 'Revenue', { account_number: '4100', expense_type: 'Implementation & Onboarding' });
+      if (svc != null) push(period, 'revenue', 'Revenue', 'Recurring Services Revenue', Math.abs(Number(svc)), 'Revenue', 'Revenue', { account_number: '4200', expense_type: 'Recurring Services' });
+      if (income.da != null) push(period, 'da', 'G&A', 'Depreciation and Amortization', Number(income.da), 'D&A', 'D&A', { account_number: '7000', expense_type: 'Depreciation and Amortization' });
+      if (income.interest != null) push(period, 'interest', 'Finance', 'Interest Expense', Number(income.interest), 'Interest', 'Interest', { account_number: '7100', expense_type: 'Interest Expense' });
+      if (income.tax != null) push(period, 'tax', 'Finance', 'Tax Expense', Number(income.tax), 'Taxes', 'Taxes', { account_number: '7200', expense_type: 'Tax Expense' });
     }
   });
   const exportBs = typeof fcExportBalanceSheets === 'function' ? fcExportBalanceSheets() : {};
   fcExportBalanceSheetGl(exportBs).forEach(row => {
     push(row.period, 'bs', row.department, row.account_name, row.amount, row.statement_category, row.account_group, {
-      account_number: row.account_number, statement: 'Balance Sheet', notes: row.notes,
+      account_number: row.account_number, expense_type: row.expense_type || row.account_group, statement: 'Balance Sheet', notes: row.notes,
     });
   });
   return rows;
+}
+
+/** What would make this forecast unusable next to actuals. Empty means it can be saved. */
+function fcForecastSaveProblems(tables) {
+  const out = [];
+  const money = v => '$' + Math.round(Math.abs(v)).toLocaleString('en-US');
+  const month = p => MO12[parseInt(p.slice(5), 10) - 1] + ' ' + p.slice(0, 4);
+  const detail = tables.forecast_gl_detail || [];
+  const byPeriod = name => Object.fromEntries((tables[name] || []).map(r => [String(r.period).slice(0, 7), r]));
+  const income = byPeriod('forecast_income_statement'), cash = byPeriod('forecast_cash_flow_statement'), sheet = byPeriod('forecast_balance_sheet');
+  const lines = [['revenue', 'revenue', 'Revenue'], ['cogs', 'cost_of_revenue', 'Cost of revenue'], ['sm', 'sales_and_marketing', 'Sales & Marketing'],
+    ['rd', 'research_and_development', 'Research & Development'], ['ga', 'general_and_administrative', 'General & Administrative'],
+    ['da', 'depreciation_and_amortization', 'Depreciation'], ['interest', 'interest_expense', 'Interest'], ['tax', 'tax_expense', 'Tax']];
+  FC_P.forEach(p => {
+    const is = income[p], cf = cash[p], bs = sheet[p];
+    if (!is || !cf || !bs) { out.push(month(p) + ': a statement is missing.'); return; }
+    const rows = detail.filter(r => r.period === p);
+    lines.forEach(([line, field, label]) => {
+      const sum = rows.filter(r => r.line_type === line).reduce((t, r) => t + r.forecast_amount, 0);
+      const gap = sum - (Number(is[field]) || 0);
+      if (Math.abs(gap) > 1) out.push(month(p) + ' ' + label + ': accounts are ' + money(gap) + (gap > 0 ? ' above' : ' below') + ' the income statement.');
+    });
+    const unmapped = rows.filter(r => r.line_type === 'unmapped' && Math.abs(r.forecast_amount) > 1);
+    if (unmapped.length) out.push(month(p) + ': ' + unmapped[0].account_name + ' is not mapped to a statement line.');
+    rows.filter(r => !r.department && r.statement !== 'Balance Sheet' || !r.account_number || !r.account_name || !r.account_group || !r.expense_type)
+      .slice(0, 5).forEach(r => {
+        const missing = ['department', 'account_number', 'account_name', 'account_group', 'expense_type'].filter(k => !r[k] && !(k === 'department' && r.statement === 'Balance Sheet'));
+        out.push(month(p) + ' ' + (r.department ? r.department + ' ' : '') + r.account_name + ': no ' + missing.join(', ').replace(/_/g, ' ') + '.');
+      });
+    const foot = (Number(bs.total_assets) || 0) - (Number(bs.total_liabilities_and_equity) || 0);
+    if (Math.abs(foot) > 1) out.push(month(p) + ' balance sheet is off by ' + money(foot) + '.');
+    const cashGap = (Number(bs.cash) || 0) - (Number(cf.ending_cash) || 0);
+    if (Math.abs(cashGap) > 1) out.push(month(p) + ' balance sheet cash and cash flow ending cash differ by ' + money(cashGap) + '.');
+    const ledger = rows.reduce((t, r) => t + (r.line_type === 'revenue' ? -r.forecast_amount : r.forecast_amount), 0);
+    if (Math.abs(ledger) > 1) out.push(month(p) + ' accounts do not net to zero. They are off by ' + money(ledger) + '.');
+  });
+  return out;
 }
 
 /** Loaded detail the engine does not recalculate. These two are also saved, so promote does not replace them with a thinner summary. Marketing pipeline MQLs are the GTM screen on this version. */
@@ -11561,10 +11651,26 @@ function fcRowHasNumber(row){
   if (!row || typeof row !== 'object') return false;
   return Object.keys(row).some(function(k){ return typeof row[k] === 'number' && !isNaN(row[k]); });
 }
+var _fcGenerating = false;
+/** Run fn on statements the engine generates now, even when a final version's saved statements are on screen. */
+function fcWithGeneratedStatements(fn){
+  const was = _fcGenerating;
+  const lock = window._fcSnapshotLock;
+  _fcGenerating = true;
+  window._fcSnapshotLock = true;
+  markScenarioDirty();
+  try { return fn(); }
+  finally {
+    _fcGenerating = was;
+    markScenarioDirty();
+    window._fcSnapshotLock = lock;
+  }
+}
 function fcScreenStmt(p, kind){
   const screen = window._fcScreenVersion;
-  if (!screen || !screen.byPeriod || !screen.statements) return null;
+  if (!screen || !screen.byPeriod || !screen.statements || _fcGenerating) return null;
   if (typeof isForecastPeriod === 'function' && !isForecastPeriod(p)) return null;
+  if (screen.status === 'draft' && kind !== 'arr' && fcForecastGlBookReady()) return null;
   const row = screen.byPeriod[p];
   if (!row || !fcRowHasNumber(row[kind])) return null;
   return row[kind];
@@ -11718,17 +11824,21 @@ function fcApplyForecastLevers(lv){
   }
   return applied;
 }
+/** Cost and working capital levers sit at the ledger's values plus the moves this version saved. */
 function fcPinLeverSeedTo(lv){
-  if (!lv) return;
-  const asPct = function(n){ return n == null ? null : Math.round(Number(n) * 1000) / 10; };
-  _fcLeverSeed = {
-    cogs: asPct(lv.cogs), sm: asPct(lv.sm), rd: asPct(lv.rd), ga: asPct(lv.ga),
-    dso: lv.dso != null ? Number(lv.dso) : null,
-    dpo: lv.dpo != null ? Number(lv.dpo) : null,
-    capexPct: asPct(lv.capexPct),
-  };
-  _fcDefaultArr = null;
-  _fcRevBridge = null;
+  fcSeedLevers();
+  const was = lv && lv.plan && lv.plan.leverSeed;
+  if (!was) return;
+  const seed = fcLeverSeed();
+  ['cogs','sm','rd','ga'].forEach(function(k){
+    if (seed[k] != null && was[k] != null && lv[k] != null) fcCostState[k] = Math.round((seed[k] + Number(lv[k]) * 100 - was[k]) * 10) / 10;
+  });
+  ['dso','dpo'].forEach(function(k){
+    if (seed[k] != null && was[k] != null && lv[k] != null) fcWcState[k] = seed[k] + Number(lv[k]) - was[k];
+  });
+  if (seed.capexPct != null && was.capexPct != null && lv.capexPct != null) {
+    fcWcState.capexPct = Math.round((seed.capexPct + Number(lv.capexPct) * 100 - was.capexPct) * 10) / 10;
+  }
 }
 function fcClonePlan(v){
   return v == null ? v : JSON.parse(JSON.stringify(v));
@@ -11736,6 +11846,7 @@ function fcClonePlan(v){
 /** Every edit that belongs to the version on screen, not only the statement levers. */
 function fcCapturePlanState(){
   return {
+    leverSeed: fcClonePlan(fcLeverSeed()),
     plSpend: fcClonePlan(fcPlSpend || {}),
     hc: fcClonePlan(typeof fcHcState === 'object' ? fcHcState : null),
     gtm: fcClonePlan(typeof fcGtmState === 'object' ? fcGtmState : { mqls: null }),
@@ -11796,30 +11907,56 @@ function fcApplyPlanState(plan){
     fcImplFeeEdits = plan.implFeeEdits && typeof plan.implFeeEdits === 'object' ? fcClonePlan(plan.implFeeEdits) : {};
   }
   fcClearHireCaches();
+  fcPinSavedHireBase();
   _fcPlCache = null;
 }
-var _fcPlanSeed = null;
-function fcPinPlanSeed(){
-  _fcPlanSeed = {};
-  try {
-    (typeof FC_P !== 'undefined' ? FC_P : []).forEach(function(p){
-      const d = (typeof computeFcDeptPlPeriod === 'function' ? computeFcDeptPlPeriod(p).delta : null) || {};
-      _fcPlanSeed[p] = { sm: Number(d.sm) || 0, rd: Number(d.rd) || 0, ga: Number(d.ga) || 0, unmapped: Number(d.unmapped) || 0 };
+/** Saved hires already include the requisitions saved with them. The base leaves those out so each one counts once. */
+function fcPinSavedHireBase(){
+  if (!fcHcState || !fcHcState.hires) return;
+  const hires = function(p, g){ return Number(fcHcState.hires[p] && fcHcState.hires[p][g]) || 0; };
+  const net = function(list, group, period){
+    return list.filter(function(r){ return r.group === group && r.period === period; }).reduce(function(s, r){ return s + (Number(r.heads) || 0); }, 0);
+  };
+  const sales = fcSalesEnsureReqs(), salesLoaded = fcSalesLoadedReqs();
+  const other = fcHcOtherEnsureReqs(), otherLoaded = fcHcOtherLoadedReqs();
+  fcSalesHireBase = {};
+  fcHcOtherHireBase = {};
+  fcHcOtherReqDelta = {};
+  FC_P.forEach(function(p){
+    fcSalesHireBase[p] = {};
+    ['sales', 'cs'].forEach(function(g){ fcSalesHireBase[p][g] = hires(p, g) - net(sales, g, p) + net(salesLoaded, g, p); });
+    fcHcOtherHireBase[p] = {};
+    FC_HC_EDITABLE.forEach(function(d){
+      const delta = fcHcOtherNet(other, d.key, p) - fcHcOtherNet(otherLoaded, d.key, p);
+      fcHcOtherHireBase[p][d.key] = hires(p, d.key) - delta;
+      fcHcOtherReqDelta[p + '|' + d.key] = delta;
     });
-  } catch (e) {
-    _fcPlanSeed = {};
-  }
-}
-function fcPlanSeedDelta(p){
-  if (!window._fcScreenVersion || window._fcScreenVersion.status !== 'draft' || !_fcPlanSeed || !_fcPlanSeed[p]) {
-    return { sm: 0, rd: 0, ga: 0, unmapped: 0 };
-  }
-  return _fcPlanSeed[p];
+  });
 }
 function fcRestoreDraftPlan(levers){
   if (levers && levers.plan) fcApplyPlanState(levers.plan);
   else fcResetPlanToLoaded();
-  fcPinPlanSeed();
+}
+/** The forecast in use runs on the inputs saved with it, the same as a version opened from the list. */
+async function fcLoadInUseInputs(){
+  window._fcInUseVersion = null;
+  window._fcInputsMissing = false;
+  const active = window.SMPL_ACTIVE_FORECAST;
+  if (!active || !active.id) return;
+  const orgId = await window.SMPLOutlook.resolveOrgId({ waitForParent: true });
+  const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(active.id) + '/export?organization_id=' + encodeURIComponent(orgId), { credentials: 'include' });
+  if (!res.ok) throw new Error('The inputs saved with the forecast in use did not load (HTTP ' + res.status + ').');
+  const packet = await res.json();
+  window._fcInUseVersion = { id: String(active.id), levers: packet.levers || null, req_active: packet.req_active || null };
+}
+function fcApplyInUseInputs(){
+  const levers = window._fcInUseVersion && window._fcInUseVersion.levers;
+  if (!levers) { fcSeedLevers(); return; }
+  fcApplyForecastLevers(levers);
+  window._fcRoundsBeforeScreen = null;
+  fcRestoreDraftPlan(levers);
+  fcPinLeverSeedTo(levers);
+  if (window._fcInUseVersion.req_active) reqActive = Object.assign({}, window._fcInUseVersion.req_active);
 }
 function fcFooterSaveDraft(){
   if (window._fcScreenVersion && window._fcScreenVersion.status === 'draft') saveVersion('draft', { updateOpen: true });
@@ -11876,7 +12013,6 @@ function fcShowLoadedForecast(){
   if (window.SMPLOutlook && typeof window.SMPLOutlook.resolveOrgId === 'function') {
     window.SMPLOutlook.resolveOrgId({ waitForParent: true }).then(function(orgId){ fcRememberScreen(orgId, 'loaded'); }).catch(function(){});
   }
-  _fcPlanSeed = null;
   if (window._fcPlanBeforeScreen) {
     fcApplyPlanState(window._fcPlanBeforeScreen);
     window._fcPlanBeforeScreen = null;
@@ -11892,7 +12028,7 @@ function fcShowLoadedForecast(){
   if (window._fcRoundsBeforeScreen) {
     fcFinRounds = window._fcRoundsBeforeScreen.map(function(r){ return Object.assign({}, r); });
   }
-  fcSeedLevers();
+  fcApplyInUseInputs();
   markScenarioDirty();
   const active = window.SMPL_ACTIVE_FORECAST;
   const name = active && active.name ? active.name : 'the loaded forecast';
@@ -12071,13 +12207,16 @@ if(getCloseMonth()) updLabels();
           window._fcScreenVersion = null;
           if (typeof fcPaintScreenNote === 'function') fcPaintScreenNote('');
         }
-        if (window._fcScreenVersion) {
-          if (typeof fcApplyForecastLevers === 'function') fcApplyForecastLevers(window._fcScreenVersion.levers);
-          if (typeof fcRestoreDraftPlan === 'function') fcRestoreDraftPlan(window._fcScreenVersion.levers);
-          if (typeof fcPinLeverSeedTo === 'function') fcPinLeverSeedTo(window._fcScreenVersion.levers);
-        } else {
-          fcSeedLevers();
-        }
+        fcSeedLevers();
+        var applyInputs = function () {
+          if (window._fcScreenVersion) {
+            fcApplyForecastLevers(window._fcScreenVersion.levers);
+            fcRestoreDraftPlan(window._fcScreenVersion.levers);
+            fcPinLeverSeedTo(window._fcScreenVersion.levers);
+          } else {
+            fcApplyInUseInputs();
+          }
+        };
         var paint = function () {
           if (window._fcScreenVersion) window._fcSnapshotLock = true;
           markScenarioDirty();
@@ -12094,7 +12233,10 @@ if(getCloseMonth()) updLabels();
             console.info('[forecast-engine] alignment', window.SMPLOutlook.buildAlignmentReport(ALL_P, getCloseMonth()));
           }
         };
-        const afterBook = function () {
+        const afterBook = async function () {
+          try { await fcLoadInUseInputs(); }
+          catch (e) { console.warn('[forecast-engine] inputs in use', e); setWarehouseStatus('Saved forecast inputs did not load. Refresh before saving.', 'warn'); window._fcInputsMissing = true; }
+          applyInputs();
           if (typeof fcLoadCompanyHolidays === 'function') fcLoadCompanyHolidays().then(paint, paint);
           else paint();
         };
@@ -12136,7 +12278,15 @@ if(getCloseMonth()) updLabels();
     if (typeof loadForecastGlBook === 'function') {
       try { await loadForecastGlBook(); } catch (e) { /* The save still writes the statements already on screen. */ }
     }
-    const res=getResults();
+    const inUseId = window.SMPL_ACTIVE_FORECAST && window.SMPL_ACTIVE_FORECAST.id;
+    if (!window._fcScreenVersion && (window._fcInputsMissing || (inUseId && !window._fcInUseVersion))) {
+      alert('The edits saved with the forecast in use did not load, so nothing was saved. Refresh the page and save again.');
+      return;
+    }
+    if (!fcForecastGlBookReady()) {
+      alert('The forecast accounts did not load, so nothing was saved. Refresh the page and save again.');
+      return;
+    }
     const lv=getLevers();
     const openDraft = opts.updateOpen && window._fcScreenVersion && window._fcScreenVersion.status === 'draft'
       ? window._fcScreenVersion
@@ -12152,7 +12302,16 @@ if(getCloseMonth()) updLabels();
     const vid='V'+Date.now();
     const asOf=getCloseMonth();
     const savedPacket=typeof window.buildForecastAssurancePacket==='function'?window.buildForecastAssurancePacket():null;
-    const engineTables=typeof buildForecastTableRows==='function'?buildForecastTableRows(res,lv,vid,orgId,asOf):{};
+    const built=fcWithGeneratedStatements(function(){
+      const results=getResults();
+      return { res: results, tables: buildForecastTableRows(results,lv,vid,orgId,asOf) };
+    });
+    const res=built.res, engineTables=built.tables;
+    const problems=fcForecastSaveProblems(engineTables);
+    if (problems.length) {
+      alert('Nothing was saved. This forecast does not add up yet:\n\n' + problems.slice(0, 12).join('\n') + (problems.length > 12 ? '\n…and ' + (problems.length - 12) + ' more.' : ''));
+      return;
+    }
     if (openDraft) fcPaintScreenNote('Saving updates to "' + name + '"…');
     const ownTables = window._fcScreenVersion && window._fcScreenVersion.status === 'draft' ? window._fcScreenVersion.tables : null;
     let tables;
@@ -12202,7 +12361,6 @@ if(getCloseMonth()) updLabels();
         statements: fcSavedStatementCount(savedByPeriod) > 0,
       };
       fcPinLeverSeedTo(lv);
-      fcPinPlanSeed();
       const updatedLine = 'Updated "' + (draft.version_name || name) + '". This is the same draft. The board still reads the forecast already in use.';
       fcPaintScreenNote(updatedLine);
       alert(updatedLine);

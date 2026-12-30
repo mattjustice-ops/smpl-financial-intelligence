@@ -16,7 +16,7 @@ from app.models.organization import Organization
 from app.services.auth.service import AuthService
 from app.services.demo_csv.loader import PROMOTABLE_FORECAST_TABLES, promote_forecast_tables
 from app.services.forecast_waterfall_movements import normalize_forecast_waterfall_tables
-from app.services.forecast_version_gl import write_version_gl_detail
+from app.services.forecast_version_gl import version_detail_problems, write_version_gl_detail
 from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger
 from app.services.organizations import get_organization_or_404
 from app.services.reporting.org_reporting_settings import resolve_org_reporting_window
@@ -137,6 +137,18 @@ def resolve_reporting_forecast_version_id(
     return active.id if active else None
 
 
+def _require_version_detail(tables: dict[str, list[dict[str, Any]]]) -> None:
+    """A version reaches reporting on its own department and account rows, never on statement totals."""
+    problems = version_detail_problems(tables)
+    if problems:
+        shown = " ".join(problems[:5])
+        more = f" And {len(problems) - 5} more." if len(problems) > 5 else ""
+        raise HTTPException(
+            status_code=409,
+            detail=f"{shown}{more} Open this version in the Forecast Engine and save it again.",
+        )
+
+
 def save_forecast_draft(
     db: Session,
     organization_id: uuid.UUID,
@@ -204,6 +216,7 @@ def promote_forecast_version(
             status_code=400,
             detail="No forecast table data on this version. Save a draft with table rows before promoting.",
         )
+    _require_version_detail(tables_payload)
 
     copy_name = f"Forecast:{version.id}"
     loaded = promote_forecast_tables(
@@ -255,6 +268,7 @@ def approve_forecast_version(
             status_code=400,
             detail="No forecast table data on this version. Save the draft before approving it.",
         )
+    _require_version_detail(tables_payload)
     promote_forecast_tables(
         db,
         organization_id,
