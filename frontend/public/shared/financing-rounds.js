@@ -201,6 +201,7 @@
           other: line(src, LINES.other),
           capex: line(src, LINES.capex),
           financing: 0,
+          unexplained: src && src.unexplained != null ? Number(src.unexplained) : (src && src.bridge_check != null ? Number(src.bridge_check) : 0),
           beginning: null,
           ending: null,
           missing: !src,
@@ -210,6 +211,9 @@
           base.beginning = src.beginning_cash != null ? Number(src.beginning_cash) : prevEnd;
           base.financing = line(src, LINES.financing);
           base.ending = Number(src.ending_cash);
+          if (src.unexplained == null && src.bridge_check == null && base.beginning != null) {
+            base.unexplained = cents(base.ending - (base.beginning + operatingNet(base) + base.financing));
+          }
           months.push(base);
           prevEnd = base.ending;
           return;

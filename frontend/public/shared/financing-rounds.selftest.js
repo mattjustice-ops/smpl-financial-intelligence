@@ -58,6 +58,13 @@ const walk = fin.directWalk({
 });
 assert.strictEqual(walk.juneCash, 30000000);
 assert.strictEqual(walk.unfunded[6].ending, 27000000);
+assert.strictEqual(
+  walk.unfunded[5].beginning + walk.unfunded[5].collections - walk.unfunded[5].payroll
+    - walk.unfunded[5].commission - walk.unfunded[5].vendor - walk.unfunded[5].tax
+    - walk.unfunded[5].interest - walk.unfunded[5].other - walk.unfunded[5].capex
+    + walk.unfunded[5].financing + walk.unfunded[5].unexplained,
+  walk.unfunded[5].ending
+);
 assert.strictEqual(walk.unfunded[6].financing, 0);
 assert.strictEqual(walk.funded[6].financing, 0);
 
