@@ -541,6 +541,12 @@ function fcWorkforce(){
   var live = window.SMPL_OUTLOOK_PAYLOAD && window.SMPL_OUTLOOK_PAYLOAD.WORKFORCE;
   return live && typeof live === 'object' ? live : {};
 }
+/** Requisitions on the base forecast, the same book the statements start from. A loaded version's own list already holds its edits. */
+function fcBaseReqs(){
+  var book = window.SMPL_FORECAST_GL_BOOK;
+  if (book && Array.isArray(book.open_reqs)) return book.open_reqs;
+  return fcWorkforce().reqs || [];
+}
 function fcWfMonthValue(series, period){
   var wf = fcWorkforce();
   var i = (wf.months || []).indexOf(period);
@@ -1018,10 +1024,10 @@ function getDisplayIS(p){
   var wh=getOutlookIS(p);
   var base=wh?enrichForecastIS(fcApplyPlanOverlayIS(wh,p)):null;
   if(!base) return null;
-  return fcApplyCommissionIS(p, tieIsNiToCfs(fcApplyFinancingIS(base,p),cfs));
+  return tieIsNiToCfs(fcApplyCommissionIS(p, fcApplyFinancingIS(base,p)),cfs);
 }
 
-var _fcCommissionRoll=null;
+var _fcCommissionRoll=null, _fcCommissionRollBase=null;
 function fcCommissionInputs(){
   return window.SMPL_FORECAST_COMMISSION_INPUTS||null;
 }
@@ -1047,7 +1053,19 @@ function fcCommissionRate(kind){
 }
 /** Forecast deferred commissions open on the close GL and roll this forecast's bookings. */
 function fcForecastCommissionRoll(){
-  if(_fcCommissionRoll) return _fcCommissionRoll;
+  if(!_fcCommissionRoll){ _fcCommissionRollBase=null; _fcCommissionRoll=fcBuildCommissionRoll(fcCommissionArr); }
+  return _fcCommissionRoll;
+}
+/** The same roll at the default ARR levers, which is what the base ledger's commission expense stands for. */
+function fcBaseCommissionRoll(){
+  fcForecastCommissionRoll();
+  if(!_fcCommissionRollBase){
+    var arr=fcDefaultArrSeries();
+    _fcCommissionRollBase=fcBuildCommissionRoll(function(p){ return arr[p]||null; });
+  }
+  return _fcCommissionRollBase;
+}
+function fcBuildCommissionRoll(arrFor){
   var inp=fcCommissionInputs();
   var closeDc=fcCloseDeferredCommissions();
   var opening=inp&&inp.opening?inp.opening:null;
@@ -1055,14 +1073,14 @@ function fcForecastCommissionRoll(){
   var ready=closeDc!=null&&opening&&Array.isArray(opening.runoff)&&opening.runoff.length
     &&(opening.complete||(opening.source_tables||[]).indexOf('gl_actuals')>=0);
   var out={ready:ready, tied:ready, close:closeDc, missing:missing, months:{}};
-  if(!ready){ _fcCommissionRoll=out; return out; }
+  if(!ready) return out;
   var nbRate=fcCommissionRate('new_business'), expRate=fcCommissionRate('expansion'), renRate=fcCommissionRate('renewal');
   var plans=inp.plans||[];
   var nbPlan=plans.find(function(pl){ return pl.opportunity_type==='new_business'; })||{};
   var expPlan=plans.find(function(pl){ return pl.opportunity_type==='expansion'; })||{};
   if(nbRate==null||expRate==null||!nbPlan.amortization_months||!expPlan.amortization_months){
     out.ready=false; out.tied=false; out.missing=missing.concat(['commission rates or amortization months are not loaded']);
-    _fcCommissionRoll=out; return out;
+    return out;
   }
   var runoff={};
   (opening.runoff||[]).forEach(function(r){ runoff[r.period]=Number(r.amortization)||0; });
@@ -1070,7 +1088,7 @@ function fcForecastCommissionRoll(){
   var dc=closeDc;
   var periods=(typeof FC_P!=='undefined'&&FC_P.length)?FC_P:[];
   periods.forEach(function(p, idx){
-    var arr=fcCommissionArr(p);
+    var arr=arrFor(p);
     if(!arr||arr.arr_nb==null||arr.arr_exp==null){ out.months[p]=null; return; }
     var nb=Number(arr.arr_nb)*nbRate;
     var exp=Number(arr.arr_exp)*expRate;
@@ -1096,15 +1114,15 @@ function fcForecastCommissionRoll(){
       change:beg-dc
     };
   });
-  _fcCommissionRoll=out;
   return out;
 }
+/** Change in commission expense from the ARR levers. Zero at the default levers: the ledger's own expense stands. */
 function fcCommissionExpenseDelta(p){
-  var roll=fcForecastCommissionRoll();
-  var month=roll&&roll.months?roll.months[p]:null;
-  var loaded=fcCommissionExpense(p);
-  if(!month||month.expense==null||loaded==null) return 0;
-  return month.expense-loaded;
+  if(fcArrAtDefault()) return 0;
+  var roll=fcForecastCommissionRoll(), base=fcBaseCommissionRoll();
+  var month=roll.months[p], was=base.months[p];
+  if(!month||month.expense==null||!was||was.expense==null) return 0;
+  return month.expense-was.expense;
 }
 function fcApplyCommissionIS(p, is){
   if(!is||!isForecastPeriod(p)) return is;
@@ -6667,7 +6685,11 @@ function fcForecastGlBook(period, block) {
   return book && book[block] ? book[block][period] : null;
 }
 
+/** An open month starts from the base forecast ledger, like the statements. The loaded version already holds its edits. */
 function fcGlOpexBase(period) {
+  if (isForecastPeriod(period) && fcForecastGlBookReady()) {
+    return { detail: fcForecastGlBook(period, 'gl_opex') || {}, source: 'gl' };
+  }
   const SO = window.SMPLOutlook;
   const detail = SO && typeof SO.getWarehouseGlOpex === 'function'
     ? SO.getWarehouseGlOpex(period, getCloseMonth()) : null;
@@ -6686,6 +6708,7 @@ function fcGlOpexBase(period) {
 }
 
 function fcGlCogsDetail(period) {
+  if (isForecastPeriod(period) && fcForecastGlBookReady()) return fcForecastGlBook(period, 'gl_cogs') || {};
   const SO = window.SMPLOutlook;
   const detail = SO && typeof SO.getCombinedTsRow === 'function'
     ? SO.getCombinedTsRow(period, 'gl_cogs', getCloseMonth()) : null;
@@ -7069,7 +7092,7 @@ function fcHcEditedHome(row) {
 function fcHcReqStarts(period, deptKey) {
   const edits = fcHcReqPayEdits();
   const out = [];
-  (fcWorkforce().reqs || []).forEach(r => {
+  fcBaseReqs().forEach(r => {
     const month = String(r.start || '').slice(0, 7);
     if (month !== period) return;
     const edited = edits[String(r.id)] || null;
@@ -8167,6 +8190,12 @@ function fcCommissionExpense(p){
   const side=book[p>getCloseMonth()?'Forecast':'Actual']||{};
   return side[p]==null?null:Number(side[p]);
 }
+/** Commission expense in an open month's income statement: the forecast ledger, its edits, and the ARR lever change. */
+function fcForecastCommissionExpense(p){
+  if(!fcForecastGlBookReady()) return null;
+  const rows=fcEngineExpenseRows(p).filter(function(r){ return fcGlNorm(r.expense_type)==='commissions'; });
+  return rows.length?rows.reduce(function(s,r){ return s+r.amount; },0):null;
+}
 /** Statement walk for one month. Ending deferred commissions are the balance sheet lines. */
 function fcCommissionStmtRow(p){
   const bs=typeof getDisplayBS==='function'?getDisplayBS(p):null;
@@ -8179,10 +8208,10 @@ function fcCommissionStmtRow(p){
   const change=cfs&&cfs.chg_dc!=null?Number(cfs.chg_dc):null;
   const roll=isForecastPeriod(p)?fcForecastCommissionRoll():null;
   const month=roll&&roll.months?roll.months[p]:null;
-  const paid=isForecastPeriod(p)?(month&&month.paid!=null?month.paid:null):fcCommissionPaid(p);
-  const expensed=isForecastPeriod(p)?(month&&month.expense!=null?month.expense:null):fcCommissionExpense(p);
-  if(ending==null && beginning==null && change==null && paid==null && expensed==null) return null;
   const increase=ending!=null&&beginning!=null?ending-beginning:null;
+  const expensed=isForecastPeriod(p)?(month?fcForecastCommissionExpense(p):null):fcCommissionExpense(p);
+  const paid=isForecastPeriod(p)?(expensed!=null&&increase!=null?expensed+increase:null):fcCommissionPaid(p);
+  if(ending==null && beginning==null && change==null && paid==null && expensed==null) return null;
   const tie=paid!=null&&expensed!=null&&increase!=null?paid-(expensed+increase):null;
   return {beginning, ending, current, noncurrent, change, paid, expensed, tie};
 }
@@ -9352,7 +9381,7 @@ function fcSalesRestPlan() {
     seat.baseHeads += 1;
     if (Number(r.quota) > 0) seat.baseQuota += Number(r.quota);
   });
-  const reqs = (fcWorkforce().reqs || []).filter(r => FC_SALES_GROUPS.some(g => g.dept === r.dept))
+  const reqs = fcBaseReqs().filter(r => FC_SALES_GROUPS.some(g => g.dept === r.dept))
     .slice().sort((a, b) => String(a.start).localeCompare(String(b.start)) || String(a.id).localeCompare(String(b.id)));
   const unplaced = [];
   reqs.forEach(r => {
@@ -9437,7 +9466,7 @@ let fcSalesReqState = null;
 let fcSalesHireBase = null;
 
 function fcSalesLoadedReqs() {
-  return (fcWorkforce().reqs || []).filter(r => r.dept === 'Sales' || r.dept === 'Customer Success').map(r => ({
+  return fcBaseReqs().filter(r => r.dept === 'Sales' || r.dept === 'Customer Success').map(r => ({
     id: r.id,
     period: String(r.start).slice(0, 7),
     region: r.region || '',
@@ -9504,7 +9533,7 @@ function fcSalesApplyReqs(rows, reqs) {
 
 function fcNextReqId() {
   let n = 1;
-  const lists = [(fcWorkforce().reqs || [])];
+  const lists = [fcBaseReqs()];
   if (fcSalesReqState) lists.push(fcSalesReqState);
   if (typeof fcHcOtherReqState !== 'undefined' && fcHcOtherReqState) lists.push(fcHcOtherReqState);
   lists.forEach(rows => rows.forEach(r => {
@@ -9951,7 +9980,7 @@ let fcHcOtherHireBase = null;
 let fcHcOtherReqDelta = null;
 
 function fcHcOtherLoadedReqs() {
-  return (fcWorkforce().reqs || []).filter(r => {
+  return fcBaseReqs().filter(r => {
     const key = fcHcMapDept(r.dept);
     return key && key !== 'sales' && key !== 'cs';
   }).map(r => ({
@@ -10110,7 +10139,7 @@ function seedFcHcFromData(force) {
     });
   });
   reqActive = {};
-  (fcWorkforce().reqs || []).forEach(r => {
+  fcBaseReqs().forEach(r => {
     const key = fcHcMapDept(r.dept);
     if (!key || !r.start || !hires[r.start] || r.start <= close) return;
     hires[r.start][key] += 1;
@@ -10126,7 +10155,7 @@ function fcHcReqPlanGaps() {
   const close = getCloseMonth();
   const closeIdx = ALL_P.indexOf(close);
   const adds = {};
-  (fcWorkforce().reqs || []).forEach(r => {
+  fcBaseReqs().forEach(r => {
     const key = fcHcMapDept(r.dept);
     if (!key || !r.start || r.start <= close) return;
     adds[r.start + '|' + key] = (adds[r.start + '|' + key] || 0) + 1;
@@ -10832,9 +10861,8 @@ function forecastRequisitionRows(vid, orgId, asOf) {
   fcSalesEnsureReqs().forEach(r => {
     push(r.id, r.period, r.group === 'cs' ? 'Customer Success' : 'Sales', r.role, r.level, r.region);
   });
-  (fcWorkforce().reqs || []).forEach(r => {
-    if (r.dept === 'Sales' || r.dept === 'Customer Success') return;
-    push(r.id, String(r.start || '').slice(0, 7), r.dept, r.role, r.level, r.region);
+  fcHcOtherEnsureReqs().forEach(r => {
+    push(r.id, r.period, r.dept, r.role, r.level, r.region);
   });
   return rows;
 }
@@ -11880,9 +11908,30 @@ function fcApplyPlanState(plan){
   if (typeof fcImplFeeEdits !== 'undefined') {
     fcImplFeeEdits = plan.implFeeEdits && typeof plan.implFeeEdits === 'object' ? fcClonePlan(plan.implFeeEdits) : {};
   }
+  if (fcSavedReqListIsMissing()) fcHcOtherReqState = null;
   fcClearHireCaches();
   fcPinSavedHireBase();
   _fcPlCache = null;
+}
+/**
+ * Some versions saved an empty requisition list because the loaded one had not been read. Removing a requisition also
+ * removes its hire, so an empty list beside every one of those hires was never read. The base list is used.
+ */
+function fcSavedReqListIsMissing(){
+  if (!Array.isArray(fcHcOtherReqState) || fcHcOtherReqState.length || !fcHcState || !fcHcState.hires) return false;
+  const base = fcHcOtherLoadedReqs();
+  if (!base.length) return false;
+  return FC_P.every(function(p){
+    return FC_HC_EDITABLE.every(function(d){
+      return (Number(fcHcState.hires[p] && fcHcState.hires[p][d.key]) || 0) === fcHcOtherNet(base, d.key, p);
+    });
+  });
+}
+/** Requisition switches saved with the version. A requisition the version did not record is on. */
+function fcReqActiveFrom(saved){
+  const out = {};
+  fcSalesEnsureReqs().concat(fcHcOtherEnsureReqs()).forEach(function(r){ out[r.id] = true; });
+  return Object.assign(out, saved);
 }
 /** Saved hires already include the requisitions saved with them. The base leaves those out so each one counts once. */
 function fcPinSavedHireBase(){
@@ -11930,7 +11979,7 @@ function fcApplyInUseInputs(){
   window._fcRoundsBeforeScreen = null;
   fcRestoreDraftPlan(levers);
   fcPinLeverSeedTo(levers);
-  if (window._fcInUseVersion.req_active) reqActive = Object.assign({}, window._fcInUseVersion.req_active);
+  if (window._fcInUseVersion.req_active) reqActive = fcReqActiveFrom(window._fcInUseVersion.req_active);
 }
 function fcFooterSaveDraft(){
   if (window._fcScreenVersion && window._fcScreenVersion.status === 'draft') saveVersion('draft', { updateOpen: true });
@@ -12051,7 +12100,6 @@ async function fcShowForecastVersion(id){
     const reqSaved = (packet && packet.req_active && typeof packet.req_active === 'object')
       ? packet.req_active
       : (known && known.req_active && typeof known.req_active === 'object' ? known.req_active : null);
-    if (reqSaved) reqActive = Object.assign({}, reqSaved);
     window._fcScreenVersion = {
       id: String(id),
       name: label,
@@ -12063,6 +12111,7 @@ async function fcShowForecastVersion(id){
     };
     fcRememberScreen(orgId, String(id));
     fcRestoreDraftPlan(levers);
+    if (reqSaved) reqActive = fcReqActiveFrom(reqSaved);
     if (packet && packet.horizon && HORIZON[packet.horizon]) {
       hz = packet.horizon;
       document.querySelectorAll('.hz-tab').forEach(function(b){ b.classList.remove('on'); });
@@ -12210,6 +12259,11 @@ if(getCloseMonth()) updLabels();
         const afterBook = async function () {
           try { await fcLoadInUseInputs(); }
           catch (e) { console.warn('[forecast-engine] inputs in use', e); setWarehouseStatus('Saved forecast inputs did not load. Refresh before saving.', 'warn'); window._fcInputsMissing = true; }
+          // Anything seeded before the base forecast arrived is seeded again from it.
+          if (typeof fcHcState === 'object' && fcHcState) fcHcState.hires = null;
+          fcSalesReqState = null;
+          fcHcOtherReqState = null;
+          fcClearHireCaches();
           applyInputs();
           if (typeof fcLoadCompanyHolidays === 'function') fcLoadCompanyHolidays().then(paint, paint);
           else paint();
