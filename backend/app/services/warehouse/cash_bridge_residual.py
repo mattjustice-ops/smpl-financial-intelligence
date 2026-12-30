@@ -21,7 +21,6 @@ from app.services.reporting.gl_one_book import ONE_BOOK_SQL
 from app.services.warehouse.compile_schedules import (
     NONCASH_ACCOUNT_TOKENS,
     _dec,
-    cash_costs,
     is_noncash_account_name,
     money,
 )
@@ -116,12 +115,6 @@ def _unbucketed_gl_rows(
         {"org": str(organization_id), "period": period},
     ).mappings().all()
 
-    classified = cash_costs(
-        [(str(r["account_group"]), str(r["account_name"]), r["amount"]) for r in rows],
-        account_maps=maps,
-        account_numbers=[str(r["account_number"]) for r in rows],
-    )
-    # Rebuild per-row classification the same way cash_costs does for listing.
     out: list[dict[str, Any]] = []
     for raw in rows:
         account = str(raw["account_number"] or "").strip()
@@ -166,7 +159,6 @@ def _unbucketed_gl_rows(
                 "suggested_line": _suggest_bridge_line(group, name),
             }
         )
-    _ = classified  # retained for future parity checks
     return out
 
 
@@ -311,7 +303,7 @@ def cash_bridge_mapping_candidates(
             "commission",
         }:
             # Still surface so owners can confirm exclude if a stale map put
-            # non-cash into a cash bucket; cash_costs already skips these.
+            # non-cash into a cash bucket.
             hint, reason = "exclude", "noncash_in_cash_bucket"
         elif "balance" in statement.lower():
             # Accrued / lease / other liabilities are BS rollforward accounts.

@@ -147,6 +147,22 @@ def load_company_profile(db: Session, organization_id: uuid.UUID) -> dict[str, A
     return profile_record(getattr(org, "name", None), stored)
 
 
+def profile_cash_floor(profile: dict[str, Any] | None) -> Decimal | None:
+    """The minimum cash balance on a loaded profile, or None when the company has not set one."""
+    value = ((profile or {}).get("fields") or {}).get(CASH_FLOOR)
+    return None if value in (None, "") else Decimal(str(value))
+
+
+def company_cash_floor(db: Session, organization_id: uuid.UUID) -> float | None:
+    """The one cash floor every screen, export and risk check uses."""
+    if not _has_column(db, PROFILE_TABLE, CASH_FLOOR):
+        return None
+    found = db.execute(
+        text(f"select {CASH_FLOOR} from {PROFILE_TABLE} where organization_id = :org"), {"org": str(organization_id)}
+    ).first()
+    return None if not found or found[0] in (None, "") else float(found[0])
+
+
 def upsert_company_profile(
     db: Session,
     organization_id: uuid.UUID,

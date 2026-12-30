@@ -5,8 +5,7 @@ from decimal import Decimal
 from app.services.warehouse.compile_schedules import (
     arr_from_subscription_book,
     bookings_and_movements,
-    unexplained_cash,
-    cash_costs,
+    recognized_revenue,
     movements_from_history,
     rollup_arr,
     rollup_deferred,
@@ -167,99 +166,26 @@ def test_pipeline_waterfall_scales_lost_and_slipped_to_residual() -> None:
     )
 
 
-def test_unexplained_cash_is_ending_minus_measured_lines() -> None:
-    beginning = Decimal("30000000.00")
-    ending = Decimal("27573580.46")
-    collections = Decimal("887226.90")
-    payroll = Decimal("4000000")
-    commission = Decimal("280199.36")
-    vendor = Decimal("2000000")
-    tax = Decimal("0")
-    interest = Decimal("40000")
-    capex = Decimal("40250")
-    gap = unexplained_cash(beginning, ending, collections, payroll, commission, vendor, tax, interest, capex)
-    measured = beginning + collections - payroll - commission - vendor - tax - interest - capex
-    assert gap == ending - measured
-    # Gap is disclosed — it does not force the bridge to foot via "other".
-    assert measured + gap == ending
+def test_recognized_revenue_reads_revenue_accounts_only() -> None:
+    rows = [
+        ("Revenue", "Subscription Revenue", "-7319058.52"),
+        ("Labor", "Base Salaries", "100"),
+        ("Other", "Usage fees", "-40"),
+        ("Revenue", "Pass-through", "-5"),
+    ]
+    assert recognized_revenue(rows[:2]) == Decimal("7319058.52")
+    mapped = recognized_revenue(rows, account_maps={"4900": "revenue", "4950": "exclude"}, account_numbers=["4000", "6000", "4900", "4950"])
+    assert mapped == Decimal("7319098.52")
 
 
-def test_a_tax_benefit_is_not_a_cash_payment() -> None:
-    costs = cash_costs(
-        [
-            ("Revenue", "Subscription Revenue", "-7319058.52"),
-            ("Labor", "Base Salaries", "100"),
-            ("COGS", "Customer Support Labor COGS", "40"),
-            ("COGS", "Cloud Hosting COGS", "25"),
-            ("Sales Expense", "Sales Commissions", "15"),
-            ("Marketing Expense", "Paid Search", "8"),
-            ("Taxes", "Tax Expense", "-50"),
-            ("Interest", "Interest Expense", "4"),
-            ("D&A", "Depreciation and Amortization", "9"),
-        ]
-    )
-    assert costs["recognized"] == Decimal("7319058.52")
-    assert costs["payroll"] == Decimal("140")
-    assert costs["vendor"] == Decimal("33")
-    assert costs["commission"] == Decimal("15")
-    assert costs["tax"] == Decimal("0")
-    assert costs["interest"] == Decimal("4")
+def test_table_update_writes_no_cash() -> None:
+    import inspect
 
+    from app.services.demo_csv.loader import RETIRED_CASH_TABLES
+    from app.services.warehouse import compile_schedules as cs
 
-def test_sales_expense_without_commission_is_vendor_cash() -> None:
-    costs = cash_costs(
-        [
-            ("Sales Expense", "Sales Tools", "50"),
-            ("R&D Expense", "Cloud Compute", "20"),
-        ]
-    )
-    assert costs["vendor"] == Decimal("70")
-    assert costs["commission"] == Decimal("0")
-
-
-def test_unexplained_cash_is_not_plugged_into_other_operating() -> None:
-    """Named-line residual stays on bridge_check — never forced into other operating."""
-    beginning = Decimal("1000")
-    ending = Decimal("800")
-    collections = Decimal("500")
-    payroll = Decimal("200")
-    gap = unexplained_cash(
-        beginning,
-        ending,
-        collections,
-        payroll,
-        Decimal("0"),
-        Decimal("0"),
-        Decimal("0"),
-        Decimal("0"),
-        Decimal("0"),
-    )
-    measured = beginning + collections - payroll
-    assert gap == ending - measured
-    assert gap == Decimal("-500")
-
-
-def test_vendor_cash_from_ap_rollforward_identity() -> None:
-    """Vendor cash paid = purchases − ΔAP (AP rollforward), not accrual expense alone."""
-    purchases = Decimal("1802235.25")
-    beginning_ap = Decimal("1769710.81")
-    ending_ap = Decimal("32124.33")
-    vendor_cash = purchases - (ending_ap - beginning_ap)
-    assert vendor_cash == Decimal("3539821.73")
-    assert vendor_cash != purchases
-    # Residual after named lines stays on bridge_check — never auto-plugged to other.
-    gap = unexplained_cash(
-        Decimal("31659111.88"),
-        Decimal("34866342.53"),
-        Decimal("10710984.87"),
-        Decimal("3410506.41"),
-        Decimal("288872.31"),
-        vendor_cash,
-        Decimal("85883.54"),
-        Decimal("40000.00"),
-        Decimal("150500.00"),
-    )
-    assert gap == Decimal("11829.77")
+    source = inspect.getsource(cs)
+    assert not [name for name in RETIRED_CASH_TABLES if name in source]
 
 
 def test_bookings_status_by_period_reads_insight_meta(monkeypatch) -> None:
@@ -269,7 +195,7 @@ def test_bookings_status_by_period_reads_insight_meta(monkeypatch) -> None:
 
     org_id = uuid.uuid4()
     monkeypatch.setattr(
-        "app.services.warehouse.close_insight_packs.load_insight_packs_by_period",
+        "app.services.warehouse.close_insight_packs.stored_packs_by_period",
         lambda *_a, **_k: {"2026-07": {"meta": {"bookings": 1851644.98}}},
     )
     assert cs.bookings_status_by_period(object(), org_id, ["2026-07"]) == {

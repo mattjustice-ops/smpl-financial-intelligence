@@ -26,9 +26,6 @@ REPORTING_PHYSICAL_TABLES: frozenset[str] = frozenset(
         "actual_balance_sheet",
         "budget_balance_sheet",
         "forecast_balance_sheet",
-        "actual_cash_flow_bridge",
-        "budget_cash_flow_bridge",
-        "forecast_cash_flow_bridge",
     }
 )
 

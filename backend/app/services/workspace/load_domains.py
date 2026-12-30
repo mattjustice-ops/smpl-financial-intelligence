@@ -58,10 +58,9 @@ LOAD_DOMAINS: list[dict[str, Any]] = [
     {
         "id": "cash",
         "label": "Cash / Treasury",
-        "description": "Collections and operating cash bridge inputs",
+        "description": "Collections inputs",
         "entity_types": [
             "forecast_cash_collections",
-            "forecast_operating_cash_flow_bridge",
             "forecast_working_capital_metrics",
         ],
         "typical_systems": ["Treasury system", "Bank CSV via API"],

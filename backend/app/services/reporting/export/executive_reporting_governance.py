@@ -39,14 +39,14 @@ SOURCE_HIERARCHY: dict[str, tuple[str, ...]] = {
         "deferred_revenue_waterfall",
         "income_statement",
     ),
-    "cash": ("cash_flow_bridge",),
+    "cash": ("gl_actuals",),
     "gl": ("gl_detail",),
 }
 
 FORBIDDEN_DERIVATIONS: dict[str, str] = {
     "arr_from_revenue": "Never derive ARR from GAAP revenue.",
     "cash_from_ebitda": "Never derive ending cash from EBITDA.",
-    "collections_from_revenue": "Never derive collections from revenue — use cash_flow_bridge.",
+    "collections_from_revenue": "Never derive collections from revenue — use the GL cash walk.",
     "pipeline_from_opportunities_only": (
         "Never derive pipeline movement totals from opportunity rows alone when pipeline waterfall exists."
     ),

@@ -79,7 +79,7 @@ def test_cash_waterfall_validation_ties() -> None:
             line_item=waterfall_type,
             line_item_order=1,
             amount=Decimal(amount),
-            source_table="forecast_cash_flow_bridge",
+            source_table="gl_actuals",
             detail_count=1,
         )
         for waterfall_type, amount in [

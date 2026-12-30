@@ -38,7 +38,6 @@ FORECAST_TABLES = [
     "forecast_working_capital_metrics",
     "forecast_driver_assumptions",
     "forecast_deferred_revenue_waterfall",
-    "forecast_operating_cash_flow_bridge",
 ]
 
 MANAGED_COLUMNS = {"organization_id", "created_at", "updated_at"}

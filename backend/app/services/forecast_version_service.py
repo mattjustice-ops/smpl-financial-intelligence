@@ -14,7 +14,7 @@ from app.api.deps.request_context import get_request_user_id
 from app.models.forecast_version import ForecastVersion
 from app.models.organization import Organization
 from app.services.auth.service import AuthService
-from app.services.demo_csv.loader import PROMOTABLE_FORECAST_TABLES, promote_forecast_tables
+from app.services.demo_csv.loader import PROMOTABLE_FORECAST_TABLES, RETIRED_CASH_TABLES, promote_forecast_tables
 from app.services.forecast_waterfall_movements import normalize_forecast_waterfall_tables
 from app.services.forecast_version_gl import version_detail_problems, write_version_gl_detail
 from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger
@@ -331,7 +331,7 @@ def stored_forecast_tables(version: ForecastVersion) -> dict[str, list[dict[str,
         return {}
     out: dict[str, list[dict[str, Any]]] = {}
     for table_name, rows in raw_tables.items():
-        if not isinstance(table_name, str) or not table_name.startswith("forecast_"):
+        if not isinstance(table_name, str) or not table_name.startswith("forecast_") or table_name in RETIRED_CASH_TABLES:
             continue
         if not isinstance(rows, list):
             continue

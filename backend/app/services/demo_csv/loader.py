@@ -218,6 +218,23 @@ def _quote_ident(value: str) -> str:
     return f'"{_safe_identifier(value)}"'
 
 
+# Cash is read from the GL. A file for one of these is refused, a saved version's copy of one is
+# not loaded, and nothing writes or reads them.
+RETIRED_CASH_TABLES = frozenset(
+    {
+        "actual_cash_flow_bridge",
+        "budget_cash_flow_bridge",
+        "forecast_cash_flow_bridge",
+        "actual_cash_collections",
+        "budget_cash_collections",
+    }
+)
+RETIRED_CASH_FILE_MESSAGE = (
+    "This file was not loaded. Cash is read from the GL, so a cash bridge or collections file is no longer used. "
+    "Load the GL detail for the month instead."
+)
+
+
 def _physical_version_table_name(filename: Optional[str]) -> Optional[str]:
     version, base = _split_versioned_filename(filename)
     if version not in PHYSICAL_VERSION_PREFIX or not base:
@@ -1030,6 +1047,8 @@ def load_demo_csv_core(
 
     filename_kind = _kind_for_upload(filename, headers)
     physical_table = _physical_version_table_name(filename)
+    if physical_table in RETIRED_CASH_TABLES:
+        return LoadResult(None, 0, [], header_error={"message": RETIRED_CASH_FILE_MESSAGE, "received_headers": headers})
     if physical_table is not None:
         try:
             loaded_rows = _load_physical_version_csv(
@@ -1325,7 +1344,6 @@ PROMOTABLE_FORECAST_TABLES: tuple[str, ...] = (
     "forecast_headcount_plan",
     "forecast_headcount_plan_upload",
     "forecast_pipeline_waterfall",
-    "forecast_cash_flow_bridge",
     "forecast_open_requisitions",
 )
 
@@ -1343,7 +1361,6 @@ PROMOTABLE_BUDGET_TABLES: tuple[str, ...] = (
     "budget_marketing_pipeline",
     "budget_commission_schedule",
     "budget_deferred_commissions_rollforward",
-    "budget_cash_flow_bridge",
     "budget_headcount_plan",
 )
 
