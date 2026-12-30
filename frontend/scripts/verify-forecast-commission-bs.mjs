@@ -58,7 +58,8 @@ check("commission helpers are present", code.every(Boolean));
 
 const sandbox = {
   isForecastPeriod: (p) => p > "2026-09",
-  fcForecastCommissionRoll: () => ({ ready: false, tied: false, months: {} }),
+  fcForecastCommissionRoll: () => ({ ready: false, months: {} }),
+  fcStatementCommissions: () => null,
   getCloseMonth: () => "2026-09",
   getDisplayBS: (p) => {
     if (p === "2026-08") return { deferred_commissions_current: 1576955.94, deferred_commissions_noncurrent: 3495377.11 };
@@ -96,6 +97,54 @@ check("October stays blank until the engine roll opens on the close",
   && october.expensed == null
   && october.ending != null);
 check("a month with no statement commissions stays blank", july == null);
+
+// Forecast commissions follow the loaded comp plan, by team, into the accounts the statements use.
+const near = (a, b) => Math.abs(a - b) < 0.01;
+const plan = (type, rate, over = {}) => ({ plan_id: type, opportunity_type: type, base_commission_rate: rate, amortization_months: 60, capitalize: true, effective_from: null, ...over });
+const inputs = {
+  opening: { complete: true, runoff: [{ period: "2026-10", amortization: 1000 }, { period: "2026-11", amortization: 900 }] },
+  plan_schedule: [plan("new_business", 0.1), plan("expansion", 0.06), plan("renewal", 0.0026, { capitalize: false, amortization_months: 0 })],
+  // Payout history is not the rate.
+  rates: { new_business: { rate: 0.15 }, expansion: { rate: 0.078 } },
+  renewals: { "2026-10": { weighted: 1000000 }, "2026-11": { weighted: 2000000 } },
+  missing: [],
+};
+const book = { "2026-10": { "sm|Sales|Sales Commissions": 500, "sm|Customer Success|Sales Commissions": 2600, "sm|Sales|Travel": 70 }, "2026-11": { "sm|Sales|Sales Commissions": 600 } };
+const engine = {
+  _fcCommissionRoll: null, inputs, levers: { ren_adj: 0 }, FC_P: ["2026-10", "2026-11"],
+  fcCommissionInputs: () => engine.inputs, fcCloseDeferredCommissions: () => 50000, getLevers: () => engine.levers,
+  fcCommissionArr: () => ({ arr_nb: 600000, arr_exp: 100000, arr_bop: 90000000 }),
+  fcHcMapDept: (d) => (d === "Customer Success" ? "cs" : "sales"), fcForecastGlBookReady: () => true, fcForecastGlBook: (p) => book[p],
+};
+vm.createContext(engine);
+vm.runInContext(["fcPlSplitKey", "fcCommissionPlan", "fcForecastCommissionRoll", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta"].map(n => extract(html, n)).join("\n"), engine);
+const rerun = (change) => { engine.inputs = { ...inputs, ...change }; engine._fcCommissionRoll = null; return engine.fcForecastCommissionRoll(); };
+let roll = rerun({});
+check("Sales is past deals plus this forecast's deals at the plan rate",
+  near(roll.months["2026-10"].sales, 1000 + 66000 / 60) && near(roll.months["2026-11"].sales, 900 + 2 * 66000 / 60));
+check("Customer Success is the renewal rate on the ARR renewing that month", near(roll.months["2026-10"].cs, 2600) && near(roll.months["2026-11"].cs, 5200));
+check("paid equals expense plus the increase in deferred commissions",
+  Object.values(roll.months).every(m => near(m.paid - m.expense - (m.ending - m.beginning), 0)));
+const detail = engine.fcWithPlanCommissions("2026-10", book["2026-10"]);
+check("the commission accounts carry the plan and no other account moves",
+  near(detail["sm|Sales|Sales Commissions"], 2100) && near(detail["sm|Customer Success|Sales Commissions"], 2600) && detail["sm|Sales|Travel"] === 70);
+check("a team with no commission account in the ledger still gets its amount",
+  near(engine.fcWithPlanCommissions("2026-11", book["2026-11"])["sm|Customer Success|Sales Commissions"], 5200));
+check("the statements move by the same amount as the accounts", near(engine.fcCommissionExpenseDelta("2026-10"), 2100 + 2600 - 3100));
+roll = rerun({ plan_schedule: [...inputs.plan_schedule, plan("new_business", 0.12, { effective_from: "2026-11" })] });
+check("new terms apply from their start month",
+  near(roll.months["2026-10"].capitalized, 66000) && near(roll.months["2026-11"].capitalized, 78000));
+roll = rerun({ plan_schedule: inputs.plan_schedule.map(r => ({ ...r, effective_from: "2026-11" })) });
+check("a month no plan covers is named and the ledger amount stands",
+  !roll.ready && /no new business commission plan covers 2026-10/.test(roll.missing[0])
+  && engine.fcWithPlanCommissions("2026-10", book["2026-10"]) === book["2026-10"] && engine.fcCommissionExpenseDelta("2026-10") === 0);
+roll = rerun({ renewals: { "2026-10": { weighted: 1000000 } } });
+check("missing renewing ARR is named, not estimated", !roll.ready && /renewing ARR is not loaded for 2026-11/.test(roll.missing[0]));
+check("the income statement and the P&L commission row open the commissions table",
+  html.split("originTag('Commissions'").length === 3 && html.includes("scrollTo: 'comm-rf'") && html.includes("scrollTo:'comm-rf'"));
+check("the comp plan and its import day are on the table", html.includes("function fcCommissionPlanHtml(") && html.includes("<th>Imported</th>"));
+check("the comp plan loads before the forecast is drawn and before a save",
+  html.includes("Promise.all([loadForecastGlBook(), loadForecastCommissionInputs()])") && html.includes("The comp plan did not load, so nothing was saved."));
 
 let failed = 0;
 for (const [label, ok] of checks) {
