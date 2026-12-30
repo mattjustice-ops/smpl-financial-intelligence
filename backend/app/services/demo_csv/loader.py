@@ -858,6 +858,60 @@ def _delete_org_rows(
     )
 
 
+# The open pipeline as the CRM has it. Each saved forecast keeps its own copy in the same tables.
+PIPELINE_IMPORT_TABLES = {"forecast_opportunities": "forecast_period", "forecast_pipeline_waterfall": "period"}
+
+
+def _replace_pipeline_import(
+    session: Session,
+    organization_id: uuid.UUID,
+    *,
+    table_name: str,
+    rows: list[dict[str, Any]],
+) -> None:
+    """Clear what a new pipeline file replaces: the earlier import from the file's first month on.
+
+    Months before the file stay. A saved forecast's copy stays, unless the file is that copy.
+    """
+    if not rows:
+        return
+    months: list[str] = []
+    stamps: set[str] = set()
+    for raw in rows:
+        row = {_safe_identifier(k): v for k, v in raw.items() if k}
+        month = period_text(row.get("period") or row.get("forecast_period"))
+        if month:
+            months.append(month)
+        stamp = str(row.get("forecast_version_id") or "").strip()
+        if stamp:
+            stamps.add(stamp)
+    q_table = _quote_ident(table_name)
+    org = str(organization_id)
+    columns = _physical_column_types(session, table_name)
+    live = ""
+    if "forecast_version_id" in columns:
+        live = " and (forecast_version_id is null or trim(cast(forecast_version_id as text)) = '')"
+        for stamp in sorted(stamps):
+            session.execute(
+                text(
+                    f"delete from {q_table} where organization_id = :organization_id "
+                    "and cast(forecast_version_id as text) = :stamp"
+                ),
+                {"organization_id": org, "stamp": stamp},
+            )
+    when = next((c for c in (PIPELINE_IMPORT_TABLES[table_name], "period") if c in columns), None)
+    if when is None or not months:
+        session.execute(text(f"delete from {q_table} where organization_id = :organization_id{live}"), {"organization_id": org})
+        return
+    session.execute(
+        text(
+            f"delete from {q_table} where organization_id = :organization_id{live} "
+            f"and ({when} is null or substr(cast({when} as text), 1, 7) >= :first_month)"
+        ),
+        {"organization_id": org, "first_month": min(months)},
+    )
+
+
 def _load_physical_version_csv(
     session: Session,
     organization_id: uuid.UUID,
@@ -883,8 +937,13 @@ def _load_physical_version_csv(
             extra_columns.append(target_col)
     all_insert_columns = [*columns, *extra_columns]
     q_table = _quote_ident(table_name)
+    pipeline_import = (
+        table_name in PIPELINE_IMPORT_TABLES
+        and replace_forecast_version_id is None
+        and replace_forecast_copy_version is None
+    )
     earlier = False
-    if as_of_period and replace_budget_version_id is None:
+    if as_of_period and replace_budget_version_id is None and not pipeline_import:
         earlier = _other_month_named(
             session,
             f"select 1 from {q_table} where organization_id = :organization_id "
@@ -895,15 +954,18 @@ def _load_physical_version_csv(
                 "suffix": f"% · {as_of_period}",
             },
         )
-    _delete_org_rows(
-        session,
-        organization_id,
-        table_name=table_name,
-        replace_budget_version_id=replace_budget_version_id,
-        replace_forecast_version_id=replace_forecast_version_id,
-        replace_forecast_copy_version=replace_forecast_copy_version,
-        as_of_period=as_of_period,
-    )
+    if pipeline_import:
+        _replace_pipeline_import(session, organization_id, table_name=table_name, rows=rows)
+    else:
+        _delete_org_rows(
+            session,
+            organization_id,
+            table_name=table_name,
+            replace_budget_version_id=replace_budget_version_id,
+            replace_forecast_version_id=replace_forecast_version_id,
+            replace_forecast_copy_version=replace_forecast_copy_version,
+            as_of_period=as_of_period,
+        )
     if not rows:
         return 0
     rows = rows_for_named_close(rows, as_of_period=as_of_period, earlier_load=earlier)

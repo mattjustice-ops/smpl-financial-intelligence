@@ -637,7 +637,7 @@ function fcOpenDraftRow(p, kind){
 /** True when the ARR levers are still the ones saved on the open draft. */
 function fcArrLeversMatchOpenDraft(){
   var screen=window._fcScreenVersion;
-  if(!screen || screen.status!=='draft' || !screen.levers) return false;
+  if(!screen || screen.status!=='draft' || !screen.levers || !fcDraftOppsUnchanged()) return false;
   var lv=screen.levers;
   var asPct=function(n){ return Math.round(Number(n)*100); };
   if(lv.nb!=null && fcArrState.nb!==asPct(lv.nb)) return false;
@@ -9111,9 +9111,9 @@ function fcGtmEventRows(e, periods, pipeByP) {
   const sum = f => periods.reduce((s, p) => s + (Number(f(p)) || 0), 0);
   const open = !!fcGtmOpenEvents[e.key];
   const toggle = `<button type="button" class="src-num" style="text-align:left" aria-expanded="${open}" title="Show or hide the opportunities and the estimate" onclick="fcGtmToggleEvent('${e.key}',this)"><span aria-hidden="true">${open ? '▾' : '▸'}</span> ${e.label}</button>`;
-  const row = (label, f, detail, cell) => `<tr${detail ? ` data-event="${e.key}"${open ? '' : ' hidden'}` : ''}><td${detail ? ' style="padding-left:26px"' : ''}>${label}</td>`
+  const row = (label, f, detail, cell, year) => `<tr${detail ? ` data-event="${e.key}"${open ? '' : ' hidden'}` : ''}><td${detail ? ' style="padding-left:26px"' : ''}>${label}</td>`
     + periods.map(p => `<td class="${p > close ? 'fc-c' : 'act-c'}">${cell ? cell(p) : money(f(p))}</td>`).join('')
-    + `<td class="fy-c">${money(sum(f))}</td></tr>`;
+    + `<td class="fy-c">${(year || money)(sum(f))}</td></tr>`;
   const input = p => {
     if (p <= close) return '—';
     const v = part(p, 'remaining');
@@ -9124,8 +9124,14 @@ function fcGtmEventRows(e, periods, pipeByP) {
     return `<input class="hc-hire" style="width:52px;max-width:100%;color:var(--amber)${typed ? ';font-weight:700;text-decoration:underline' : ''}" type="number" min="0" step="1"
       value="${Math.round(v / 1000)}" title="${title}" onchange="updateFcArrRemaining('${e.key}','${p}',this.value)">`;
   };
+  const changed = fcPipelineChange();
+  const diff = p => (changed && changed[p] || []).filter(d => d.type === e.type).reduce((s, d) => s + (e.neg ? -1 : 1) * (d.now - d.before), 0);
+  const signed = v => (Math.abs(v) < 1 ? '—' : (v > 0 ? '+' : '−') + fM(Math.abs(v), 1));
+  const diffCell = p => ((changed[p] || []).some(d => d.type === e.type)
+    ? `<button type="button" class="src-num" title="Show the opportunities that changed" onclick="selectFcGtmMonth('${p}')">${signed(diff(p))}</button>` : '—');
   return row(toggle, p => pipeByP[p][total], false)
     + row('From opportunities', p => part(p, 'opps'), true)
+    + (changed ? row('Of that, change since the last forecast', diff, true, diffCell, signed) : '')
     + row('Estimated, no opportunity yet', p => part(p, 'remaining'), true, input);
 }
 
@@ -9291,7 +9297,7 @@ function renderPipeline(area){
     const cls = row.tot ? ' tot' : '';
     body += `<tr class="${cls}"><td>${row.label}</td>${fcGtmMoneyCells(periods, row.f, { fy: row.fy, trace: row.trace, title: row.label })}</tr>`;
   });
-  body += `<tr class="sec"><td colspan="${colSpan}">Contract events · Act = booked ARR · Fcst = weighted opportunities + the estimate still to come ($K, amber) = the goal${fcArrGoalCount() ? ` <button type="button" class="hc-tog" onclick="resetFcArrGoals()">Clear ${fcArrGoalCount()} typed amount${fcArrGoalCount() === 1 ? '' : 's'}</button>` : ''}</td></tr>`;
+  body += `<tr class="sec"><td colspan="${colSpan}">Contract events · ${fcPipelineSourceText()} · Act = booked ARR · Fcst = weighted opportunities + the estimate still to come ($K, amber) = the goal${fcArrGoalCount() ? ` <button type="button" class="hc-tog" onclick="resetFcArrGoals()">Clear ${fcArrGoalCount()} typed amount${fcArrGoalCount() === 1 ? '' : 's'}</button>` : ''}</td></tr>`;
   FC_ARR_EVENTS.forEach(e => { body += fcGtmEventRows(e, periods, pipeByP); });
   const pipeRows = [
     { label: 'Net ARR', f: p => pipeByP[p].netWtd, tot: true },
@@ -9446,6 +9452,7 @@ function showPipeMonth(p, btn){
     ${bandChip('Fence / watch', 'fence', fence)}
     ${bandChip('Stretch / at risk', 'stretch', stretch)}` : ''}
   </div>
+  ${fcPipelineChangeCard(p)}
   <div class="two-col" style="margin-bottom:12px">
     ${leftCard}
     <div class="card">
@@ -11557,12 +11564,13 @@ async function loadForecastExportBook(orgId, asOf) {
   return (body && body.tables) || {};
 }
 
-/** Statements, headcount, requisitions, and marketing pipeline follow this draft. Opportunities and the pipeline waterfall stay the ones saved on this draft. */
-function fcDraftSaveTables(own, engine) {
+/** Statements, headcount, requisitions, and marketing pipeline follow this draft. Opportunities and the pipeline waterfall are the newest import. */
+function fcDraftSaveTables(own, engine, book) {
   const tables = Object.assign({}, own || {});
   ['forecast_mrr_waterfall', 'forecast_income_statement', 'forecast_cash_flow_statement', 'forecast_balance_sheet', 'forecast_bookings_summary', 'forecast_headcount_plan_upload', 'forecast_open_requisitions', 'forecast_marketing_pipeline', 'forecast_gl_detail'].forEach(function(key) {
     if (engine && engine[key] && engine[key].length) tables[key] = engine[key];
   });
+  FC_EXPORT_CARRY.forEach(key => { if (book && book[key] && book[key].length) tables[key] = book[key]; });
   return tables;
 }
 
@@ -12229,6 +12237,130 @@ function fcRestoreDraftPlan(levers){
   if (levers && levers.plan) fcApplyPlanState(levers.plan);
   else fcResetPlanToLoaded();
 }
+/**
+ * Open months' opportunities. An open forecast works from the newest import. A saved forecast that is locked
+ * keeps the opportunities saved with it. ``forSave`` is a new draft, which is always open.
+ */
+function fcPipelineSource(forSave){
+  const has = function(v){ return !!(v && v.opp_pipeline && Object.keys(v.opp_pipeline).length); };
+  const screen = window._fcScreenVersion;
+  if (!forSave && screen && screen.status !== 'draft') return has(screen.pipeline) ? { kind: 'saved', view: screen.pipeline } : { kind: 'loaded', view: window._fcLoadedPipeline };
+  if (has(window._fcNewestImport)) return { kind: 'import', view: window._fcNewestImport };
+  return { kind: 'loaded', view: window._fcLoadedPipeline };
+}
+function fcUsePipeline(forSave){
+  if (!window._fcLoadedPipeline) return;
+  const close = getCloseMonth();
+  const view = fcPipelineSource(forSave).view || {};
+  ['opp_pipeline', 'pipeline_book'].forEach(function(key){
+    const now = {};
+    Object.keys(SRC[key] || {}).forEach(function(p){ if (p <= close) now[p] = SRC[key][p]; });
+    Object.keys(view[key] || {}).forEach(function(p){ if (p > close) now[p] = view[key][p]; });
+    SRC[key] = now;
+  });
+  _resultsCache = null; _fcPlCache = null; _fcRevBridge = null; _fcFinFx = null; _fcCommissionRoll = null; invalidateCfsChain();
+}
+/** What the warehouse load put on the page, before an import or a saved forecast takes its place. */
+function fcKeepLoadedPipeline(){
+  window._fcLoadedPipeline = { opp_pipeline: Object.assign({}, SRC.opp_pipeline), pipeline_book: Object.assign({}, SRC.pipeline_book) };
+}
+async function fcLoadNewestImport(){
+  const orgId = await window.SMPLOutlook.resolveOrgId({ waitForParent: true });
+  const res = await fetch('/api/v1/forecast/versions/newest-pipeline?organization_id=' + encodeURIComponent(orgId) + '&as_of=' + encodeURIComponent(getCloseMonth()), { credentials: 'include' });
+  if (!res.ok) throw new Error('The newest opportunity import did not load (HTTP ' + res.status + ').');
+  window._fcNewestImport = await res.json();
+}
+/** True when the draft was saved on the same weighted opportunities the newest import has. */
+function fcDraftOppsUnchanged(){
+  const screen = window._fcScreenVersion;
+  const saved = screen && screen.pipeline && screen.pipeline.opp_pipeline;
+  if (!saved || fcPipelineSource().kind !== 'import') return true;
+  return FC_P.every(function(p){
+    return FC_ARR_EVENTS.every(function(e){
+      const was = saved[p] && saved[p][e.type] ? Number(saved[p][e.type].weighted) || 0 : 0;
+      return Math.abs(was - fcArrOppWeighted(e.type, p)) < 1;
+    });
+  });
+}
+/**
+ * The newest import against the opportunities saved with the forecast in use, matched by opportunity ID.
+ * { month: [{ id, customer, type, change, before, now }] }. Null when there is nothing to compare.
+ */
+function fcPipelineChange(){
+  const inUse = window._fcInUseVersion;
+  const prior = inUse && inUse.pipeline && inUse.pipeline.opp_pipeline;
+  if (!prior || !Object.keys(prior).length || fcPipelineSource().kind !== 'import') return null;
+  const index = function(book){
+    const out = {};
+    Object.keys(book || {}).forEach(function(p){
+      Object.keys(book[p]).forEach(function(type){
+        (book[p][type].deals || []).forEach(function(d){
+          if (d.id) (out[d.id] = out[d.id] || []).push({ p: p, type: type, customer: d.customer || d.id, weighted: d.outcome === 'lost' ? 0 : Number(d.weighted) || 0, lost: d.outcome === 'lost' });
+        });
+      });
+    });
+    return out;
+  };
+  const was = index(prior), now = index(SRC.opp_pipeline);
+  const label = function(p){ return MO12[parseInt(p.slice(5), 10) - 1]; };
+  const at = function(list, p, type){ return (list || []).find(function(d){ return d.p === p && d.type === type; }); };
+  const out = {};
+  FC_P.forEach(function(p){ out[p] = []; });
+  Object.keys(now).forEach(function(id){
+    now[id].forEach(function(d){
+      if (!out[d.p]) return;
+      const before = at(was[id], d.p, d.type);
+      if (before && Math.abs(before.weighted - d.weighted) < 1) return;
+      const change = before ? (d.lost ? 'Lost' : 'Amount changed') : was[id] ? (was[id][0].p !== d.p ? 'Moved in from ' + label(was[id][0].p) : 'Changed type') : 'New';
+      out[d.p].push({ id: id, customer: d.customer, type: d.type, change: change, before: before ? before.weighted : 0, now: d.weighted });
+    });
+  });
+  Object.keys(was).forEach(function(id){
+    was[id].forEach(function(d){
+      if (!out[d.p] || at(now[id], d.p, d.type)) return;
+      const to = now[id] && now[id][0];
+      const change = !to ? 'No longer in the pipeline' : to.p <= getCloseMonth() ? 'Closed in ' + label(to.p) : to.p !== d.p ? 'Moved to ' + label(to.p) : 'Changed type';
+      out[d.p].push({ id: id, customer: d.customer, type: d.type, change: change, before: d.weighted, now: 0 });
+    });
+  });
+  const rank = function(d){ return d.change === 'New' ? 0 : 1; };
+  FC_P.forEach(function(p){ out[p].sort(function(a, b){ return rank(a) - rank(b) || Math.abs(b.now - b.before) - Math.abs(a.now - a.before); }); });
+  return out;
+}
+function fcDayLabel(day){
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(day || ''));
+  return m ? MO12[Number(m[2]) - 1] + ' ' + Number(m[3]) + ', ' + m[1] : '';
+}
+/** Which opportunities the open months are on. */
+function fcPipelineSourceText(){
+  const kind = fcPipelineSource().kind;
+  if (kind === 'saved') return 'Opportunities saved with this forecast';
+  if (kind !== 'import') return 'Opportunities from the forecast in use';
+  const day = fcDayLabel(window._fcNewestImport.snapshot_date);
+  return 'Opportunities from the newest import' + (day ? ', ' + day : '');
+}
+/** One month: what the newest import added or changed since the forecast in use was saved. */
+function fcPipelineChangeCard(p){
+  const all = p > getCloseMonth() ? fcPipelineChange() : null;
+  if (!all) return '';
+  const rows = all[p] || [];
+  const esc = function(t){ return String(t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); };
+  const neg = function(d){ return d.type === 'Churn' || d.type === 'Contraction' ? -1 : 1; };
+  const money = function(v){ return Math.abs(v) < 1 ? '—' : v < 0 ? '−' + fM(-v, 1) : fM(v, 1); };
+  const sum = function(f){ return rows.reduce(function(s, d){ return s + neg(d) * f(d); }, 0); };
+  const mo = MO12[parseInt(p.slice(5), 10) - 1];
+  const fresh = rows.filter(function(d){ return d.change === 'New'; });
+  const inUse = window.SMPL_ACTIVE_FORECAST && window.SMPL_ACTIVE_FORECAST.name ? '"' + window.SMPL_ACTIVE_FORECAST.name + '"' : 'the forecast in use';
+  const line = function(d){ return '<tr><td>' + esc(d.customer) + '</td><td style="text-align:left">' + esc(d.type) + '</td><td style="text-align:left">' + esc(d.change) + '</td><td>' + money(neg(d) * d.before) + '</td><td>' + money(neg(d) * d.now) + '</td><td>' + money(neg(d) * (d.now - d.before)) + '</td></tr>'; };
+  return '<div class="card" style="margin-bottom:12px"><div class="card-title">What changed in ' + mo + ' since the last forecast</div>'
+    + '<div class="card-sub">' + esc(fcPipelineSourceText()) + ', against the ones saved with ' + esc(inUse) + '. Weighted ARR.</div>'
+    + (rows.length
+      ? '<div style="font-size:12px;color:var(--text2);margin:0 0 8px">' + fresh.length + ' new, ' + money(fresh.reduce(function(s, d){ return s + neg(d) * d.now; }, 0)) + '. ' + (rows.length - fresh.length) + ' moved or changed.</div>'
+        + '<div class="hc-wrap"><table class="hc-tbl"><thead><tr><th>Customer</th><th style="text-align:left">Type</th><th style="text-align:left">Change</th><th>Before</th><th>Now</th><th>Difference</th></tr></thead><tbody>'
+        + rows.map(line).join('') + '<tr class="tot"><td>Total</td><td></td><td></td><td>' + money(sum(function(d){ return d.before; })) + '</td><td>' + money(sum(function(d){ return d.now; })) + '</td><td>' + money(sum(function(d){ return d.now - d.before; })) + '</td></tr></tbody></table></div>'
+      : '<div style="font-size:12px;color:var(--text2)">No change. The import has the same ' + mo + ' opportunities.</div>')
+    + '</div>';
+}
 /** The forecast in use runs on the inputs saved with it, the same as a version opened from the list. */
 async function fcLoadInUseInputs(){
   window._fcInUseVersion = null;
@@ -12239,7 +12371,7 @@ async function fcLoadInUseInputs(){
   const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(active.id) + '/export?organization_id=' + encodeURIComponent(orgId), { credentials: 'include' });
   if (!res.ok) throw new Error('The inputs saved with the forecast in use did not load (HTTP ' + res.status + ').');
   const packet = await res.json();
-  window._fcInUseVersion = { id: String(active.id), levers: packet.levers || null, req_active: packet.req_active || null };
+  window._fcInUseVersion = { id: String(active.id), levers: packet.levers || null, req_active: packet.req_active || null, pipeline: packet.pipeline || null };
 }
 function fcApplyInUseInputs(){
   const levers = window._fcInUseVersion && window._fcInUseVersion.levers;
@@ -12320,6 +12452,7 @@ function fcShowLoadedForecast(){
   if (window._fcRoundsBeforeScreen) {
     fcFinRounds = window._fcRoundsBeforeScreen.map(function(r){ return Object.assign({}, r); });
   }
+  fcUsePipeline();
   fcApplyInUseInputs();
   markScenarioDirty();
   const active = window.SMPL_ACTIVE_FORECAST;
@@ -12375,9 +12508,11 @@ async function fcShowForecastVersion(id){
       status: packet && packet.status,
       levers: levers,
       tables: tables,
+      pipeline: packet && packet.pipeline || null,
       byPeriod: statements ? byPeriod : {},
       statements: statements > 0,
     };
+    fcUsePipeline();
     fcRememberScreen(orgId, String(id));
     fcRestoreDraftPlan(levers);
     if (reqSaved) reqActive = fcReqActiveFrom(reqSaved);
@@ -12427,6 +12562,7 @@ async function fcDeleteForecastVersion(id){
     }
     if (window._fcScreenVersion && String(window._fcScreenVersion.id) === String(id)) {
       window._fcScreenVersion = null;
+      fcUsePipeline();
     }
     let remembered = null;
     try { remembered = localStorage.getItem(fcScreenMemoryKey(orgId)); } catch (e) { remembered = null; }
@@ -12525,8 +12661,13 @@ if(getCloseMonth()) updLabels();
           }
         };
         const afterBook = async function () {
+          fcKeepLoadedPipeline();
+          window._fcNewestImport = null;
+          const newest = fcLoadNewestImport().catch(function (e) { console.warn('[forecast-engine] newest import', e); setWarehouseStatus('The newest opportunity import did not load. These are the opportunities from the forecast in use.', 'warn'); });
           try { await fcLoadInUseInputs(); }
           catch (e) { console.warn('[forecast-engine] inputs in use', e); setWarehouseStatus('Saved forecast inputs did not load. Refresh before saving.', 'warn'); window._fcInputsMissing = true; }
+          await newest;
+          fcUsePipeline();
           // Anything seeded before the base forecast arrived is seeded again from it.
           if (typeof fcHcState === 'object' && fcHcState) fcHcState.hires = null;
           fcSalesReqState = null;
@@ -12603,11 +12744,25 @@ if(getCloseMonth()) updLabels();
     if(!name) return;
     const vid='V'+Date.now();
     const asOf=getCloseMonth();
+    let book;
+    try {
+      await fcLoadNewestImport();
+      book = await loadForecastExportBook(orgId, asOf);
+    } catch (e) {
+      alert('The newest opportunities did not load. Nothing was saved, so the current forecast files stay as they are.\n\n' + (e && e.message ? e.message : e));
+      return;
+    }
+    fcUsePipeline();
     const savedPacket=typeof window.buildForecastAssurancePacket==='function'?window.buildForecastAssurancePacket():null;
-    const built=fcWithGeneratedStatements(function(){
-      const results=getResults();
-      return { res: results, tables: buildForecastTableRows(results,lv,vid,orgId,asOf) };
-    });
+    // A save is an open forecast, so it is built on the newest import even when a locked forecast is on screen.
+    fcUsePipeline(true);
+    let built;
+    try {
+      built=fcWithGeneratedStatements(function(){
+        const results=getResults();
+        return { res: results, tables: buildForecastTableRows(results,lv,vid,orgId,asOf) };
+      });
+    } finally { fcUsePipeline(); }
     const res=built.res, engineTables=built.tables;
     const problems=fcForecastSaveProblems(engineTables);
     if (problems.length) {
@@ -12618,16 +12773,8 @@ if(getCloseMonth()) updLabels();
     const ownTables = window._fcScreenVersion && window._fcScreenVersion.status === 'draft' ? window._fcScreenVersion.tables : null;
     let tables;
     if (ownTables) {
-      tables = fcDraftSaveTables(ownTables, engineTables);
+      tables = fcDraftSaveTables(ownTables, engineTables, book);
     } else {
-      let book;
-      try {
-        book = await loadForecastExportBook(orgId, asOf);
-      } catch (e) {
-        alert('The forecast export book did not load. Nothing was saved, so the current forecast files stay as they are.\n\n' + (e && e.message ? e.message : e));
-        if (openDraft) fcPaintScreenNote('Could not update "' + name + '". Nothing was saved. Not loaded into the warehouse.');
-        return;
-      }
       tables = applyForecastExportBook(engineTables, book).save;
     }
     tables = fcWithEstimateLines(tables, vid, orgId, asOf);
@@ -12660,6 +12807,7 @@ if(getCloseMonth()) updLabels();
         status: 'draft',
         levers: lv,
         tables: tables,
+        pipeline: fcPipelineSource(true).view,
         byPeriod: savedByPeriod,
         statements: fcSavedStatementCount(savedByPeriod) > 0,
       };
