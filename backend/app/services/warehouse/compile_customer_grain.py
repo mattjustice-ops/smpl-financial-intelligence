@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.services.dashboard.query_utils import table_exists
 from app.services.mrr.engine import (
-    NEW_BUSINESS,
+    LINE_BUCKET,
     MovementType,
     customer_age,
 )
@@ -112,23 +112,25 @@ def _period_date(period: str) -> date:
     return date(int(period[:4]), int(period[5:7]), 1)
 
 
-def _opportunity_closed(opp: dict[str, Any], labels: EventLabels) -> bool:
-    """Actual history only includes closed-won bookings and closed reducing deals."""
-    stage_bits = (
-        opp.get("waterfall_type"),
-        opp.get("pipeline_movement_type"),
-        opp.get("close_status"),
-        opp.get("stage"),
-    )
-    if labels.is_closed_won(*stage_bits):
+def _counts_in_waterfall(opp: dict[str, Any], line_key: str) -> bool:
+    """The deals the ARR waterfall counts, so the customer rows add to it.
+
+    A lost new, expansion, or reactivation deal is not a movement. Contraction and churn count whatever
+    status the CRM left on the deal: a downgrade often stays Open after it took effect.
+    """
+    if line_key in {"contraction", "churn"}:
         return True
-    joined = " ".join(str(bit or "").casefold() for bit in stage_bits)
-    if "closed lost" in joined or joined.strip() in {"churn", "contraction", "lost"}:
-        return True
-    line = labels.movement(opp.get("opportunity_type"), opp.get("waterfall_line"), opp.get("movement_type"))
-    if line in {"churn", "contraction"} and ("closed" in joined or "lost" in joined or "churn" in joined):
-        return True
-    return False
+    return not any("lost" in str(opp.get(name) or "").casefold() for name in ("close_status", "stage"))
+
+
+# Every line a movement can sit on. The opportunity names the movement; the customer's age only picks the line.
+LINES_BY_MOVEMENT = {
+    "new": {"new_logo"},
+    "expansion": {"expansion", "first_year_expansion"},
+    "contraction": {"contraction", "first_year_contraction"},
+    "churn": {"churn", "no_start"},
+    "reactivation": {"reactivation", "winback"},
+}
 
 
 def _table_columns(db: Session, table: str) -> set[str]:
@@ -234,14 +236,12 @@ def compile_customer_arr_history(
 
     rows: list[dict[str, Any]] = []
     for opp in opportunities:
-        if not _opportunity_closed(opp, labels):
-            continue
         line_key = labels.movement(
             opp.get("opportunity_type"),
             opp.get("waterfall_line"),
             opp.get("movement_type"),
         )
-        if not line_key:
+        if not line_key or not _counts_in_waterfall(opp, line_key):
             continue
         movement = LINE_TO_MOVEMENT.get(line_key)
         if movement is None:
@@ -256,11 +256,9 @@ def compile_customer_arr_history(
         before = active_months.get(customer) or []
         age = customer_age(period_dt, movement, before, policy)
         waterfall_line = (age.line if age and age.line else line_key)
-        if waterfall_line == "new":
-            waterfall_line = "new_logo"
-        bucket = age.bucket if age else (
-            NEW_BUSINESS if line_key in {"new", "reactivation"} else "Customer Success"
-        )
+        if waterfall_line not in LINES_BY_MOVEMENT[line_key]:
+            waterfall_line = "new_logo" if line_key == "new" else line_key
+        bucket = LINE_BUCKET[waterfall_line]
         age_months = age.age_months if age else None
         latest_nb = age.first_mrr_period if age else None
         if movement == MovementType.NEW and (not before or (age and age.line in {"new_logo", "winback"})):
@@ -288,6 +286,7 @@ def compile_customer_arr_history(
             "waterfall_line": waterfall_line,
             "customer_bucket": bucket,
             "movement_id": str(opp.get("movement_id") or opp.get("opportunity_id") or ""),
+            "opportunity_id": str(opp.get("opportunity_id") or ""),
             "note": "",
             "churn_type": "no_start" if waterfall_line == "no_start" else "",
             "first_mrr_period": (first_month.isoformat()[:7] if first_month else ""),

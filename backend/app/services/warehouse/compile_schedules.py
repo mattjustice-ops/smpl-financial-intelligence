@@ -778,6 +778,7 @@ def _opportunities(db: Session, org: str, period: str) -> list[dict[str, Any]]:
     wanted = [
         name
         for name in (
+            "opportunity_id",
             "customer_id",
             "customer_name",
             "opportunity_type",

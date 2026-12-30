@@ -18,15 +18,11 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from decimal import Decimal, InvalidOperation
-
 from app.services.dashboard.query_utils import (
-    _forecast_version_predicates,
     _table_columns,
     fetch_table_rows,
     table_exists,
 )
-from app.services.mrr.bucket_columns import CUSTOMER_SUCCESS_LINES, NEW_BUSINESS_LINES
 from app.services.reporting.gl_one_book import ONE_BOOK_SQL
 from app.services.reporting.gl_balance_sheet import (
     OPENING_SOURCE,
@@ -74,23 +70,6 @@ LEDGER_LINES = COST_LINES | BELOW_EBITDA | BS_GRAINS
 REDUCING = {"Contraction", "Churn"}
 # One customer movement belongs to one waterfall row. The row is the column the
 # amount is already stored on, not the first-year bucket.
-LINE_SIGN = {line: sign for line, _column, sign, _label in NEW_BUSINESS_LINES}
-LINE_SIGN.update({line: sign for line, _column, sign in CUSTOMER_SUCCESS_LINES})
-LINE_LABEL = {line: label for line, _column, _sign, label in NEW_BUSINESS_LINES}
-LINE_LABEL.update({
-    "expansion": "Expansion",
-    "contraction": "Contraction",
-    "churn": "Churn",
-    "reactivation": "Reactivation",
-})
-LINE_ORDER = {line: index for index, line in enumerate(LINE_SIGN)}
-MOVEMENT_LINES = {
-    "New Business": ("new_logo",),
-    "Expansion": ("expansion", "first_year_expansion"),
-    "Reactivation": ("reactivation", "winback"),
-    "Contraction": ("contraction", "first_year_contraction"),
-    "Churn": ("churn", "no_start"),
-}
 EVENT_KEYS = {
     "New Business": "arr_nb",
     "Expansion": "arr_exp",
@@ -289,135 +268,6 @@ def _add_remaining(bookings: dict[str, Any], movement: str, total: float | None)
         f"This month has not closed. The {MOVEMENT_LABEL[movement]} opportunities are ${named:,.0f} weighted. "
         f"The estimate with no opportunity yet is ${remaining:,.0f}."
     )
-
-
-def _load_movement_pieces(
-    db: Session,
-    organization_id: uuid.UUID,
-    period: str,
-    movement: str,
-    *,
-    forecast: bool,
-) -> list[dict[str, Any]] | None:
-    """The movements counted on this waterfall line. None when the lines are not loaded."""
-    table = "forecast_customer_arr_history" if forecast else "actual_customer_arr_history"
-    if not table_exists(db, table):
-        return None
-    columns = _table_columns(db, table)
-    if "waterfall_line" not in columns or "movement_arr" not in columns or "period" not in columns:
-        return None
-    if not _buckets_classified(db, table, organization_id, columns):
-        return None
-    # Org may be classified from earlier months while this close month still lacks
-    # customer history. Treat that as missing so opportunities can fill the drill-down.
-    period_params: dict[str, Any] = {"org": str(organization_id), "period": period}
-    period_where = [
-        "organization_id = :org",
-        "substr(cast(period as text), 1, 7) = :period",
-    ]
-    period_where.extend(
-        _history_version_clauses(db, table, organization_id, columns, forecast=forecast, params=period_params)
-    )
-    period_has_rows = db.execute(
-        text(f"select 1 from {table} where {' and '.join(period_where)} limit 1"),
-        period_params,
-    ).first()
-    if period_has_rows is None:
-        return None
-
-    wanted = MOVEMENT_LINES[movement]
-    placeholders = ", ".join(f":line{index}" for index in range(len(wanted)))
-    params: dict[str, Any] = {
-        "org": str(organization_id),
-        "period": period,
-        **{f"line{index}": line for index, line in enumerate(wanted)},
-    }
-    where = [
-        "organization_id = :org",
-        "substr(cast(period as text), 1, 7) = :period",
-        f"waterfall_line in ({placeholders})",
-    ]
-    where.extend(_history_version_clauses(db, table, organization_id, columns, forecast=forecast, params=params))
-    present = [
-        name
-        for name in (
-            "customer_id",
-            "customer_name",
-            "movement_type",
-            "waterfall_line",
-            "movement_arr",
-            "opportunity_id",
-        )
-        if name in columns
-    ]
-    rows = db.execute(
-        text(f"select {', '.join(present)} from {table} where {' and '.join(where)}"),
-        params,
-    ).mappings()
-    pieces = []
-    for raw in rows:
-        line = str(raw.get("waterfall_line") or "")
-        sign = LINE_SIGN.get(line)
-        if sign is None:
-            continue
-        amount = round(float(_absolute(raw.get("movement_arr")) * sign), 2)
-        pieces.append({
-            "id": str(raw.get("opportunity_id") or raw.get("customer_id") or ""),
-            "customer": str(raw.get("customer_name") or raw.get("customer_id") or ""),
-            "type": LINE_LABEL[line],
-            "stage": str(raw.get("movement_type") or ""),
-            "owner": "",
-            "amount": amount,
-            "arr": abs(amount),
-            "probability": None,
-            "_line": line,
-        })
-    pieces.sort(key=lambda piece: (LINE_ORDER[piece["_line"]], -abs(piece["amount"]), piece["customer"], piece["id"]))
-    for piece in pieces:
-        del piece["_line"]
-    return pieces
-
-
-def _buckets_classified(db: Session, table: str, organization_id: uuid.UUID, columns: set[str]) -> bool:
-    wanted = tuple(LINE_SIGN)
-    placeholders = ", ".join(f":line{index}" for index in range(len(wanted)))
-    params: dict[str, Any] = {"org": str(organization_id), **{f"line{index}": line for index, line in enumerate(wanted)}}
-    where = ["organization_id = :org", f"waterfall_line in ({placeholders})"]
-    where.extend(_history_version_clauses(db, table, organization_id, columns, forecast=table.startswith("forecast_"), params=params))
-    found = db.execute(
-        text(f"select 1 from {table} where {' and '.join(where)} limit 1"),
-        params,
-    ).first()
-    return found is not None
-
-
-def _history_version_clauses(
-    db: Session,
-    table: str,
-    organization_id: uuid.UUID,
-    columns: set[str],
-    *,
-    forecast: bool,
-    params: dict[str, Any],
-) -> list[str]:
-    if not forecast:
-        if "version" not in columns:
-            return []
-        return ["(version is null or trim(cast(version as text)) = '' or lower(trim(cast(version as text))) = 'actual')"]
-    clauses, version_params = _forecast_version_predicates(db, table, organization_id, columns)
-    params.update(version_params)
-    if "version" in columns:
-        from app.services.dashboard.query_utils import _forecast_row_version_clause
-
-        clauses.append(_forecast_row_version_clause(params))
-    return clauses
-
-
-def _absolute(value: Any) -> Decimal:
-    try:
-        return abs(Decimal(str(value if value not in (None, "") else "0")))
-    except InvalidOperation:
-        return Decimal("0")
 
 
 def _empty(period: str, grain: str, *, forecast: bool, note: str) -> dict[str, Any]:
@@ -665,15 +515,14 @@ def _deal_item(deal: dict[str, Any], *, forecast: bool, signed: bool) -> dict[st
 
 
 def customer_movements(db: Session, organization_id: uuid.UUID, period: str) -> list[dict[str, Any]]:
-    """Every classified customer movement in the month. Empty when the history is not loaded."""
-    period = to_period(period)
-    collected: list[dict[str, Any]] = []
-    for movement in MOVEMENT_LINES:
-        found = _load_movement_pieces(db, organization_id, period, movement, forecast=False)
-        if found is None:
-            return []
-        collected.extend(found)
-    return collected
+    """Every customer movement in the month, from the opportunities the ARR waterfall counts."""
+    out = []
+    for deal in _load_deals(db, organization_id, to_period(period), closed=True):
+        reducing = deal["type"] in REDUCING
+        if deal.get("outcome") == "lost" and not reducing:
+            continue
+        out.append(_deal_item(deal, forecast=False, signed=reducing))
+    return out
 
 
 def closed_lost_deals(db: Session, organization_id: uuid.UUID, period: str) -> list[dict[str, Any]]:

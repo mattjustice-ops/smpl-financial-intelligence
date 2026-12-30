@@ -11,14 +11,14 @@ from __future__ import annotations
 from typing import Any
 
 BUCKETS = ("New Business", "Expansion", "Contraction", "Churn", "Reactivation")
-# Source-trace pieces use waterfall line labels (New Logo, Winback, …). Map them
-# back to the movement bucket the revenue paragraph expects.
+# A waterfall line belongs to its movement: winback is Reactivation, first-year expansion is
+# Expansion, first-year contraction is Contraction, and no-start is Churn.
 _LINE_LABEL_TO_BUCKET = {
     "New Logo": "New Business",
-    "Winback": "New Business",
-    "First-Year Expansion": "New Business",
-    "First-Year Contraction": "New Business",
-    "No-Start": "New Business",
+    "Winback": "Reactivation",
+    "First-Year Expansion": "Expansion",
+    "First-Year Contraction": "Contraction",
+    "No-Start": "Churn",
     "Expansion": "Expansion",
     "Contraction": "Contraction",
     "Churn": "Churn",
