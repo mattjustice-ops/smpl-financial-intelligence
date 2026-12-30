@@ -217,6 +217,10 @@
     root._opts = opts;
     root.hidden = false;
     var body = root.querySelector("[data-body]");
+    if (opts.trace) {
+      body.innerHTML = render(opts.trace, opts);
+      return;
+    }
     body.innerHTML = '<p class="note">Loading the records for this number.</p>';
     var org = global.SMPL_ORG_ID;
     if (!org && global.SMPLOutlook && global.SMPLOutlook.resolveOrgId) {

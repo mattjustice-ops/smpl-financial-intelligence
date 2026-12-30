@@ -34,6 +34,16 @@ BOOK_FIELDS = {
     "end": ("ending_pipeline_arr",),
 }
 FORECAST_BOOK_FIELDS = ("created", "lost", "slipped")
+ESTIMATE_PREFIX = "EST-"
+
+
+def is_estimate_line(raw: dict[str, Any]) -> bool:
+    """A forecast export carries the amount with no opportunity yet as one line per event and month.
+
+    It is not a deal. Readers work out the remaining from the event total, so counting it would
+    double the amount.
+    """
+    return str(raw.get("opportunity_id") or "").startswith(ESTIMATE_PREFIX)
 
 
 def _num(value: Any) -> float:
@@ -63,6 +73,9 @@ def _deal(raw: dict[str, Any], *, closed: bool) -> dict[str, Any]:
         outcome, prob = "lost", 0.0
     else:
         outcome, prob = ("won", 1.0) if closed else ("open", _num(raw.get("probability")))
+    # An open deal's weighted ARR is the loaded amount. It is worked out only when the file has none.
+    stored = raw.get("weighted_arr") if outcome == "open" else None
+    weighted = arr * prob if stored in (None, "") else _num(stored)
     return {
         "id": raw.get("opportunity_id"),
         "customer": raw.get("customer_name") or raw.get("customer_id") or "",
@@ -73,7 +86,7 @@ def _deal(raw: dict[str, Any], *, closed: bool) -> dict[str, Any]:
         "channel": raw.get("marketing_channel") or "",
         "billing": raw.get("billing_cadence") or "",
         "arr": round(arr, 2),
-        "weighted": round(arr * prob, 2),
+        "weighted": round(weighted, 2),
         "prob": round(prob * 100),
         "probability": prob,
         "outcome": outcome,
@@ -112,7 +125,7 @@ def pipeline_from_rows(
             _add(buckets, period, deal_type, _deal(raw, closed=True))
     for raw in forecast_rows:
         period, deal_type = _deal_period(raw), raw.get("opportunity_type")
-        if period and period > as_of and deal_type in DEAL_TYPES:
+        if period and period > as_of and deal_type in DEAL_TYPES and not is_estimate_line(raw):
             _add(buckets, period, deal_type, _deal(raw, closed=False))
     out: dict[str, Any] = {}
     for period in sorted(buckets):

@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.reporting.pipeline_deals import is_estimate_line
+
 _MOVE_TYPES = ("New Business", "Expansion", "Reactivation", "Contraction")
 _TOLERANCE = 1.0
 
@@ -48,7 +50,7 @@ def _opportunity_moves(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]
         period = _period(row.get("forecast_period") or row.get("period"))
         kind = str(row.get("opportunity_type") or "")
         amount = _num(row.get("weighted_arr"))
-        if not period or kind not in _MOVE_TYPES or amount is None:
+        if not period or kind not in _MOVE_TYPES or amount is None or is_estimate_line(row):
             continue
         bucket = by_period.setdefault(period, {name: 0.0 for name in _MOVE_TYPES})
         bucket[kind] += amount

@@ -22,7 +22,7 @@ function extract(source, name) {
   return null;
 }
 
-const names = ["fcNum", "fcPeriodKey", "fcSavedLever", "fcSavedOpportunityMoves", "fcSavedArrMovements"];
+const names = ["fcNum", "fcPeriodKey", "fcSavedLever", "fcIsEstimateLine", "fcSavedOpportunityMoves", "fcSavedArrMovements"];
 const code = names.map(name => extract(html, name));
 if (code.some(fn => !fn)) {
   console.error("missing", names.filter((_, i) => !code[i]));
@@ -31,7 +31,7 @@ if (code.some(fn => !fn)) {
 
 const sandbox = {};
 vm.createContext(sandbox);
-vm.runInContext(code.join("\n"), sandbox);
+vm.runInContext("var FC_ESTIMATE_PREFIX = 'EST-';\n" + code.join("\n"), sandbox);
 
 const tables = {
   forecast_opportunities: [

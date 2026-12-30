@@ -147,7 +147,6 @@ def test_a_waterfall_line_is_only_that_movement(db: Session):
         db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Churn"
     )
 
-    # No customer history for the month — fall through to closed opportunities.
     assert new_business["accounts"] is None
     assert new_business["bookings"]["total"] == 40
     assert [row["customer"] for row in new_business["bookings"]["deals"]] == ["Won Co"]
@@ -155,141 +154,74 @@ def test_a_waterfall_line_is_only_that_movement(db: Session):
     assert "reduction in ARR" in churn["note"]
 
 
-def _history(db: Session, table: str, period: str, customer: str, movement: str, line: str, amount: str) -> None:
+def test_every_month_opens_to_opportunities_when_the_customer_history_misses_a_movement(db: Session):
+    """July to September: the history file had no contraction rows, so the click showed nothing."""
+    db.execute(text(
+        "create table actual_customer_arr_history (organization_id text, version text, period text, "
+        "customer_id text, customer_name text, movement_type text, waterfall_line text, movement_arr text, "
+        "opportunity_id text)"
+    ))
     db.execute(
-        text(
-            f"insert into {table} (organization_id, version, period, customer_id, customer_name, movement_type, "
-            "waterfall_line, movement_arr, opportunity_id) "
-            "values (:org, :version, :period, :customer, :customer, :movement, :line, :amount, :opp)"
-        ),
-        {
-            "org": str(ORG),
-            "version": "Forecast" if table.startswith("forecast_") else "Actual",
-            "period": period,
-            "customer": customer,
-            "movement": movement,
-            "line": line,
-            "amount": amount,
-            "opp": customer,
-        },
+        text("insert into actual_customer_arr_history values (:org, 'Actual', '2026-07', 'A', 'A', 'New Business', 'new_logo', '999', 'A')"),
+        {"org": str(ORG)},
     )
+    _deal(db, "actual_opportunities", "period", "2026-07", "Shrink Co", "Contraction", "236", "Contraction")
+    _deal(db, "actual_opportunities", "period", "2026-07", "Won Co", "New Business", "40", "Closed Won")
+
+    def opened(kind):
+        return build_source_trace(db, ORG, period="2026-07", close="2026-07", grain="opportunities", deal_type=kind)
+
+    assert [(row["customer"], row["amount"]) for row in opened("Contraction")["bookings"]["deals"]] == [("Shrink Co", -236)]
+    assert opened("New Business")["bookings"]["total"] == 40
+    assert opened("Reactivation")["bookings"]["total"] is None
+    assert "No reactivation deals are loaded" in opened("Reactivation")["note"]
 
 
-def test_new_business_is_the_new_logo_amount(db: Session):
+def test_an_open_month_adds_the_estimate_so_the_list_foots_to_the_waterfall(db: Session):
     db.execute(text(
-        "create table actual_customer_arr_history (organization_id text, version text, period text, "
-        "customer_id text, customer_name text, movement_type text, waterfall_line text, movement_arr text, "
-        "opportunity_id text)"
+        "create table forecast_mrr_waterfall (organization_id text, version text, period text, "
+        "new_business_arr text, churn_arr text)"
     ))
-    _history(db, "actual_customer_arr_history", "2026-06", "Won Co", "New Business", "new_logo", "40")
-    _history(db, "actual_customer_arr_history", "2026-06", "Back Co", "Reactivation", "winback", "10")
-    _history(db, "actual_customer_arr_history", "2026-06", "Grow Co", "Expansion", "first_year_expansion", "5")
-    _history(db, "actual_customer_arr_history", "2026-06", "Shrink Co", "Contraction", "first_year_contraction", "-3")
-    _history(db, "actual_customer_arr_history", "2026-06", "Gone Co", "Churn", "no_start", "2")
-    _history(db, "actual_customer_arr_history", "2026-06", "Later Co", "Expansion", "expansion", "99")
-    _history(db, "actual_customer_arr_history", "2026-05", "Old Co", "New Business", "new_logo", "77")
-    _deal(db, "actual_opportunities", "period", "2026-06", "Crm Co", "New Business", "999", "Closed Won")
-
-    trace = build_source_trace(
-        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="New Business"
+    db.execute(
+        text("insert into forecast_mrr_waterfall values (:org, 'Forecast', '2026-07', '40', '480')"), {"org": str(ORG)}
     )
-
-    assert [(row["customer"], row["type"], row["stage"], row["amount"]) for row in trace["bookings"]["deals"]] == [
-        ("Won Co", "New Logo", "New Business", 40),
-    ]
-    assert trace["bookings"]["total"] == 40
-    expansion = build_source_trace(
-        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Expansion"
-    )
-    contraction = build_source_trace(
-        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Contraction"
-    )
-    churn = build_source_trace(
-        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Churn"
-    )
-    reactivation = build_source_trace(
-        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Reactivation"
-    )
-    assert [(row["customer"], row["amount"]) for row in expansion["bookings"]["deals"]] == [
-        ("Grow Co", 5),
-        ("Later Co", 99),
-    ]
-    assert expansion["bookings"]["total"] == 104
-    assert [(row["customer"], row["amount"]) for row in contraction["bookings"]["deals"]] == [
-        ("Shrink Co", -3),
-    ]
-    assert [(row["customer"], row["amount"]) for row in churn["bookings"]["deals"]] == [
-        ("Gone Co", -2),
-    ]
-    assert [(row["customer"], row["amount"]) for row in reactivation["bookings"]["deals"]] == [
-        ("Back Co", 10),
-    ]
-
-    other_month = build_source_trace(
-        db, ORG, period="2026-07", close="2026-07", grain="opportunities", deal_type="New Business"
-    )
-    # July has no customer history and no opportunities in this fixture — report missing.
-    assert other_month["bookings"]["deals"] == []
-    assert other_month["bookings"]["total"] is None
-    assert "not loaded" in other_month["note"]
-
-
-def test_a_first_year_expansion_is_listed_under_expansion(db: Session):
-    db.execute(text(
-        "create table actual_customer_arr_history (organization_id text, version text, period text, "
-        "customer_id text, customer_name text, movement_type text, waterfall_line text, movement_arr text, "
-        "opportunity_id text)"
-    ))
-    _history(db, "actual_customer_arr_history", "2026-06", "BlueRiver Legal", "Expansion", "first_year_expansion", "23281.66")
-    _history(db, "actual_customer_arr_history", "2026-06", "Apex Works", "Expansion", "first_year_expansion", "16591.71")
-    _history(db, "actual_customer_arr_history", "2026-06", "Kept Co", "Expansion", "expansion", "100")
-    _history(db, "actual_customer_arr_history", "2026-06", "Back Co", "Reactivation", "winback", "10")
-    _history(db, "actual_customer_arr_history", "2026-06", "Returned Co", "Reactivation", "reactivation", "7")
-    _deal(db, "actual_opportunities", "period", "2026-06", "BlueRiver Legal", "Expansion", "23281.66", "Closed Won")
-    _deal(db, "actual_opportunities", "period", "2026-06", "Apex Works", "Expansion", "16591.71", "Closed Won")
-    _deal(db, "actual_opportunities", "period", "2026-06", "Kept Co", "Expansion", "100", "Closed Won")
-
-    new_business = build_source_trace(
-        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="New Business"
-    )
-    expansion = build_source_trace(
-        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Expansion"
-    )
-    reactivation = build_source_trace(
-        db, ORG, period="2026-06", close="2026-06", grain="opportunities", deal_type="Reactivation"
-    )
-
-    assert new_business["bookings"]["deals"] == []
-    assert new_business["bookings"]["total"] == 0
-    assert [(row["customer"], row["amount"]) for row in expansion["bookings"]["deals"]] == [
-        ("BlueRiver Legal", 23281.66),
-        ("Apex Works", 16591.71),
-        ("Kept Co", 100),
-    ]
-    assert expansion["bookings"]["total"] == 39973.37
-    assert [(row["customer"], row["amount"]) for row in reactivation["bookings"]["deals"]] == [
-        ("Back Co", 10),
-        ("Returned Co", 7),
-    ]
-    assert reactivation["bookings"]["total"] == 17
-
-
-def test_forecast_new_business_uses_loaded_movements(db: Session):
-    db.execute(text(
-        "create table forecast_customer_arr_history (organization_id text, version text, period text, "
-        "customer_id text, customer_name text, movement_type text, waterfall_line text, movement_arr text, "
-        "opportunity_id text)"
-    ))
-    _history(db, "forecast_customer_arr_history", "2026-07", "Back Co", "Reactivation", "winback", "12")
+    _deal(db, "forecast_opportunities", "forecast_period", "2026-07", "Leave Co", "Churn", "480", "Renewal", "0.5")
     _deal(db, "forecast_opportunities", "forecast_period", "2026-07", "Open Co", "New Business", "80", "Proposal", "0.5")
+    # The line an export carries is not a deal, so loading the export does not count it twice.
+    _deal(db, "forecast_opportunities", "forecast_period", "2026-07", "EST-2026-07-CHURN", "Churn", "240", "Estimate")
 
-    trace = build_source_trace(
-        db, ORG, period="2026-07", close="2026-06", grain="opportunities", deal_type="Reactivation"
-    )
+    churn = build_source_trace(db, ORG, period="2026-07", close="2026-06", grain="opportunities", deal_type="Churn")
+    won = build_source_trace(db, ORG, period="2026-07", close="2026-06", grain="opportunities", deal_type="New Business")
 
-    assert trace["bookings"]["total"] == 12
-    assert trace["bookings"]["deals"][0]["type"] == "Winback"
-    assert "has not closed" in trace["note"]
+    assert [(row["customer"], row["amount"]) for row in churn["bookings"]["deals"]] == [
+        ("Leave Co", -240),
+        ("Estimated, no opportunity yet", -240),
+    ]
+    assert churn["bookings"]["total"] == -480
+    assert churn["bookings"]["deal_count"] == 1
+    assert "$240" in churn["note"]
+    assert [row["customer"] for row in won["bookings"]["deals"]] == ["Open Co"]
+
+
+def test_an_estimate_line_is_never_read_as_a_deal():
+    from app.services.forecast_waterfall_movements import _opportunity_moves
+    from app.services.reporting.pipeline_deals import pipeline_from_rows
+
+    rows = [
+        {"forecast_period": "2026-10", "opportunity_id": "A", "opportunity_type": "New Business", "amount_arr": 100, "probability": 0.5, "weighted_arr": 50},
+        {"forecast_period": "2026-10", "opportunity_id": "EST-2026-10-NB", "opportunity_type": "New Business", "amount_arr": 30, "probability": 1, "weighted_arr": 30},
+    ]
+    bucket = pipeline_from_rows([], rows, as_of="2026-09")["2026-10"]["New Business"]
+    assert (bucket["count"], bucket["weighted"], bucket["expected"]) == (1, 50, 0.5)
+    assert _opportunity_moves(rows)["2026-10"]["New Business"] == 50
+
+
+def test_the_loaded_weighted_amount_is_used_as_loaded():
+    from app.services.reporting.pipeline_deals import pipeline_from_rows
+
+    row = {"forecast_period": "2026-10", "opportunity_id": "A", "opportunity_type": "Churn", "amount_arr": 100, "probability": 0.5, "weighted_arr": 48}
+    assert pipeline_from_rows([], [row], as_of="2026-09")["2026-10"]["Churn"]["weighted"] == 48
+    assert pipeline_from_rows([], [{**row, "weighted_arr": None}], as_of="2026-09")["2026-10"]["Churn"]["weighted"] == 50
 
 
 def test_forecast_new_business_stays_the_pipeline_until_movements_are_loaded(db: Session):

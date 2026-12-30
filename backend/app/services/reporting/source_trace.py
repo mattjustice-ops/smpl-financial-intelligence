@@ -5,10 +5,9 @@ account when a vendor is stored, and the journal lines when that list is short
 enough to read. A long journal is a count that ties to the account, and the
 lines are a further step. A forecast month has no journal. Its bookings are the
 opportunities. Closed deals explain bookings. They sit beside recognized
-revenue and are not added into it. Each waterfall line is the customer
-movements counted on that line. A winback is reactivation, a first-year
-expansion is expansion, a first-year contraction is contraction, and a
-no-start is churn. New business is the new-logo amount.
+revenue and are not added into it. Each waterfall line opens to its
+opportunities, in every month. An open month adds the estimate that has no
+opportunity yet, so the list adds to the line.
 """
 
 from __future__ import annotations
@@ -41,7 +40,7 @@ from app.services.reporting.gl_income_statement import (
 )
 from app.services.reporting.gl_income_statement import _norm
 from app.services.reporting.period_utils import to_period
-from app.services.reporting.pipeline_deals import DEAL_TYPES, _deal, _deal_period
+from app.services.reporting.pipeline_deals import DEAL_TYPES, _deal, _deal_period, is_estimate_line
 
 JE_READABLE = 25
 JE_PAGE = 100
@@ -91,6 +90,13 @@ MOVEMENT_LINES = {
     "Reactivation": ("reactivation", "winback"),
     "Contraction": ("contraction", "first_year_contraction"),
     "Churn": ("churn", "no_start"),
+}
+EVENT_KEYS = {
+    "New Business": "arr_nb",
+    "Expansion": "arr_exp",
+    "Reactivation": "arr_react",
+    "Contraction": "arr_cont",
+    "Churn": "arr_churn",
 }
 MOVEMENT_LABEL = {
     "New Business": "new business",
@@ -227,37 +233,14 @@ def _opportunity_trace(
     movement: str,
     offset: int,
 ) -> dict[str, Any]:
-    if movement in MOVEMENT_LINES:
-        pieces = _load_movement_pieces(db, organization_id, period, movement, forecast=forecast)
-        # Non-empty history for this line — prefer it over CRM deals.
-        if pieces:
-            return _piece_trace(period, grain, movement=movement, forecast=forecast, pieces=pieces, offset=offset)
-        # Empty list: history covers this month but this line has no rows.
-        # None: this closed month has no customer history yet — fall through to opportunities.
-        if pieces is not None:
-            return _piece_trace(period, grain, movement=movement, forecast=forecast, pieces=pieces, offset=offset)
     deals = _load_deals(db, organization_id, period, closed=not forecast)
     if movement:
         deals = [deal for deal in deals if deal.get("type") == movement]
-    if deals:
-        aside = grain in REVENUE_LINES or grain == "revenue"
-        body = _empty(period, grain, forecast=forecast, note="")
-        body["bookings"] = _bookings(
-            deals, forecast=forecast, aside=aside and not forecast, movement=movement, offset=offset
-        )
-        body["note"] = body["bookings"]["note"]
-        if forecast and not movement and grain in REVENUE_LINES | {"revenue"}:
-            body["note"] = (
-                "This month has not closed, so there is no ledger. "
-                "Bookings in the forecast are the opportunities below. They are not recognized revenue."
-            )
-            body["bookings"]["note"] = body["note"]
-        return body
-    if movement in MOVEMENT_LINES and not forecast and movement == "New Business":
-        return _piece_trace(period, grain, movement=movement, forecast=False, pieces=[], offset=0, missing=True)
     aside = grain in REVENUE_LINES or grain == "revenue"
     body = _empty(period, grain, forecast=forecast, note="")
     body["bookings"] = _bookings(deals, forecast=forecast, aside=aside and not forecast, movement=movement, offset=offset)
+    if forecast and movement:
+        _add_remaining(body["bookings"], movement, _forecast_event_total(db, organization_id, period, movement))
     body["note"] = body["bookings"]["note"]
     if forecast and not movement and grain in REVENUE_LINES | {"revenue"}:
         body["note"] = (
@@ -268,55 +251,44 @@ def _opportunity_trace(
     return body
 
 
-def _piece_trace(
-    period: str,
-    grain: str,
-    *,
-    movement: str,
-    forecast: bool,
-    pieces: list[dict[str, Any]],
-    offset: int,
-    missing: bool = False,
-) -> dict[str, Any]:
-    """One waterfall line, as the customer movements counted on that line."""
-    start = max(0, offset)
-    page = pieces[start:start + DEAL_PAGE]
-    count = len(pieces)
-    total = None if missing else round(sum(piece["amount"] for piece in pieces), 2)
-    label = MOVEMENT_LABEL.get(movement, movement.lower())
-    if forecast:
-        note = "This month has not closed. "
-    else:
-        note = ""
-    if missing:
-        note += f"The customer movements that make up {label} are not loaded for this month."
-    elif count and movement == "New Business":
-        note += "These customer movements total new business."
-    elif count:
-        note += f"These customer movements total {label}."
-        if movement in REDUCING:
-            note += " The amounts are the reduction in ARR."
-    else:
-        note += f"No {label} customer movements are loaded for this month."
-    if count > start + len(page):
-        note += f" Showing {start + 1}–{start + len(page)} of {count}. The total includes every movement."
-    body = _empty(period, grain, forecast=forecast, note=note)
-    body["bookings"] = {
-        "loaded": bool(pieces),
-        "forecast": forecast,
-        "aside": False,
-        "heading": movement,
-        "note": note,
-        "total": total,
-        "total_label": movement,
-        "count": count,
-        "deal_offset": start,
-        "deal_count": count,
-        "deals": page,
-        "lost": [],
-        "lost_total": 0.0,
-    }
-    return body
+def _forecast_event_total(db: Session, organization_id: uuid.UUID, period: str, movement: str) -> float | None:
+    """The event's amount on the forecast ARR waterfall. None when that waterfall is not loaded."""
+    from app.services.reporting.three_statement_payload import _aggregate_mrr_by_period
+
+    if not table_exists(db, "forecast_mrr_waterfall"):
+        return None
+    month = _aggregate_mrr_by_period(fetch_table_rows(db, "forecast_mrr_waterfall", organization_id)).get(period) or {}
+    value = month.get(EVENT_KEYS[movement])
+    return None if value is None else abs(float(value))
+
+
+def _add_remaining(bookings: dict[str, Any], movement: str, total: float | None) -> None:
+    """The part of the forecast with no opportunity yet, listed under the opportunities so they add to the line."""
+    named = abs(float(bookings["total"] or 0.0))
+    if total is None or abs(total - named) < 1:
+        return
+    sign = -1 if movement in REDUCING else 1
+    remaining = round(total - named, 2)
+    if bookings["deal_offset"] + len(bookings["deals"]) >= bookings["deal_count"]:
+        bookings["deals"] = [
+            *bookings["deals"],
+            {
+                "id": "",
+                "customer": "Estimated, no opportunity yet",
+                "type": movement,
+                "stage": "Estimate",
+                "owner": "",
+                "amount": sign * remaining,
+                "arr": abs(remaining),
+                "probability": None,
+            },
+        ]
+    bookings["loaded"] = True
+    bookings["total"] = round(sign * total, 2)
+    bookings["note"] = (
+        f"This month has not closed. The {MOVEMENT_LABEL[movement]} opportunities are ${named:,.0f} weighted. "
+        f"The estimate with no opportunity yet is ${remaining:,.0f}."
+    )
 
 
 def _load_movement_pieces(
@@ -731,7 +703,7 @@ def _load_deals(db: Session, organization_id: uuid.UUID, period: str, *, closed:
     table = "actual_opportunities" if closed else "forecast_opportunities"
     out = []
     for raw in fetch_table_rows(db, table, organization_id):
-        if _deal_period(raw) != period or raw.get("opportunity_type") not in DEAL_TYPES:
+        if _deal_period(raw) != period or raw.get("opportunity_type") not in DEAL_TYPES or is_estimate_line(raw):
             continue
         deal = _deal(raw, closed=closed)
         deal["type"] = raw.get("opportunity_type") or ""
