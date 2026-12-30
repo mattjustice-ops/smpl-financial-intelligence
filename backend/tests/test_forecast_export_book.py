@@ -6,6 +6,7 @@ from app.services.forecast_export_book import (
     one_version_rows,
     period_column,
     row_is_open,
+    with_snapshot_dates,
 )
 
 
@@ -47,6 +48,27 @@ def test_open_months_only() -> None:
     assert not row_is_open("2026-09-01", "2026-09")
     assert not row_is_open("2026-08", "2026-09")
     assert not row_is_open(None, "2026-09")
+
+
+def _deal(**over):
+    return {"opportunity_id": "A", "period": "2026-10", "forecast_version_id": None, "created_at": "2026-10-16", **over}
+
+
+def test_opportunities_keep_the_date_their_snapshot_was_taken() -> None:
+    upload = _deal()
+    copy = _deal(forecast_version_id="v1", created_at="2026-12-30")
+    assert with_snapshot_dates([upload], [upload])[0]["snapshot_date"] == "2026-10-16"
+    assert with_snapshot_dates([copy], [upload, copy])[0]["snapshot_date"] == "2026-10-16"
+    dated = _deal(snapshot_date="2026-10-12")
+    assert with_snapshot_dates([dated], [dated])[0]["snapshot_date"] == "2026-10-12"
+    assert "created_at" not in with_snapshot_dates([upload], [upload])[0]
+
+
+def test_a_newer_import_does_not_date_an_older_copy() -> None:
+    copy = _deal(forecast_version_id="v1", created_at="2026-12-30")
+    newer = _deal(created_at="2027-01-04")
+    assert with_snapshot_dates([copy], [newer, copy])[0]["snapshot_date"] is None
+    assert with_snapshot_dates([copy], [copy])[0]["snapshot_date"] is None
 
 
 def test_a_loaded_version_does_not_double_the_pipeline() -> None:
