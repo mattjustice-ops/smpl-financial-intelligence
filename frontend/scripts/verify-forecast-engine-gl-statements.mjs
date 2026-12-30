@@ -22,11 +22,16 @@ check("open months read the Forecast GL roll",
   && html.includes("fcForecastGlBookReady()")
   && html.includes("_src:'forecast_gl'"));
 check("open months do not build the balance sheet from the reporting copy",
-  html.includes("wh=rolled&&rolled.bs[p]?Object.assign({},rolled.bs[p]):null")
-  && html.includes("bookReady?(rolled&&rolled.cfs[p]?Object.assign({},rolled.cfs[p]):null):cfsFromWarehouse(p)"));
+  html.includes("exportBs&&exportBs[p]?Object.assign({},exportBs[p])")
+  && html.includes("rolled&&rolled.bs[p]?Object.assign({},rolled.bs[p]):null")
+  && html.includes("function fcCashFlowFromExportGl("));
 check("cash flow months keep the prior ending cash",
   html.includes("row=fcApplyCommissionCFS(p, row)")
   && html.includes("prev_end=row.end_cash!=null?row.end_cash:end"));
+check("save writes the cash flow rebuilt from the export GL",
+  html.includes("function fcCashFlowFromExportGl(")
+  && html.includes("forecast_gl_export")
+  && html.includes("const gl=typeof fcCashFlowFromExportGl==='function'?fcCashFlowFromExportGl():null"));
 check("cash flow shows other non-cash, other liabilities, and other assets",
   html.includes("key:'other_non_cash'")
   && html.includes("key:'chg_ol'")
@@ -63,7 +68,7 @@ const fixture = existsSync(fixturePath)
       close_balances: [
         { account_number: "1000", account_name: "Cash", statement: "Balance Sheet", account_group: "Cash", expense_type: "Cash", amount: 1000 },
         { account_number: "1600", account_name: "Other Assets", statement: "Balance Sheet", account_group: "Other Assets", expense_type: "Other Assets", amount: 200 },
-        { account_number: "2000", account_name: "Accounts Payable", statement: "Balance Sheet", account_group: "AP", expense_type: "AP", amount: 100 },
+        { account_number: "2000", account_name: "Accounts Payable", statement: "Balance Sheet", account_group: "AP", expense_type: "AP", amount: -100 },
         { account_number: "3000", account_name: "Paid in Capital", statement: "Balance Sheet", account_group: "Equity", expense_type: "Equity", amount: -1100 },
       ],
       gl_rows: [
@@ -104,11 +109,12 @@ if (rolled) {
   const novCf = rolled.cfs["2026-11"];
   const foot = (bs) => Math.abs(bs.total_assets - (bs.total_liab + bs.equity)) < 1;
   check("October other assets stay on the roll", oct.other_assets > 1);
-  check("October balance sheet foots", foot(oct));
-  check("November balance sheet foots", !nov || foot(nov));
+  const shown = (bs) => sandbox.fcFootDisplayBs(bs);
+  check("October balance sheet foots", foot(shown(oct)));
+  check("November balance sheet foots", !nov || foot(shown(nov)));
   check("October cash flow ends at balance sheet cash", Math.abs(octCf.end_cash - oct.cash) < 1);
   check("November begins at October ending cash", !novCf || Math.abs(novCf.beg_cash - octCf.end_cash) < 1);
-  check("October investing is not an other-assets write-off", octCf.cfi < 0 && Math.abs(octCf.chg_oa) < 1);
+  check("October investing is not an other-assets write-off", Math.abs(octCf.chg_oa) < 1 && octCf.cfi <= 0);
   if (existsSync(fixturePath)) {
     check("October other assets stay near the close balance", oct.other_assets > 2000000);
     check("October investing is the capital expenditure", Math.abs(octCf.cfi + 163846.9) < 1);

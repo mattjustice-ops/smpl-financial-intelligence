@@ -721,12 +721,33 @@ def build_cash_bridge_data(
     return scenarios
 
 
+def _actual_walk_sum(row: dict[str, float | None]) -> float:
+    """Closed-month sources and uses, before unexplained cash."""
+    return (
+        float(row.get("beginning_cash") or 0)
+        + float(row.get("collections") or 0)
+        - float(row.get("payroll") or 0)
+        - float(row.get("commission") or 0)
+        - float(row.get("vendor") or 0)
+        - float(row.get("tax") or 0)
+        - float(row.get("interest") or 0)
+        - float(row.get("other_operating") or 0)
+        - float(row.get("capex") or 0)
+        + float(row.get("financing") or 0)
+    )
+
+
 def _read_actual_commission_cash_from_gl(
     db: Session,
     organization_id: uuid.UUID,
     scenarios: dict[str, dict[str, dict[str, float | None]]],
 ) -> None:
-    """Closed-month commissions cash is the GL cash line. A missing line is $0."""
+    """Closed-month commissions cash is the GL cash line. A missing line is $0.
+
+    The other walk lines stay as stored. After the commission line is the GL
+    amount, unexplained cash is ending cash minus that walk. It is not folded
+    into other operating.
+    """
     actual = scenarios.get("Actual")
     if not actual:
         return
@@ -735,6 +756,11 @@ def _read_actual_commission_cash_from_gl(
     for period, row in actual.items():
         paid = _gl_commission_cash_paid(db, organization_id, period)
         row["commission"] = 0.0 if paid is None else float(paid)
+        if row.get("beginning_cash") is None or row.get("ending_cash") is None:
+            continue
+        residual = round(float(row["ending_cash"]) - _actual_walk_sum(row), 2)
+        row["unexplained"] = residual
+        row["bridge_check"] = residual
 
 
 def _align_bridge_balances_to_statement(
