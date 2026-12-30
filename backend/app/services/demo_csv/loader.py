@@ -1329,6 +1329,11 @@ PROMOTABLE_FORECAST_TABLES: tuple[str, ...] = (
     "forecast_open_requisitions",
 )
 
+# The version's accounts live on its own ledger copy (gl_actuals, Forecast:<id>). The
+# forecast_gl_detail mart has no version and requires a department on every row, so a
+# version is never written there.
+FORECAST_TABLES_ON_THE_LEDGER = frozenset({"forecast_gl_detail"})
+
 PROMOTABLE_BUDGET_TABLES: tuple[str, ...] = (
     "budget_mrr_waterfall",
     "budget_income_statement",
@@ -1391,7 +1396,7 @@ def promote_forecast_tables(
     stored_version = row_version or f"Forecast:{forecast_version_id}"
     loaded: dict[str, int] = {}
     for table_name, raw_rows in tables.items():
-        if table_name not in PROMOTABLE_FORECAST_TABLES:
+        if table_name not in PROMOTABLE_FORECAST_TABLES or table_name in FORECAST_TABLES_ON_THE_LEDGER:
             continue
         rows: list[dict[str, str]] = []
         for raw in raw_rows:

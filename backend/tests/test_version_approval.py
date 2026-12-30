@@ -328,3 +328,27 @@ def test_budget_load_writes_the_copy_and_leaves_the_book(db_session, monkeypatch
     assert calls["tables"] == version.id
     assert calls["ledger"] == f"Budget:{version.id}"
     assert db_session.get(Organization, org.id).active_budget_version_id == active_id
+
+
+def test_version_accounts_are_not_written_to_the_unversioned_detail_table(monkeypatch) -> None:
+    """That table has no version and refuses a balance sheet row, which has no department."""
+    from app.services.demo_csv import loader
+
+    written: list[str] = []
+    monkeypatch.setattr(
+        loader,
+        "load_physical_table_rows",
+        lambda session, org, *, table_name, rows, **kwargs: written.append(table_name) or len(rows),
+    )
+    loaded = loader.promote_forecast_tables(
+        None,
+        uuid.uuid4(),
+        tables={
+            "forecast_income_statement": [{"period": "2026-10", "revenue": "1"}],
+            "forecast_gl_detail": [{"period": "2026-10", "account_name": "Cash", "department": ""}],
+        },
+        forecast_version_id=uuid.uuid4(),
+        as_of_period="2026-09",
+    )
+    assert written == ["forecast_income_statement"]
+    assert loaded == {"forecast_income_statement": 1}
