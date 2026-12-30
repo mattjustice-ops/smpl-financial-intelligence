@@ -49,17 +49,32 @@
   }
 
   /**
+   * One contract event's total for a month. The goal holds: a new opportunity takes up part of it, and the
+   * total rises only when the weighted opportunities pass it. ``levers.goals`` holds typed goals by month
+   * and event; without it (the loaded forecast itself) the loaded amount stands.
+   */
+  function eventTotal(period, key, type, loaded, src, levers) {
+    if (!levers.goals) return loaded;
+    var typed = levers.goals[period] && levers.goals[period][key];
+    var goal = typed != null ? Number(typed) : loaded;
+    var bucket = src.opp_pipeline && src.opp_pipeline[period] && src.opp_pipeline[period][type];
+    var weighted = bucket ? Number(bucket.weighted) || 0 : 0;
+    return weighted - goal >= 1 ? weighted : goal;
+  }
+
+  /**
    * Loaded forecast month with levers applied as changes to its movements. At default levers this
    * is the loaded month. Renewal-rate changes need a loaded renewal pipeline (``src.renewals``).
    */
   function leveredLoadedMonth(period, bopArr, base, src, levers) {
     var ren = src.renewals && src.renewals[period];
     var renShift = ren && ren.arr ? ren.arr * (levers.ren_adj || 0) : 0;
-    var nb = Number(base.arr_nb) * (levers.nb != null ? levers.nb : 1);
-    var exp = Number(base.arr_exp || 0) * (levers.exp != null ? levers.exp : 1);
-    var react = Number(base.arr_react || 0);
-    var cont = Math.abs(Number(base.arr_cont || 0));
-    var churn = Math.max(0, Math.abs(Number(base.arr_churn != null ? base.arr_churn : base.arr_nr_churn || 0)) * (levers.churn != null ? levers.churn : 1) - renShift);
+    var total = function (key, type, loaded) { return eventTotal(period, key, type, loaded, src, levers); };
+    var nb = total("nb", "New Business", Number(base.arr_nb)) * (levers.nb != null ? levers.nb : 1);
+    var exp = total("exp", "Expansion", Number(base.arr_exp || 0)) * (levers.exp != null ? levers.exp : 1);
+    var react = total("react", "Reactivation", Number(base.arr_react || 0));
+    var cont = total("cont", "Contraction", Math.abs(Number(base.arr_cont || 0)));
+    var churn = Math.max(0, total("churn", "Churn", Math.abs(Number(base.arr_churn != null ? base.arr_churn : base.arr_nr_churn || 0))) * (levers.churn != null ? levers.churn : 1) - renShift);
     var arr_nn = nb + exp + react - cont - churn;
     return {
       arr_bop: bopArr,
@@ -94,11 +109,14 @@
     );
     var arr_ren = gross_ren * ren_rate;
     var ren_churn = gross_ren - arr_ren;
-    var nb = ((opps["New Business"] && opps["New Business"].weighted) || 0) * (levers.nb || 1);
-    var exp = ((opps["Expansion"] && opps["Expansion"].weighted) || 0) * (levers.exp || 1);
-    var react = (opps["Reactivation"] && opps["Reactivation"].weighted) || 0;
-    var cont = (opps["Contraction"] && opps["Contraction"].weighted) || 0;
-    var nr_churn = ((opps["Churn"] && opps["Churn"].weighted) || 0) * (levers.churn || 1);
+    var total = function (key, type) {
+      return eventTotal(period, key, type, (opps[type] && opps[type].weighted) || 0, src, levers);
+    };
+    var nb = total("nb", "New Business") * (levers.nb || 1);
+    var exp = total("exp", "Expansion") * (levers.exp || 1);
+    var react = total("react", "Reactivation");
+    var cont = total("cont", "Contraction");
+    var nr_churn = total("churn", "Churn") * (levers.churn || 1);
     var arr_nn = arr_ren - gross_ren + nb + exp + react - cont - nr_churn;
     var arr_eop = bopArr + arr_nn;
     return {

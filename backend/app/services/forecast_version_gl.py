@@ -144,6 +144,30 @@ def base_forecast_funnel(db: Session, organization_id: uuid.UUID, as_of: str) ->
     return out
 
 
+def base_forecast_arr(db: Session, organization_id: uuid.UUID, as_of: str) -> dict[str, dict[str, float | None]]:
+    """ARR movements by month on the base forecast file, for months after the close.
+
+    These are the contract event totals the forecast engine holds. A loaded version's rows are left out, so an
+    amount changed on that version is not counted again on top of itself.
+    """
+    from app.services.reporting.three_statement_payload import _aggregate_mrr_by_period, _normalize_mrr_metrics
+
+    if not table_exists(db, "forecast_mrr_waterfall"):
+        return {}
+    rows = db.execute(
+        text("select * from forecast_mrr_waterfall where cast(organization_id as text) = :org"),
+        {"org": str(organization_id)},
+    ).mappings()
+    base = [
+        dict(row)
+        for row in rows
+        if str(row.get("period") or "")[:7] > as_of
+        and not str(row.get("forecast_version_id") or "").strip()
+        and str(row.get("version") or "Forecast").strip().lower() == "forecast"
+    ]
+    return {period: _normalize_mrr_metrics(row) for period, row in sorted(_aggregate_mrr_by_period(base).items())}
+
+
 def forecast_gl_book(
     db: Session,
     organization_id: uuid.UUID,
@@ -188,6 +212,7 @@ def forecast_gl_book(
         "close_balances": list(rolled.values()),
         "open_reqs": base_forecast_reqs(db, organization_id, as_of),
         "funnel": base_forecast_funnel(db, organization_id, as_of),
+        "arr_goal": base_forecast_arr(db, organization_id, as_of),
     }
 
 
