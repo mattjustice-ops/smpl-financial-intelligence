@@ -1,4 +1,4 @@
-"""The cash walk reads GL cash rows and statement cash."""
+"""The cash walk reads named GL cash rows and statement cash."""
 
 from app.services.reporting.cash_walk_gl import (
     build_scenario_cash_walk,
@@ -7,16 +7,16 @@ from app.services.reporting.cash_walk_gl import (
 )
 
 
-def test_net_cash_rows_stay_unclassified() -> None:
-    assert classify_cash_note("cash: other side of this month's entries") == "unclassified"
+def test_unnamed_cash_row_is_not_a_walk_line() -> None:
+    assert classify_cash_note("cash: other side of this month's entries") is None
     assert (
         classify_cash_note(
             "Cash collected from customers 2026-07; cash retained after correcting "
             "overstated payroll/hosting for 2026-07; period cash activity for 2026-07 close pack | cash plug kept"
         )
-        == "unclassified"
+        is None
     )
-    assert classify_cash_note("Cash movement 2026-08 6; cash retained after correcting overstated payroll/hosting") == "unclassified"
+    assert classify_cash_note("Cash movement 2026-08 6; cash retained after correcting overstated payroll/hosting") is None
 
 
 def test_named_cash_rows_keep_their_line() -> None:
@@ -28,14 +28,14 @@ def test_named_cash_rows_keep_their_line() -> None:
     assert classify_cash_note("capex journal: credit to cash") == "capex"
 
 
-def test_missing_named_line_stays_blank() -> None:
+def test_unnamed_cash_row_leaves_named_lines_blank() -> None:
     lines = walk_lines_from_cash_rows(
         [{"notes": "cash: other side of this month's entries", "amount": -889286.03}]
     )
     assert lines["collections"] is None
     assert lines["payroll"] is None
     assert lines["commission"] is None
-    assert lines["unclassified"] == -889286.03
+    assert "unclassified" not in lines
 
 
 def test_july_zero_commission_line_stays_zero() -> None:
@@ -55,7 +55,7 @@ def test_july_zero_commission_line_stays_zero() -> None:
     assert lines["commission"] == 0.0
     assert lines["payroll"] == 0.0
     assert lines["collections"] is None
-    assert lines["unclassified"] == 3272810.69
+    assert "unclassified" not in lines
 
 
 def test_walk_ending_cash_is_statement_cash() -> None:
@@ -71,6 +71,4 @@ def test_walk_ending_cash_is_statement_cash() -> None:
     assert january["beginning_cash"] == 1000
     assert january["ending_cash"] == 700
     assert january["collections"] is None
-    assert january["unclassified"] == -300
-    walked = january["beginning_cash"] + january["unclassified"]
-    assert walked == january["ending_cash"]
+    assert "unclassified" not in january

@@ -171,8 +171,7 @@
 
   function operatingNet(row) {
     return amount(row.collections) - amount(row.payroll) - amount(row.commission) - amount(row.vendor)
-      - amount(row.tax) - amount(row.interest) - amount(row.other) - amount(row.capex)
-      + amount(row.unclassified);
+      - amount(row.tax) - amount(row.interest) - amount(row.other) - amount(row.capex);
   }
 
   /**
@@ -208,7 +207,6 @@
           other: line(src, LINES.other),
           capex: line(src, LINES.capex),
           financing: line(src, LINES.financing),
-          unclassified: src && src.unclassified != null ? Number(src.unclassified) : null,
           beginning: null,
           ending: null,
           missing: !src,

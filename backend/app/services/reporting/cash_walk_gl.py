@@ -1,10 +1,10 @@
 """Cash walk from the same GL the statements read.
 
-Beginning and ending cash are the statement cash balances. Named walk lines
-are the GL cash-account rows that name that cash movement. A cash row with no
-named purpose stays unclassified. A missing named line stays blank. The stored
-cash-flow bridge, a payroll register, a payout file, and an AP file do not
-fill a walk line.
+Beginning and ending cash are the statement cash balances. Every cash row
+names the movement. A named walk line is that GL cash row. A missing named
+line stays blank. A cash row that does not name the movement is not a walk
+line. The stored cash-flow bridge, a payroll register, a payout file, and an
+AP file do not fill a walk line.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ NAMED_LINES = (
 OUTFLOW_LINES = frozenset(
     {"payroll", "commission", "vendor", "tax", "interest", "other_operating", "capex"}
 )
-UNCLASSIFIED_MARKERS = (
+UNNAMED_MARKERS = (
     "other side of this month",
     "cash movement",
     "cash retained after correcting",
@@ -46,11 +46,11 @@ UNCLASSIFIED_MARKERS = (
 )
 
 
-def classify_cash_note(notes: str, account_name: str = "") -> str:
-    """Name the cash movement on one GL cash row, or leave it unclassified."""
+def classify_cash_note(notes: str, account_name: str = "") -> str | None:
+    """Name the cash movement on one GL cash row. An unnamed row is not a walk line."""
     blob = f"{notes or ''} {account_name or ''}".strip().lower()
-    if not blob or any(marker in blob for marker in UNCLASSIFIED_MARKERS):
-        return "unclassified"
+    if not blob or any(marker in blob for marker in UNNAMED_MARKERS):
+        return None
     if "commission" in blob:
         return "commission"
     if "collect" in blob:
@@ -74,7 +74,7 @@ def classify_cash_note(notes: str, account_name: str = "") -> str:
         return "financing"
     if "other operating" in blob:
         return "other_operating"
-    return "unclassified"
+    return None
 
 
 def _amount(value: Any) -> float:
@@ -82,11 +82,13 @@ def _amount(value: Any) -> float:
 
 
 def walk_lines_from_cash_rows(rows: list[dict[str, Any]]) -> dict[str, float | None]:
-    """Classify one month of GL cash rows. A line with no row stays blank."""
+    """Read named GL cash rows. A line with no named row stays blank."""
     totals: dict[str, float] = defaultdict(float)
     seen: set[str] = set()
     for raw in rows:
         kind = classify_cash_note(str(raw.get("notes") or ""), str(raw.get("account_name") or ""))
+        if kind is None:
+            continue
         amount = _amount(raw.get("amount"))
         seen.add(kind)
         if kind in OUTFLOW_LINES:
@@ -94,12 +96,9 @@ def walk_lines_from_cash_rows(rows: list[dict[str, Any]]) -> dict[str, float | N
         else:
             totals[kind] += amount
     lines: dict[str, float | None] = {name: None for name in NAMED_LINES}
-    lines["unclassified"] = None
     for name in NAMED_LINES:
         if name in seen:
             lines[name] = round(totals[name], 2)
-    if "unclassified" in seen:
-        lines["unclassified"] = round(totals["unclassified"], 2)
     return lines
 
 

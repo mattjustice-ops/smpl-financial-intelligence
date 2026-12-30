@@ -61,7 +61,6 @@ assert.strictEqual(walk.unfunded[6].ending, 27000000);
 assert.strictEqual(walk.unfunded[5].collections, 100);
 assert.strictEqual(walk.unfunded[5].commission, null);
 assert.strictEqual(walk.unfunded[5].ending, 30000000);
-assert.strictEqual(walk.unfunded[5].unclassified, null);
 
 const glWalk = fin.directWalk({
   periods: ["2026-01", "2026-02"],
@@ -72,7 +71,6 @@ const glWalk = fin.directWalk({
       ending_cash: 700,
       collections: null,
       payroll: null,
-      unclassified: -300,
     },
   },
   forecast: {
@@ -81,13 +79,11 @@ const glWalk = fin.directWalk({
       ending_cash: 650,
       capex: 20,
       interest: 10,
-      unclassified: -20,
     },
   },
   rounds: [],
 });
 assert.strictEqual(glWalk.unfunded[0].collections, null);
-assert.strictEqual(glWalk.unfunded[0].unclassified, -300);
 assert.strictEqual(glWalk.unfunded[0].ending, 700);
 assert.strictEqual(glWalk.unfunded[1].ending, 650);
 assert.strictEqual(glWalk.unfunded[1].capex, 20);
