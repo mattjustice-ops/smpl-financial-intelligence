@@ -285,23 +285,11 @@ def _billings_cash(db: Session, org: str, period: str) -> dict[str, Any]:
         if found:
             collections = money(_dec(found[0]))
 
-    bridge_check = None
-    bridge_note = None
-    if table_exists(db, "actual_cash_flow_bridge"):
-        found = db.execute(
-            text(
-                """
-                select bridge_check, notes
-                from actual_cash_flow_bridge
-                where organization_id = :org and left(cast(period as text), 7) = :period
-                limit 1
-                """
-            ),
-            {"org": org, "period": period},
-        ).first()
-        if found:
-            bridge_check = money(_dec(found[0]))
-            bridge_note = str(found[1] or "")[:240] or None
+    from app.services.warehouse.cash_bridge_residual import read_bridge_residual
+
+    gap = read_bridge_residual(db, uuid.UUID(str(org)), period) if table_exists(db, "gl_actuals") else None
+    bridge_check = None if gap is None else money(gap)
+    bridge_note = "Cash walk from the GL. Ending cash less the walk lines." if gap is not None else None
 
     return {
         "billings_by_cadence": by_driver,

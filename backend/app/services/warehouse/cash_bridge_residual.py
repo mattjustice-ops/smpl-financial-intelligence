@@ -1,9 +1,8 @@
-"""Explain cash-bridge C4 residual without plugging Other operating.
+"""Explain a month whose GL cash walk does not reach ending cash.
 
-Customers clear C4 from a tied-out GL cash spine (AP rollforward for vendor
-cash; commission cash from the GL cash commissions-paid line) and/or
-mapping GL accounts into bridge buckets, then rebuilding Table Update.
-Never plug Other operating for unexplained cash.
+The walk places every GL account on a line (``cash_walk_gl``). A gap is an account no
+line places, or a month whose GL entries do not net to zero. It is never plugged into
+Other operating.
 """
 
 from __future__ import annotations
@@ -22,13 +21,19 @@ from app.services.reporting.gl_one_book import ONE_BOOK_SQL
 from app.services.warehouse.compile_schedules import (
     NONCASH_ACCOUNT_TOKENS,
     _dec,
-    _gl_commission_cash_paid,
-    _sum_period_amount,
-    _vendor_cash_paid,
     cash_costs,
     is_noncash_account_name,
     money,
 )
+
+
+def _close_walk(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, float] | None:
+    from app.services.reporting.cash_walk_gl import gl_cash_walk
+
+    month = str(period or "")[:7]
+    if len(month) != 7 or month[4] != "-":
+        return None
+    return gl_cash_walk(db, organization_id, "actual").get(month)
 
 
 def bridge_residual_breakdown(
@@ -36,106 +41,51 @@ def bridge_residual_breakdown(
     organization_id: uuid.UUID,
     period: str,
 ) -> dict[str, Any]:
-    """Named bridge lines, residual, cash-true coverage, and unbucketed GL."""
+    """The month's walk lines, what they miss ending cash by, and the accounts no line places."""
+    from app.services.reporting.cash_walk_gl import UNMAPPED, walk_accounts, walk_gap
+
     month = str(period or "")[:7]
-    org = str(organization_id)
-    empty: dict[str, Any] = {
-        "period": month,
-        "bridge": None,
-        "residual": None,
-        "cash_true": {},
-        "missing_cash_true": [],
-        "unbucketed_gl": [],
-        "how_to_clear": [],
-    }
-    if len(month) != 7 or month[4] != "-" or not table_exists(db, "actual_cash_flow_bridge"):
-        return empty
+    walk = _close_walk(db, organization_id, month)
+    gap = walk_gap(walk) if walk else None
+    if walk is None or gap is None:
+        return {
+            "period": month,
+            "bridge": None,
+            "residual": None,
+            "cash_true": {},
+            "missing_cash_true": [],
+            "unbucketed_gl": [],
+            "how_to_clear": [],
+        }
 
-    row = db.execute(
-        text(
-            """
-            select beginning_cash, ending_cash,
-                   coalesce(nullif(cash_collections_from_invoices,''), nullif(collections,''), nullif(cash_collections,'')) as collections,
-                   payroll_cash_out, commission_cash_out, vendor_cash_out_n30,
-                   tax_cash_out, interest_cash_out, other_operating_cash_out, capex,
-                   financing_to_maintain_cash_floor, bridge_check, source_filename, notes
-            from actual_cash_flow_bridge
-            where organization_id = :org and left(cast(period as text), 7) = :period
-            limit 1
-            """
-        ),
-        {"org": org, "period": month},
-    ).mappings().first()
-    if not row:
-        return empty
-
-    bridge = {key: (None if row.get(key) in (None, "") else str(row.get(key))) for key in row.keys()}
-    residual = _dec(row.get("bridge_check"))
-
-    payroll_reg = _sum_period_amount(db, "actual_payroll_register", org, month, "total_payroll_cost")
-    commission_paid = _gl_commission_cash_paid(db, organization_id, month)
-    vendor_paid = _vendor_cash_paid(db, org, month)
-    vendor_from_gl = "AP rollforward" in str(row.get("notes") or "") or str(
-        row.get("source_filename") or ""
-    ).startswith("compiled:gl")
-    cash_true = {
-        "payroll_register": None if payroll_reg is None else money(payroll_reg),
-        "commission_cash_paid": None if commission_paid is None else money(commission_paid),
-        "vendor_payments": None if vendor_paid is None else money(vendor_paid),
-        "vendor_from_gl_ap_rollforward": bool(vendor_from_gl and row.get("vendor_cash_out_n30")),
-    }
-    missing = []
-    if payroll_reg is None:
-        missing.append("actual_payroll_register")
-    if commission_paid is None:
-        missing.append("GL cash commissions paid")
-    # Vendor payment files are optional when the bridge already used GL AP rollforward.
-    if vendor_paid is None and not cash_true["vendor_from_gl_ap_rollforward"]:
-        missing.append("actual_vendor_payments (or complete GL AP for rollforward)")
-
-    unbucketed = _unbucketed_gl_rows(db, organization_id, month)
-    notes = str(row.get("notes") or "")
+    unmapped = [
+        {
+            "account_number": account["account_number"],
+            "account_group": account["account_group"],
+            "account_name": account["account_name"],
+            "amount": money(account["amount"]),
+            "suggested_line": None,
+        }
+        for account in walk_accounts(db, organization_id, "actual", month).get(UNMAPPED, [])
+    ]
     how: list[str] = []
-    if "Data gaps:" in notes or "gl-incomplete" in str(row.get("source_filename") or ""):
+    if unmapped:
+        how.append("Map the accounts below. Until an account is mapped, its cash is not on any line of the cash walk.")
+    unbalanced = round(gap - float(walk.get(UNMAPPED) or 0.0), 2)
+    if abs(unbalanced) >= 0.005:
         how.append(
-            "Complete the tied-out GL for this close (cash, AP balances, and vendor "
-            "purchases) so vendor cash can compile from the AP rollforward. "
-            "Do not plug Other operating."
+            f"The GL entries for this month do not net to zero. They are off by {money(_dec(unbalanced))}. "
+            "Correct the GL load for this month. Do not plug Other operating."
         )
-    if missing:
-        how.append(
-            "Cash-true registers incomplete for this month: "
-            + ", ".join(missing)
-            + ". Load detail that reconciles to the GL — accrual P&L is not cash paid."
-        )
-    if residual and not missing:
-        how.append(
-            f"Named lines miss ending cash by {money(residual)}. Check the cash spine "
-            "(CFS ending cash vs BS cash, AP rollforward purchases, cash-true registers) "
-            "before remapping P&L. CoR / marketing already in vendor purchases are not "
-            "other_operating. Do not plug the residual."
-        )
-    if unbucketed:
-        how.append(
-            "On Mapping, assign truly unbucketed GL accounts (not already vendor / "
-            "payroll / commission heuristics) to the right bridge bucket. Then Build "
-            "on Table Update."
-        )
-    if not how and residual:
-        how.append(
-            "Named GL cash lines still miss ending cash. Confirm the GL cash spine ties "
-            "out, then rebuild Table Update. Do not plug Other operating."
-        )
-    if not residual:
-        how.append("Bridge foots. No residual to clear.")
-
+    if not how:
+        how.append("The cash walk adds to ending cash. Nothing to clear.")
     return {
         "period": month,
-        "bridge": bridge,
-        "residual": money(residual),
-        "cash_true": cash_true,
-        "missing_cash_true": missing,
-        "unbucketed_gl": unbucketed[:40],
+        "bridge": {key: str(value) for key, value in walk.items()},
+        "residual": money(_dec(gap)),
+        "cash_true": {},
+        "missing_cash_true": [],
+        "unbucketed_gl": unmapped[:40],
         "how_to_clear": how,
     }
 
@@ -270,27 +220,12 @@ def _is_noncash(name: str) -> bool:
 def read_bridge_residual(
     db: Session, organization_id: uuid.UUID, period: str
 ) -> Decimal | None:
-    """bridge_check for the close month, or None when no bridge row."""
-    month = str(period or "")[:7]
-    if len(month) != 7 or month[4] != "-" or not table_exists(db, "actual_cash_flow_bridge"):
-        return None
-    found = db.execute(
-        text(
-            """
-            select bridge_check
-            from actual_cash_flow_bridge
-            where organization_id = :org and left(cast(period as text), 7) = :period
-            limit 1
-            """
-        ),
-        {"org": str(organization_id), "period": month},
-    ).first()
-    if found is None or found[0] in (None, ""):
-        return None
-    try:
-        return _dec(found[0])
-    except Exception:
-        return None
+    """Ending cash less the GL cash walk for the month, or None when the month has no walk."""
+    from app.services.reporting.cash_walk_gl import walk_gap
+
+    walk = _close_walk(db, organization_id, period)
+    gap = walk_gap(walk) if walk else None
+    return None if gap is None else _dec(gap)
 
 
 def cash_bridge_mapping_candidates(

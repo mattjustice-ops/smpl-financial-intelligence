@@ -276,9 +276,9 @@ def _validate(rows: list[WaterfallSummaryRow], waterfall_name: str) -> list[Vali
         ) and not (
             waterfall_name == "deferred_revenue" and row.waterfall_type in gaap_forecast_only_types
         ) and not (
-            # Balance rows and bridge lines with no GL mapping have nothing to
-            # expand, so an empty section is expected rather than a warning.
-            waterfall_name == "cash_flow" and row.waterfall_type not in CASH_DRILLDOWN_TYPES
+            # A balance row, or a line with no cash this month, has nothing to expand.
+            waterfall_name == "cash_flow"
+            and (row.waterfall_type not in CASH_DRILLDOWN_TYPES or not row.amount)
         ):
             checks.append(warning(scenario=row.scenario, period=row.period, validation_name="expandable_section_empty", source_tables_used=[row.source_table]))
     if waterfall_name == "arr":

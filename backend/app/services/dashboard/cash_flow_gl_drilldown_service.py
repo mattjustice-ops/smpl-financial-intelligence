@@ -14,11 +14,8 @@ from sqlalchemy.orm import Session
 
 from app.services.dashboard.query_utils import _table_columns, table_exists, value_any
 from app.services.dashboard.schemas import CashFlowDrilldownLine, CashFlowDrilldownResponse
-from app.services.management_pl.gl_hierarchy import GlEntry, classify_raw_gl_row, resolve_section_and_group
-from app.services.management_pl.service import _gl_version_label
 from app.services.reporting.period_utils import combined_scenario_for_period, to_period
 from app.services.reporting.validation_service import ValidationCheck, compare_values
-from app.services.workforce import integration
 from app.services.driver_forecast.common import month_range
 
 CASH_DRILLDOWN_TYPES = frozenset(
@@ -28,6 +25,8 @@ CASH_DRILLDOWN_TYPES = frozenset(
         "commission_cash_out",
         "vendor_cash_out",
         "tax_cash_out",
+        "interest_cash_out",
+        "other_operating_cash_out",
         "capex",
         "financing",
     }
@@ -60,95 +59,9 @@ def _month_title(period: str) -> str:
     year, month = int(key[:4]), int(key[5:7])
     return date(year, month, 1).strftime("%B %Y")
 
-VENDOR_GROUP_KEYWORDS = (
-    "software",
-    "contractors",
-    "advertising",
-    "legal",
-    "insurance",
-    "hosting",
-    "infrastructure",
-    "office",
-    "travel",
-    "events",
-    "marketing",
-    "audit",
-    "recruiting",
-    "third party",
-    "payment processing",
-    "customer support",
-)
-
 
 def _label(waterfall_type: str) -> str:
     return waterfall_type.replace("_", " ").title().replace("Arr", "ARR")
-
-
-def _is_commission_entry(entry: GlEntry) -> bool:
-    blob = f"{entry.account_name} {entry.account_group}".lower()
-    return "commission" in blob
-
-
-def _is_tax_entry(entry: GlEntry) -> bool:
-    blob = f"{entry.account_name} {entry.account_group} {entry.expense_type}".lower()
-    return any(token in blob for token in ("tax", "fringe", "fica", "withholding"))
-
-
-def _is_capex_entry(entry: GlEntry) -> bool:
-    blob = f"{entry.account_name} {entry.account_group}".lower()
-    return any(token in blob for token in ("capex", "capital", "fixed asset", "equipment", "investment"))
-
-
-def _is_financing_entry(entry: GlEntry) -> bool:
-    blob = f"{entry.account_name} {entry.account_group}".lower()
-    return any(token in blob for token in ("debt", "financ", "loan", "equity", "dividend", "interest"))
-
-
-def _is_revenue_entry(entry: GlEntry) -> bool:
-    section, _ = resolve_section_and_group(
-        account_name=entry.account_name,
-        account_group=entry.account_group,
-        category="",
-        expense_type=entry.expense_type,
-        department=entry.department,
-        amount=entry.amount,
-    )
-    return section == "revenue"
-
-
-def _is_vendor_entry(entry: GlEntry, raw: dict) -> bool:
-    if integration.is_payroll_gl_entry(entry) or _is_commission_entry(entry) or _is_tax_entry(entry):
-        return False
-    vendor_name = str(raw.get("vendor_name") or "").strip()
-    vendor_id = str(raw.get("vendor_id") or "").strip()
-    if vendor_name or vendor_id:
-        return True
-    ag = entry.account_group.lower()
-    return any(keyword in ag for keyword in VENDOR_GROUP_KEYWORDS)
-
-
-def gl_entry_matches(waterfall_type: str, entry: GlEntry, raw: dict) -> bool:
-    if waterfall_type == "payroll_cash_out":
-        return integration.is_payroll_gl_entry(entry) and not _is_commission_entry(entry)
-    if waterfall_type == "commission_cash_out":
-        return _is_commission_entry(entry)
-    if waterfall_type == "tax_cash_out":
-        return _is_tax_entry(entry)
-    if waterfall_type == "capex":
-        return _is_capex_entry(entry)
-    if waterfall_type == "financing":
-        return _is_financing_entry(entry)
-    if waterfall_type == "vendor_cash_out":
-        return _is_vendor_entry(entry, raw)
-    if waterfall_type == "cash_collections":
-        return _is_revenue_entry(entry)
-    return False
-
-
-def _signed_line_amount(waterfall_type: str, amount: Decimal) -> Decimal:
-    if waterfall_type == "cash_collections":
-        return abs(amount)
-    return -abs(amount)
 
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -189,90 +102,40 @@ def _rows_for_month(
     return [dict(row) for row in rows]
 
 
-def _load_gl_entries_for_cell(
+def _walk_lines(
     session: Session,
     organization_id: uuid.UUID,
     *,
     period: str,
     source_scenario: str,
-) -> list[tuple[GlEntry, dict]]:
-    matched: list[tuple[GlEntry, dict]] = []
-    for raw in _rows_for_month(session, "gl_actuals", organization_id, period, ("period",)):
-        version = _gl_version_label(raw, default=source_scenario)
-        if version.lower() != source_scenario.lower():
-            continue
-        entry = classify_raw_gl_row({**dict(raw), "version": version})
-        if entry:
-            matched.append((entry, dict(raw)))
-    return matched
+) -> dict[str, list[CashFlowDrilldownLine]]:
+    """The GL accounts behind each cash walk line in one month. They add to the line."""
+    from app.services.dashboard.waterfall_attribution_service import CASH_WALK_TYPES
+    from app.services.reporting.cash_walk_gl import walk_accounts
 
-
-def _invoice_collection_lines(
-    session: Session,
-    organization_id: uuid.UUID,
-    *,
-    period: str,
-) -> list[CashFlowDrilldownLine]:
-    if not table_exists(session, "actual_invoices"):
-        return []
-    lines: list[CashFlowDrilldownLine] = []
-    for raw in _rows_for_month(
-        session, "actual_invoices", organization_id, period, ("invoice_period", "period")
-    ):
-        if str(raw.get("payment_status") or "").lower() != "paid":
-            continue
-        amount = value_any(raw, "invoice_amount", "amount")
-        if amount == 0:
-            continue
-        lines.append(
+    accounts = walk_accounts(session, organization_id, source_scenario, to_period(period))
+    return {
+        waterfall_type: [
             CashFlowDrilldownLine(
-                department=str(raw.get("department") or "") or None,
-                account_name=str(raw.get("customer_name") or raw.get("customer_id") or "Invoice collection"),
-                account_group="Collections",
-                vendor_name=str(raw.get("customer_name") or "") or None,
-                amount=abs(amount),
-                source_table="actual_invoices",
-                detail_type="invoice",
-            )
-        )
-    return lines
-
-
-COMMISSION_CASH_NOTE = (
-    "Commissions paid are the GL cash line. A payout file or a commission schedule does not fill that line."
-)
-
-
-def _commission_cash_lines(
-    entries: list[tuple[GlEntry, dict]],
-) -> list[CashFlowDrilldownLine]:
-    """Commission cash is the GL cash account line for commissions paid."""
-    lines: list[CashFlowDrilldownLine] = []
-    for entry, raw in entries:
-        if str(entry.account_number or raw.get("account_number") or "").strip() != "1000":
-            continue
-        blob = f"{raw.get('notes') or ''} {entry.account_name or ''}".lower()
-        if "commission" not in blob:
-            continue
-        amount = entry.amount
-        lines.append(
-            CashFlowDrilldownLine(
-                account_number="1000",
-                account_name=entry.account_name or "Cash",
-                account_group="Commissions paid",
-                amount=-abs(amount) if amount else Decimal("0"),
+                account_number=account["account_number"] or None,
+                account_name=account["account_name"],
+                account_group=account["account_group"] or None,
+                department=account["department"] or None,
+                amount=account["amount"],
                 source_table="gl_actuals",
                 detail_type="gl",
-                notes=str(raw.get("notes") or "") or COMMISSION_CASH_NOTE,
             )
-        )
-    return lines
+            for account in accounts[line]
+        ]
+        for waterfall_type, line, _sign in CASH_WALK_TYPES
+        if waterfall_type in CASH_DRILLDOWN_TYPES and accounts.get(line)
+    }
 
 
 VENDOR_PAYMENTS_SUFFIX = "_vendor_payments"
-VENDOR_EXPENSE_NOTE = (
-    "GL vendor expense, not payments: expense is recognized when services are received and differs from "
-    "cash paid by the change in AP, accruals and prepaids. Load vendor payments to drill into cash."
+CASH_LINE_NOTE = (
+    "These are the GL accounts behind this line, shown as cash. An expense less the change in what is "
+    "owed or prepaid is the cash that moved."
 )
 
 
@@ -334,46 +197,6 @@ def _late_payment_message(lines: list[CashFlowDrilldownLine], period: str) -> st
     )
 
 
-def _gl_lines_from_entries(
-    entries: list[tuple[GlEntry, dict]],
-    waterfall_type: str,
-) -> list[CashFlowDrilldownLine]:
-    lines: list[CashFlowDrilldownLine] = []
-    for entry, raw in entries:
-        if not gl_entry_matches(waterfall_type, entry, raw):
-            continue
-        lines.append(
-            CashFlowDrilldownLine(
-                account_number=entry.account_number or None,
-                account_name=entry.account_name,
-                account_group=entry.account_group,
-                department=entry.department or None,
-                vendor_name=str(raw.get("vendor_name") or "") or None,
-                amount=_signed_line_amount(waterfall_type, entry.amount),
-                source_table="gl_actuals",
-                detail_type="gl",
-            )
-        )
-    return lines
-
-
-def _lines_for_type(
-    waterfall_type: str,
-    *,
-    invoices: list[CashFlowDrilldownLine],
-    payouts: list[CashFlowDrilldownLine],
-    payments: list[CashFlowDrilldownLine],
-    entries: list[tuple[GlEntry, dict]],
-) -> list[CashFlowDrilldownLine]:
-    if waterfall_type == "cash_collections" and invoices:
-        return invoices
-    if waterfall_type == "commission_cash_out" and payouts:
-        return payouts
-    if waterfall_type == "vendor_cash_out" and payments:
-        return payments
-    return _gl_lines_from_entries(entries, waterfall_type)
-
-
 def cash_lines_for_month(
     session: Session,
     organization_id: uuid.UUID,
@@ -381,30 +204,8 @@ def cash_lines_for_month(
     period: str,
     source_scenario: str,
 ) -> dict[str, list[CashFlowDrilldownLine]]:
-    """One read of each source for this month, then every cash line.
-
-    The next month reads again. Nothing is kept for a later month.
-    """
-    invoices = _invoice_collection_lines(session, organization_id, period=period)
-    payments = _vendor_payment_lines(
-        session, organization_id, period=period, source_scenario=source_scenario
-    )
-    entries = _load_gl_entries_for_cell(
-        session, organization_id, period=period, source_scenario=source_scenario
-    )
-    payouts = _commission_cash_lines(entries)
-    lines: dict[str, list[CashFlowDrilldownLine]] = {}
-    for waterfall_type in CASH_DRILLDOWN_TYPES:
-        chosen = _lines_for_type(
-            waterfall_type,
-            invoices=invoices,
-            payouts=payouts,
-            payments=payments,
-            entries=entries,
-        )
-        if chosen:
-            lines[waterfall_type] = chosen
-    return lines
+    """One ledger read for this month, then every cash line. Nothing is kept for a later month."""
+    return _walk_lines(session, organization_id, period=period, source_scenario=source_scenario)
 
 
 def cash_flow_drilldown_lines(
@@ -415,31 +216,9 @@ def cash_flow_drilldown_lines(
     source_scenario: str,
     waterfall_type: str,
 ) -> list[CashFlowDrilldownLine]:
-    invoices = (
-        _invoice_collection_lines(session, organization_id, period=period)
-        if waterfall_type == "cash_collections"
-        else []
-    )
-    payments = (
-        _vendor_payment_lines(session, organization_id, period=period, source_scenario=source_scenario)
-        if waterfall_type == "vendor_cash_out"
-        else []
-    )
-    entries = (
-        []
-        if (invoices or payments)
-        else _load_gl_entries_for_cell(
-            session, organization_id, period=period, source_scenario=source_scenario
-        )
-    )
-    payouts = _commission_cash_lines(entries) if waterfall_type == "commission_cash_out" else []
-    return _lines_for_type(
-        waterfall_type,
-        invoices=invoices,
-        payouts=payouts,
-        payments=payments,
-        entries=entries,
-    )
+    return _walk_lines(
+        session, organization_id, period=period, source_scenario=source_scenario
+    ).get(waterfall_type, [])
 
 
 def cash_flow_gl_detail_counts(
@@ -542,19 +321,19 @@ def cash_flow_drilldown(
             )
         )
 
-    message = None
+    message: str | None = CASH_LINE_NOTE
     if not lines:
-        message = (
-            "No GL detail rows matched this cell. Upload Actual_gl_detail.csv / Forecast_gl_detail.csv "
-            "(or paid invoices for collections, vendor payments for vendor cash)."
-        )
+        message = "The GL has no entries behind this line for this month."
     elif waterfall_type == "vendor_cash_out":
-        if any(line.detail_type == "payment" for line in lines):
-            message = _late_payment_message(lines, period_key)
-        else:
-            message = VENDOR_EXPENSE_NOTE
-    elif waterfall_type == "commission_cash_out":
-        message = COMMISSION_CASH_NOTE
+        # The payment file only says which bills were late. It does not set the amount.
+        late = _late_payment_message(
+            _vendor_payment_lines(
+                session, organization_id, period=period_key, source_scenario=source_scenario
+            ),
+            period_key,
+        )
+        if late:
+            message = f"{CASH_LINE_NOTE} {late}"
 
     return CashFlowDrilldownResponse(
         organization_id=str(organization_id),

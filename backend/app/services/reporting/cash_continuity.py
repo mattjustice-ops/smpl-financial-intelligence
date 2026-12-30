@@ -17,6 +17,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.services.reporting.cash_walk_gl import walk_gap
 from app.services.reporting.gl_balance_sheet import gl_balance_sheet_and_cash_flow_by_period
 from app.services.reporting.gl_income_statement import gl_income_statement_by_period
 from app.services.reporting.period_utils import to_period
@@ -186,7 +187,7 @@ def validate_cash_continuity(
                     right=derived.get(key),
                 )
 
-    # C3: Bridge balances ↔ CFS (after alignment Budget should pass; raw bridge may fail)
+    # C3: Cash walk ending ↔ CFS ending. C4: the walk lines reach that ending.
     bridge = build_cash_bridge_data(
         db, organization_id, start_period=start_period, end_period=end_period
     )
@@ -206,47 +207,22 @@ def validate_cash_continuity(
                 code="C3",
                 period=period,
                 scenario=scenario,
-                label="Bridge ending_cash ↔ CFS ending_cash",
+                label="Cash walk ending ↔ CFS ending_cash",
                 left=brow.get("ending_cash"),
                 right=crow.get("ending_cash"),
             )
-            # Actual bridge rows still use their own beginning and ending, so the
-            # lines have to reach that ending. Budget and Forecast beginning and
-            # ending are copied from the statement, and the lines are not rebuilt,
-            # so a miss there is not a close item.
-            if scenario != "Actual":
+            gap = walk_gap(brow)
+            if gap is None:
                 continue
-            beg = brow.get("beginning_cash")
-            end = brow.get("ending_cash")
-            if beg is None or end is None:
-                continue
-            collections = brow.get("collections") or 0.0
-            # Payroll, vendor, tax, interest, and capex are outflows.
-            # other_operating is signed: a negative amount is cash that came in.
-            # Absolute value turns that inflow into an outflow and the bridge misses by twice it.
-            other = brow.get("other_operating") or 0.0
-            financing = brow.get("financing") or 0.0
-            implied = (
-                beg
-                + collections
-                - (brow.get("payroll") or 0.0)
-                - (brow.get("commission") or 0.0)
-                - (brow.get("vendor") or 0.0)
-                - (brow.get("tax") or 0.0)
-                - (brow.get("interest") or 0.0)
-                - (brow.get("capex") or 0.0)
-                - other
-                + financing
-            )
             _add(
                 report,
                 code="C4",
                 period=period,
                 scenario=scenario,
-                label="Bridge foots (beg+collections-outflows+financing ↔ ending)",
-                left=implied,
-                right=end,
-                detail="financing is the residual plug when present; ops flows should carry the CFS net",
+                label="Cash walk lines add to ending cash",
+                left=round(float(brow["ending_cash"]) - gap, 2),
+                right=brow.get("ending_cash"),
+                detail="A gap is an account no walk line places, or a month whose GL entries do not net to zero.",
             )
 
     # C5: Forecast picks up where actuals leave off

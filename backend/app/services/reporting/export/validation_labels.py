@@ -46,11 +46,11 @@ VALIDATION_LABEL_CATALOG: dict[str, tuple[str, str]] = {
     ),
     "cash_bridge_ties": (
         "Cash bridge rollforward",
-        "Inside actual_cash_flow_bridge only: beginning_cash + collections + outflows + financing must equal the ending_cash column. This is not the CFS net change in cash.",
+        "The cash walk is read from the GL: beginning cash + collections - payments + financing must equal ending cash. A miss is an account no line places, or a month whose GL entries do not net to zero.",
     ),
     "cash_bridge_ending_cash_ties_balance_sheet_cash": (
         "Bridge ending cash vs balance sheet Cash",
-        "Compares cash_flow_bridge.ending_cash to balance_sheet.Cash. The cash flow statement can still tie to the balance sheet even when the bridge ending_cash column does not.",
+        "Compares the cash walk's ending cash to balance sheet cash. Both are read from the GL.",
     ),
     "deferred_revenue_waterfall_ties": (
         "Deferred revenue rollforward ties",
@@ -144,11 +144,11 @@ _STATUS_TO_TRUST: dict[str, tuple[TrustStatus, str]] = {
 CHECK_COMPARISON_SIDES: dict[str, tuple[str, str]] = {
     "cash_bridge_ties": (
         "Sum of bridge lines (beginning + collections + outflows + financing)",
-        "ending_cash column on cash_flow_bridge",
+        "Ending cash on the GL cash walk",
     ),
     "cash_bridge_ending_cash_ties_balance_sheet_cash": (
         "balance_sheet Cash",
-        "cash_flow_bridge ending_cash",
+        "Cash walk ending cash",
     ),
     "cash_flow_ending_cash_equals_balance_sheet_cash": (
         "balance_sheet Cash",

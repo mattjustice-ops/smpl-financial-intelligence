@@ -443,7 +443,7 @@ button.src-num:hover{color:var(--teal)}
 <script src="/shared/board-commentary.js?v=63"></script>
 <script src="/shared/board-data.js?v=16"></script>
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
-<script src="/shared/financing-rounds.js?v=1"></script>
+<script src="/shared/financing-rounds.js?v=2"></script>
 <script src="/shared/board-ledger.js?v=8"></script>
 <script>
 // ─── DATA ─────────────────────────────────────────────────────────────────
@@ -2523,7 +2523,7 @@ function renderCash(area) {
     <div id="cashSide">
       <div class="card" style="margin-bottom:12px">
         <div class="card-title">Monthly collections</div>
-        <div class="card-sub">${COLL.some(v=>v!=null)?'Collections from the operational cash bridge ($M)':'Cash bridge collections not loaded'}</div>
+        <div class="card-sub">${COLL.some(v=>v!=null)?'Collections from the general ledger ($M)':'Cash bridge collections not loaded'}</div>
         <div class="chart-wrap" id="cashCollWrap" style="height:140px"><canvas id="cashColl" role="img" aria-label="Monthly collections bar chart">Monthly collections from the cash bridge.</canvas></div>
       </div>
       <div class="card">
