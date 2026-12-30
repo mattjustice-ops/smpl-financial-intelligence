@@ -296,6 +296,26 @@ function bsFoots(p) {
   return Math.abs(Number(bs.total_assets) - (liabilities + Number(bs.equity))) < 1;
 }
 
+// The loaded forecast keeps its bridge. An ARR change moves subscription by the change in ending ARR ÷ 12.
+const defaultBridge = FC_P.every((p) => {
+  const b = bridge[p];
+  return b.billingsChange === 0 && Math.abs(b.billings - (b.bopArr + b.nb) / 12) < 0.05;
+});
+function arrChange(key, value) {
+  applyScenario(() => { resetLeversAndHires(); fcArrState[key] = value; });
+  const moved = fcRevenueBridge();
+  const out = FC_P.map((p) => ({
+    sub: moved[p].sub - bridge[p].sub,
+    arr: moved[p].eopArr - bridge[p].eopArr,
+    foots: Math.abs(moved[p].begDR + moved[p].billings - moved[p].endDR - moved[p].sub) < 0.05
+      && Math.abs(moved[p].billingsRecurring + moved[p].billingsNb + moved[p].billingsChange - moved[p].billings) < 0.05,
+    sheet: bsFoots(p),
+  }));
+  applyScenario(resetLeversAndHires);
+  return out;
+}
+const follows = (rows, up) => rows.every((r) => Math.abs(r.sub - r.arr / 12) < 1 && r.foots && r.sheet && (up ? r.sub > 0 : r.sub < 0));
+
 const sep = "2026-09";
 const sepRevBefore = getDisplayIS(sep).revenue;
 const sepImplBefore = fcImplRevenue(sep);
@@ -304,7 +324,13 @@ markScenarioDirty();
 const sepImplDelta = fcImplRevenue(sep) - sepImplBefore;
 const sepRevDelta = getDisplayIS(sep).revenue - sepRevBefore;
 
+fcImplFeeEdits["Mid-Market"] = {};
 const checks = [
+  ["The loaded forecast's revenue bridge is not changed", defaultBridge],
+  ["Less churn raises subscription revenue every month", follows(arrChange("churn", 80), true)],
+  ["More churn lowers subscription revenue every month", follows(arrChange("churn", 120), false)],
+  ["More expansion raises subscription revenue every month", follows(arrChange("exp", 120), true)],
+  ["More new business raises subscription revenue every month", follows(arrChange("nb", 120), true)],
   ["Forecast subscription follows the ARR bridge", bridgeIdentity && openSubTies && closedBridgeBlank],
   ["Closed months keep the loaded cash", closedCashHeld],
   ["Forecast balance sheet still foots", FC_P.every(bsFoots)],
