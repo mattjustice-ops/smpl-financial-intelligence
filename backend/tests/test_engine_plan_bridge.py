@@ -44,9 +44,8 @@ def test_export_tables_are_promotable() -> None:
         "forecast_open_requisitions",
         "forecast_opportunities",
         "forecast_pipeline_waterfall",
-        "forecast_cash_flow_bridge",
         "forecast_marketing_pipeline",
     ):
         assert name in PROMOTABLE_FORECAST_TABLES
-    for name in ("budget_cash_flow_bridge", "budget_headcount_plan", "budget_marketing_pipeline", "budget_commission_schedule"):
+    for name in ("budget_headcount_plan", "budget_marketing_pipeline", "budget_commission_schedule"):
         assert name in PROMOTABLE_BUDGET_TABLES

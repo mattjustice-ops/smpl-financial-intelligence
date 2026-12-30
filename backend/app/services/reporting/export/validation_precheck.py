@@ -114,7 +114,7 @@ def _cross_source_checks(bundle: ReportingBundle) -> list[ValidationCheck]:
                     validation_name="cash_bridge_ending_cash_ties_balance_sheet_cash",
                     expected_value=bs_cash,
                     actual_value=ending_cash,
-                    source_tables_used=["cash_flow_bridge", "balance_sheet"],
+                    source_tables_used=["gl_actuals", "balance_sheet"],
                     tolerance=TOLERANCE,
                 )
             )

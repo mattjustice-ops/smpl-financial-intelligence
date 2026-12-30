@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal, Mapping
 
+from app.services.company_profile import profile_cash_floor
 from app.services.reporting.export.board_chart_service import _wf
 from app.services.reporting.export.board_metrics_snapshot import build_metrics_snapshot
 from app.services.reporting.export.board_period_ytd import (
@@ -605,13 +606,7 @@ def build_cash_liquidity_block(
     as_of = bundle.as_of_period
     cash_r = rollup_cash(bundle)
     cur = bundle.currency
-    floor = (
-        _cash_bridge_table_amount(cash_bridge_data, "Actual", as_of, "cash_floor")
-        or _cash_bridge_table_amount(cash_bridge_data, "Forecast", as_of, "cash_floor")
-        or _cash_wf_amount(bundle, as_of, "Actual", "cash_floor")
-        or _cash_wf_amount(bundle, as_of, "Forecast", "cash_floor")
-        or None
-    )
+    floor = profile_cash_floor(bundle.company_profile) or None
 
     _BRIDGE_LINES: tuple[tuple[str, str, tuple[str, ...], str | None, bool], ...] = (
         ("Beginning cash", "beginning_cash", ("beginning_cash", "beginning"), None, False),

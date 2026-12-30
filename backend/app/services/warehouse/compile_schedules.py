@@ -11,12 +11,8 @@ compiled ending. The pipeline waterfall opens on last month's ending by
 opportunity type, adds deals created this month, subtracts closed-won, and
 uses the forecast for lost and slipped when CRM does not carry those exits.
 Deferred revenue is last month's balance, plus this month's billings, minus
-revenue recognized on the ledger. Collections are the billings whose
-collection month is this close. The operating bridge uses those collections
-and GL cash outflows. Commission cash is the cash account line for commissions
-paid. A payout file or a commission schedule does not fill that line. The
-bridge ends on the cash the statements already built. Accrual P&L is never a silent stand-in for cash;
-unexplained cash stays on bridge_check. A file the customer loaded for that
+revenue recognized on the ledger. Cash is not compiled here. The cash walk reads
+the GL (``reporting.cash_walk_gl``). A file the customer loaded for that
 month is left as they loaded it,
 except an ARR row that the subscription book ties, which is replaced, and
 pipeline waterfall rows, which are always compiled (never a customer upload).
@@ -49,8 +45,6 @@ ARR_TABLE = "actual_mrr_waterfall"
 DR_TABLE = "actual_deferred_revenue_waterfall"
 PIPELINE_TABLE = "actual_pipeline_waterfall"
 FORECAST_PIPELINE_TABLE = "forecast_pipeline_waterfall"
-BRIDGE_TABLE = "actual_cash_flow_bridge"
-COLLECTIONS_TABLE = "actual_cash_collections"
 
 
 def money(value: Decimal) -> str:
@@ -147,44 +141,6 @@ def rollup_pipeline(
     }
 
 
-def unexplained_cash(
-    beginning: Decimal,
-    ending: Decimal,
-    collections: Decimal,
-    payroll: Decimal,
-    commission: Decimal,
-    vendor: Decimal,
-    tax: Decimal,
-    interest: Decimal,
-    capex: Decimal,
-    financing: Decimal = Decimal("0"),
-) -> Decimal:
-    """Cash the named bridge lines do not explain (ending − measured path).
-
-    Measured path: beginning + collections − payroll − commission − vendor
-    − tax − interest − capex + financing. A non-zero result is a failed foot,
-    not a line that forces the bridge to tie.
-    """
-    measured = (
-        beginning
-        + collections
-        - payroll
-        - commission
-        - vendor
-        - tax
-        - interest
-        - capex
-        + financing
-    )
-    return ending - measured
-
-
-# Kept as an alias so older callers/tests that still import the name fail loudly
-# if they expect a residual "other" plug — prefer unexplained_cash.
-def bridge_plug(*args, **kwargs) -> Decimal:
-    return unexplained_cash(*args, **kwargs)
-
-
 # Non-cash P&L names. Mapping uses the full set for exclude hints; AP-rollforward
 # purchases only auto-skip the subset that falsely inflates vendor cash (SBC,
 # D&A, mark-to-market). Bad debt / allowance stay Mapping decisions — a credit
@@ -229,97 +185,27 @@ def is_purchase_noncash_account_name(name: str) -> bool:
     return any(token in label for token in PURCHASE_NONCASH_TOKENS)
 
 
-def cash_costs(
+# A map to one of these takes the account off the income statement's revenue.
+_NOT_REVENUE_MAPS = frozenset({"exclude", "payroll", "commission", "vendor", "interest", "tax", "other_operating"})
+
+
+def recognized_revenue(
     rows: list[tuple[str, str, Any]],
     *,
     account_maps: dict[str, str] | None = None,
     account_numbers: list[str] | None = None,
-) -> dict[str, Decimal]:
-    """Group a month of ledger activity by map (preferred) or file account group.
-
-    ``rows`` are (account_group, account_name, amount). When ``account_numbers``
-    aligns with ``rows`` and ``account_maps`` has bridge/P&L lines, mapped accounts
-    win over group heuristics. Mapped ``exclude`` is skipped. SBC / D&A /
-    mark-to-market names are skipped automatically so they cannot inflate
-    vendor purchases without a manual exclude map.
-    """
-    payroll = commission = vendor = interest = recognized = Decimal("0")
-    other_operating = Decimal("0")
-    tax_expense = Decimal("0")
+) -> Decimal:
+    """Revenue recognized on a month of ledger rows, as (account_group, account_name, amount)."""
     maps = account_maps or {}
+    recognized = Decimal("0")
     for index, (group, name, amount) in enumerate(rows):
-        kind = str(group or "").strip().lower()
-        label = str(name or "").strip().lower()
-        value = _dec(amount)
-        account = ""
-        if account_numbers is not None and index < len(account_numbers):
-            account = str(account_numbers[index] or "").strip()
+        account = str(account_numbers[index] or "").strip() if account_numbers and index < len(account_numbers) else ""
         mapped = maps.get(account, "").strip().lower() if account else ""
-        if mapped == "exclude":
+        if mapped in _NOT_REVENUE_MAPS or (not mapped and is_purchase_noncash_account_name(name)):
             continue
-        # Purchase non-cash never belongs in cash-bridge buckets — even if a
-        # stale map pointed at vendor/payroll/commission. other_operating stays
-        # explicit. Bad debt stays Mapping-driven (exclude map), not auto-skip.
-        if is_purchase_noncash_account_name(name) and mapped in {
-            "",
-            "vendor",
-            "payroll",
-            "commission",
-            "interest",
-            "tax",
-        }:
-            continue
-        if mapped == "payroll":
-            payroll += value
-            continue
-        if mapped == "commission":
-            commission += value
-            continue
-        if mapped == "vendor":
-            vendor += value
-            continue
-        if mapped == "interest":
-            interest += value
-            continue
-        if mapped == "tax":
-            tax_expense += value
-            continue
-        if mapped == "other_operating":
-            # Customer-mapped classification only — never used as an auto plug.
-            other_operating += value
-            continue
-        if mapped == "revenue":
-            recognized += -value
-            continue
-        if kind == "revenue":
-            recognized += -value
-        elif "commission" in label:
-            commission += value
-        elif kind == "labor" or (kind == "cogs" and "labor" in label):
-            payroll += value
-        elif kind == "interest":
-            interest += value
-        elif kind == "taxes":
-            tax_expense += value
-        elif kind in {
-            "marketing expense",
-            "technology expense",
-            "g&a expense",
-            "sales expense",
-            "r&d expense",
-            "research and development",
-            "rd expense",
-        } or (kind == "cogs" and "labor" not in label):
-            vendor += value
-    return {
-        "recognized": recognized,
-        "payroll": payroll,
-        "commission": commission,
-        "vendor": vendor,
-        "tax": tax_expense if tax_expense > 0 else Decimal("0"),
-        "interest": interest,
-        "other_operating": other_operating,
-    }
+        if mapped == "revenue" or str(group or "").strip().lower() == "revenue":
+            recognized -= _dec(amount)
+    return recognized
 
 
 def bookings_and_movements(
@@ -554,17 +440,15 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
             or wrote
         )
 
-    accrual = _accrual_ledger_costs(db, org, period)
-    bridge_costs = _bridge_cash_outflows(db, organization_id, org, period, accrual=accrual)
+    recognized = _ledger_revenue(db, org, period)
     billings = _billings(db, org, period)
-    collected = _collections(db, org, period)
     prior_deferred = _prior_deferred(db, org, prior_period(period))
     deferred: dict[str, float] | None = None
-    if (billings is not None or accrual is not None) and not _customer_loaded(db, DR_TABLE, org, period):
+    if (billings is not None or recognized is not None) and not _customer_loaded(db, DR_TABLE, org, period):
         rolled_dr = rollup_deferred(
             prior_deferred if prior_deferred is not None else Decimal("0"),
             billings or Decimal("0"),
-            (accrual or {}).get("recognized", Decimal("0")),
+            recognized or Decimal("0"),
         )
         wrote = _write_summary(
             db,
@@ -584,139 +468,6 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
         deferred = {key: float(value) for key, value in rolled_dr.items()}
     elif _customer_loaded(db, DR_TABLE, org, period):
         deferred = _read_deferred(db, org, period)
-
-    if collected is not None and not _customer_loaded(db, COLLECTIONS_TABLE, org, period):
-        wrote = _write_summary(
-            db,
-            COLLECTIONS_TABLE,
-            org,
-            period,
-            {
-                "version": "Actual",
-                "cash_collections": money(collected),
-                "driver": "Compiled from invoices collected in this month",
-            },
-            f"{COMPILED_PREFIX}invoices:{period}",
-        ) or wrote
-
-    cash = None
-    nested = db.begin_nested()
-    try:
-        cash = _statement_cash(db, organization_id, period)
-        nested.commit()
-    except Exception:
-        logger.warning("cash statement was not read for %s", period)
-        nested.rollback()
-        cash = None
-    # The month's cash bridge is replaced. A saved row would keep the old ending cash.
-    if cash is not None and bridge_costs is not None:
-        collections = collected or Decimal("0")
-        beginning = _dec(cash.get("beginning_cash"))
-        ending = _dec(cash.get("ending_cash"))
-        capex = -_dec(cash.get("capital_expenditures"))
-        mapped_other = _dec(bridge_costs.get("other_operating"))
-        gap = unexplained_cash(
-            beginning,
-            ending,
-            collections,
-            bridge_costs["payroll"],
-            bridge_costs["commission"],
-            bridge_costs["vendor"],
-            bridge_costs["tax"],
-            bridge_costs["interest"],
-            capex,
-        )
-        # Customer-mapped other_operating only; never auto-plug the residual.
-        gap = (gap + mapped_other).quantize(CENT, rounding=ROUND_HALF_UP)
-        gaps = bridge_costs.get("data_gaps") or []
-        note = (
-            "Compiled from the GL cash spine (AP rollforward for vendor cash; "
-            "commission cash from the GL cash commissions-paid line). "
-        )
-        if gaps:
-            note += "Data gaps: " + "; ".join(gaps) + ". "
-        if gap:
-            note += (
-                f"bridge_check={money(gap)} is unexplained cash — "
-                "complete the GL/AP cash detail; do not plug Other operating."
-            )
-        else:
-            note += "Named GL cash lines foot to ending cash."
-        wrote = _write_summary(
-            db,
-            BRIDGE_TABLE,
-            org,
-            period,
-            {
-                "version": "Actual",
-                "beginning_cash": money(beginning),
-                "ending_cash": money(ending),
-                "cash_collections": money(collections),
-                "collections": money(collections),
-                "cash_collections_from_invoices": money(collections),
-                "payroll_cash_out": money(bridge_costs["payroll"]),
-                "commission_cash_out": money(bridge_costs["commission"]),
-                "vendor_cash_out_n30": money(bridge_costs["vendor"]),
-                "tax_cash_out": money(bridge_costs["tax"]),
-                "interest_cash_out": money(bridge_costs["interest"]),
-                "capex": money(capex),
-                "financing_to_maintain_cash_floor": "0.00",
-                "financing": "0.00",
-                "other_operating_cash_out": money(mapped_other),
-                "bridge_check": money(gap),
-                "notes": note,
-            },
-            f"{COMPILED_PREFIX}gl:{period}",
-            replace_existing=True,
-        ) or wrote
-
-    if cash is not None and bridge_costs is None:
-        # No GL/cash-true spine at all — still write a residual so Tie-out names the gap.
-        beginning = _dec(cash.get("beginning_cash"))
-        ending = _dec(cash.get("ending_cash"))
-        collections = collected or Decimal("0")
-        capex = -_dec(cash.get("capital_expenditures"))
-        gap = unexplained_cash(
-            beginning,
-            ending,
-            collections,
-            Decimal("0"),
-            Decimal("0"),
-            Decimal("0"),
-            Decimal("0"),
-            Decimal("0"),
-            capex,
-        )
-        wrote = _write_summary(
-            db,
-            BRIDGE_TABLE,
-            org,
-            period,
-            {
-                "version": "Actual",
-                "beginning_cash": money(beginning),
-                "ending_cash": money(ending),
-                "cash_collections": money(collections),
-                "collections": money(collections),
-                "cash_collections_from_invoices": money(collections),
-                "payroll_cash_out": "0.00",
-                "commission_cash_out": "0.00",
-                "vendor_cash_out_n30": "0.00",
-                "tax_cash_out": "0.00",
-                "interest_cash_out": "0.00",
-                "capex": money(capex),
-                "financing_to_maintain_cash_floor": "0.00",
-                "other_operating_cash_out": "0.00",
-                "bridge_check": money(gap),
-                "notes": (
-                    "Cash bridge not compiled from a complete GL cash spine. "
-                    "Load tied-out GL detail (AP balances and cash activity) for this close; "
-                    "do not plug Other operating."
-                ),
-            },
-            f"{COMPILED_PREFIX}gl-incomplete:{period}",
-            replace_existing=True,
-        ) or wrote
 
     wrote = _compile_pipeline_waterfall(db, org, period) or wrote
 
@@ -1181,31 +932,6 @@ def _billings(db: Session, org: str, period: str) -> Decimal | None:
     return _dec(found[0])
 
 
-def _collections(db: Session, org: str, period: str) -> Decimal | None:
-    if not table_exists(db, "actual_invoice_billing_schedule"):
-        return None
-    found = db.execute(
-        text(
-            """
-            select coalesce(sum(cast(billings as numeric)), 0), count(*)
-            from actual_invoice_billing_schedule
-            where organization_id = :org
-              and left(cast(collection_period as text), 7) = :period
-            """
-        ),
-        {"org": org, "period": period},
-    ).first()
-    if found is None:
-        return None
-    present = db.execute(
-        text("select 1 from actual_invoice_billing_schedule where organization_id = :org limit 1"),
-        {"org": org},
-    ).first()
-    if present is None:
-        return None
-    return _dec(found[0])
-
-
 def _prior_deferred(db: Session, org: str, period: str) -> Decimal | None:
     if not table_exists(db, DR_TABLE):
         return None
@@ -1225,122 +951,7 @@ def _prior_deferred(db: Session, org: str, period: str) -> Decimal | None:
     return _dec(found[0])
 
 
-def _bridge_cash_outflows(
-    db: Session,
-    organization_id: uuid.UUID,
-    org: str,
-    period: str,
-    *,
-    accrual: dict[str, Decimal] | None = None,
-) -> dict[str, Any] | None:
-    """Cash outflows for the operating bridge from a tied GL / cash-true spine.
-
-    Never uses accrual P&L as a silent stand-in for cash:
-    - payroll / commission: cash-true registers only (else 0 + data_gap)
-    - vendor: AP rollforward (purchases − ΔAP) when GL balances exist; else
-      vendor payment / paid-bill files that should tie to the GL; else 0 + gap
-    - tax / interest / other_operating: customer-mapped GL classifications only
-      (not an auto plug for unexplained cash)
-    """
-    if accrual is None:
-        accrual = _accrual_ledger_costs(db, org, period)
-
-    gaps: list[str] = []
-    payroll = _sum_period_amount(
-        db, "actual_payroll_register", org, period, "total_payroll_cost"
-    )
-    if payroll is None:
-        gaps.append("payroll register missing for period")
-        payroll = Decimal("0")
-
-    commission = _gl_commission_cash_paid(db, organization_id, period)
-    if commission is None:
-        gaps.append("GL cash commissions paid missing for period")
-        commission = Decimal("0")
-
-    vendor: Decimal | None = None
-    beg_ap, end_ap = _gl_ap_balances(db, organization_id, period)
-    purchases = accrual.get("vendor") if accrual is not None else None
-    if beg_ap is not None and end_ap is not None and purchases is not None:
-        # AP identity: beginning + purchases − payments = ending
-        # → payments = purchases − (ending − beginning)
-        vendor = (purchases - (end_ap - beg_ap)).quantize(CENT, rounding=ROUND_HALF_UP)
-    else:
-        paid = _vendor_cash_paid(db, org, period)
-        if paid is not None:
-            vendor = paid
-            gaps.append(
-                "vendor cash from payment files (GL AP rollforward incomplete)"
-            )
-        else:
-            vendor = Decimal("0")
-            missing: list[str] = []
-            if beg_ap is None or end_ap is None:
-                missing.append("AP balances")
-            if purchases is None:
-                missing.append("GL vendor purchases")
-            gaps.append(
-                "vendor cash unavailable ("
-                + (", ".join(missing) if missing else "no AP rollforward or payment files")
-                + ")"
-            )
-
-    tax = (accrual or {}).get("tax", Decimal("0"))
-    interest = (accrual or {}).get("interest", Decimal("0"))
-    other_operating = (accrual or {}).get("other_operating", Decimal("0"))
-
-    if (
-        accrual is None
-        and payroll == 0
-        and commission == 0
-        and vendor == 0
-        and beg_ap is None
-    ):
-        return None
-
-    return {
-        "recognized": (accrual or {}).get("recognized", Decimal("0")),
-        "payroll": payroll,
-        "commission": commission,
-        "vendor": vendor,
-        "tax": tax,
-        "interest": interest,
-        "other_operating": other_operating,
-        "data_gaps": gaps,
-    }
-
-
-def _gl_ap_balances(
-    db: Session, organization_id: uuid.UUID, period: str
-) -> tuple[Decimal | None, Decimal | None]:
-    """Beginning and ending accounts payable from the GL balance sheet builder."""
-    try:
-        from app.services.reporting.gl_balance_sheet import (
-            gl_balance_sheet_and_cash_flow_by_period,
-        )
-
-        balance, _cash_flow = gl_balance_sheet_and_cash_flow_by_period(
-            db, organization_id, "actual"
-        )
-    except Exception:
-        logger.warning("GL AP balances were not read for %s", period)
-        return None, None
-    end_row = balance.get(period) or {}
-    beg_row = balance.get(prior_period(period)) or {}
-    end_ap = end_row.get("accounts_payable")
-    beg_ap = beg_row.get("accounts_payable")
-    if end_ap is None or beg_ap is None:
-        return (
-            None if beg_ap is None else _dec(beg_ap).quantize(CENT, rounding=ROUND_HALF_UP),
-            None if end_ap is None else _dec(end_ap).quantize(CENT, rounding=ROUND_HALF_UP),
-        )
-    return (
-        _dec(beg_ap).quantize(CENT, rounding=ROUND_HALF_UP),
-        _dec(end_ap).quantize(CENT, rounding=ROUND_HALF_UP),
-    )
-
-
-def _accrual_ledger_costs(db: Session, org: str, period: str) -> dict[str, Decimal] | None:
+def _ledger_revenue(db: Session, org: str, period: str) -> Decimal | None:
     if not table_exists(db, "gl_actuals"):
         return None
     rows = db.execute(
@@ -1368,142 +979,11 @@ def _accrual_ledger_costs(db: Session, org: str, period: str) -> dict[str, Decim
     except ValueError:
         org_id = None
     maps = load_account_maps(db, org_id) if org_id is not None else {}
-    return cash_costs(
+    return recognized_revenue(
         [(str(group), str(name), amount) for _acct, group, name, amount in rows],
         account_maps=maps,
         account_numbers=[str(acct) for acct, _group, _name, _amount in rows],
     )
-
-
-def _sum_period_amount(
-    db: Session, table: str, org: str, period: str, amount_col: str
-) -> Decimal | None:
-    if not table_exists(db, table):
-        return None
-    columns = {
-        str(name)
-        for (name,) in db.execute(
-            text(
-                """
-                select column_name from information_schema.columns
-                where table_schema = 'public' and table_name = :table
-                """
-            ),
-            {"table": table},
-        ).all()
-    }
-    if amount_col not in columns or "period" not in columns:
-        return None
-    found = db.execute(
-        text(
-            f"""
-            select coalesce(sum(cast({amount_col} as numeric)), 0), count(*)
-            from "{table}"
-            where organization_id = :org and left(cast(period as text), 7) = :period
-            """
-        ),
-        {"org": org, "period": period},
-    ).first()
-    if found is None or int(found[1] or 0) == 0:
-        return None
-    return _dec(found[0])
-
-
-def _gl_commission_cash_paid(db: Session, organization_id: uuid.UUID, period: str) -> Decimal | None:
-    """Cash paid for commissions from the GL cash account. None when that line is absent."""
-    if not table_exists(db, "gl_actuals"):
-        return None
-    rows = db.execute(
-        text(
-            """
-            select amount, notes, account_name
-            from gl_actuals
-            where organization_id = :org
-              and lower(version) = 'actual'
-              and account_number = '1000'
-              and left(cast(period as text), 7) = :period
-            """
-        ),
-        {"org": str(organization_id), "period": period[:7]},
-    ).mappings().all()
-    matched = [
-        _dec(row.get("amount"))
-        for row in rows
-        if "commission" in f"{row.get('notes') or ''} {row.get('account_name') or ''}".lower()
-    ]
-    if not matched:
-        return None
-    return abs(sum(matched, Decimal("0")))
-
-
-def _vendor_cash_paid(db: Session, org: str, period: str) -> Decimal | None:
-    """Vendor cash paid in the month from payment files or paid bills."""
-    if table_exists(db, "actual_vendor_payments"):
-        columns = {
-            str(name)
-            for (name,) in db.execute(
-                text(
-                    """
-                    select column_name from information_schema.columns
-                    where table_schema = 'public' and table_name = 'actual_vendor_payments'
-                    """
-                )
-            ).all()
-        }
-        date_col = "payment_date" if "payment_date" in columns else ("period" if "period" in columns else None)
-        if date_col and "amount" in columns:
-            found = db.execute(
-                text(
-                    f"""
-                    select coalesce(sum(cast(amount as numeric)), 0), count(*)
-                    from actual_vendor_payments
-                    where organization_id = :org
-                      and left(cast({date_col} as text), 7) = :period
-                    """
-                ),
-                {"org": org, "period": period},
-            ).first()
-            if found is not None and int(found[1] or 0) > 0:
-                return _dec(found[0])
-    if table_exists(db, "actual_vendor_bills"):
-        columns = {
-            str(name)
-            for (name,) in db.execute(
-                text(
-                    """
-                    select column_name from information_schema.columns
-                    where table_schema = 'public' and table_name = 'actual_vendor_bills'
-                    """
-                )
-            ).all()
-        }
-        paid_col = "paid_date" if "paid_date" in columns else None
-        amount_col = "amount" if "amount" in columns else ("bill_total" if "bill_total" in columns else None)
-        if paid_col and amount_col:
-            found = db.execute(
-                text(
-                    f"""
-                    select coalesce(sum(cast({amount_col} as numeric)), 0), count(*)
-                    from actual_vendor_bills
-                    where organization_id = :org
-                      and left(cast({paid_col} as text), 7) = :period
-                    """
-                ),
-                {"org": org, "period": period},
-            ).first()
-            if found is not None and int(found[1] or 0) > 0:
-                return _dec(found[0])
-    return None
-
-
-def _statement_cash(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, Any] | None:
-    from app.services.reporting.gl_balance_sheet import gl_balance_sheet_and_cash_flow_by_period
-
-    _, cash_flow = gl_balance_sheet_and_cash_flow_by_period(db, organization_id, "actual")
-    row = cash_flow.get(period)
-    if not row or row.get("ending_cash") is None:
-        return None
-    return row
 
 
 def _customer_loaded(db: Session, table: str, org: str, period: str) -> bool:
@@ -1568,10 +1048,10 @@ def bookings_status_by_period(
     db: Session, organization_id: uuid.UUID, periods: list[str]
 ) -> dict[str, float]:
     """Read last compiled bookings from insight-pack meta (written by Table Update)."""
-    from app.services.warehouse.close_insight_packs import load_insight_packs_by_period
+    from app.services.warehouse.close_insight_packs import stored_packs_by_period
 
     out: dict[str, float] = {}
-    packs = load_insight_packs_by_period(db, organization_id, periods)
+    packs = stored_packs_by_period(db, organization_id, periods)
     for period, pack in packs.items():
         meta = pack.get("meta") if isinstance(pack, dict) else None
         if not isinstance(meta, dict):

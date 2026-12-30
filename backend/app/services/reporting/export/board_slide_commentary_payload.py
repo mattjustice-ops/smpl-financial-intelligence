@@ -6,7 +6,7 @@ import calendar
 from decimal import Decimal
 from typing import Any
 
-from app.services.company_profile import company_name
+from app.services.company_profile import company_name, profile_cash_floor
 from app.services.reporting.export.board_chart_service import _wf
 from app.services.reporting.export.board_metrics_snapshot import build_metrics_snapshot
 from app.services.reporting.export.board_period_ytd import (
@@ -379,13 +379,6 @@ def _metrics_pl(bundle: ReportingBundle, m, as_of: str) -> dict[str, str]:
     }
 
 
-def _loaded_cash_floor(bundle: ReportingBundle, as_of: str) -> Decimal | None:
-    floor = _wf(bundle, "cash_flow", "cash_floor", as_of, "Actual") or _wf(
-        bundle, "cash_flow", "cash_floor", as_of, "Forecast"
-    )
-    return floor or None
-
-
 def _cash_floor_fields(bundle: ReportingBundle, as_of: str, cash_actual: Decimal | None) -> dict[str, str]:
     """Publish the floor and headroom on every slide whose bullets discuss cash.
 
@@ -393,8 +386,8 @@ def _cash_floor_fields(bundle: ReportingBundle, as_of: str, cash_actual: Decimal
     same accurate liquidity sentence verified there and was deleted on the summary
     slides for quoting figures that slide never published.
     """
-    floor = _loaded_cash_floor(bundle, as_of)
-    if floor is None:
+    floor = profile_cash_floor(bundle.company_profile)
+    if not floor:
         return {"cash_floor": "n/a"}
     if cash_actual is None:
         return {"cash_floor": fmt_deck_money(floor)}

@@ -282,3 +282,25 @@ def test_event_labels_map_opportunity_words() -> None:
 def test_money_helpers_round_half_up() -> None:
     assert grain_money(Decimal("1.005")) == "1.01"
     assert money(Decimal("10")) == 10.0
+
+
+def test_stored_commentary_cash_is_replaced_by_the_gl_walk(monkeypatch) -> None:
+    """A month stored before the GL walk must not keep its old collections or cash gap."""
+    from app.services.warehouse import close_insight_packs as packs_mod
+
+    old = {"billings_cash": {"billings_by_cadence": {"annual": 5.0}, "collections": 11728852.36, "bridge_check": -710821.94}}
+    monkeypatch.setattr(packs_mod, "_stored_packs", lambda _db, _org, period: old if period != "2026-07" else None)
+    monkeypatch.setattr(
+        packs_mod,
+        "_gl_cash_by_period",
+        lambda *_a: {"2026-05": {"beginning_cash": 100.0, "collections": 50.0, "ending_cash": 150.0}},
+    )
+    monkeypatch.setattr("app.services.reporting.cash_walk_gl.walk_gap", lambda _walk: 0.0)
+    out = packs_mod.load_insight_packs_by_period(None, None, ["2026-05", "2026-06", "2026-07"])
+    assert out["2026-05"]["billings_cash"]["collections"] == 50.0
+    assert out["2026-05"]["billings_cash"]["bridge_check"] == 0.0
+    assert out["2026-05"]["billings_cash"]["billings_by_cadence"] == {"annual": 5.0}
+    assert out["2026-06"]["billings_cash"]["collections"] is None
+    assert out["2026-06"]["billings_cash"]["bridge_check"] is None
+    assert "2026-07" not in out
+    assert packs_mod.load_insight_packs(None, None, "2026-05")["billings_cash"]["collections"] == 50.0

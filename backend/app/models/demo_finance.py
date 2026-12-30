@@ -645,32 +645,6 @@ class ForecastDeferredRevenueWaterfall(OrganizationRefMixin, TimestampMixinDemo,
     ending_deferred_revenue: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
 
 
-class ForecastOperatingCashFlowBridge(OrganizationRefMixin, TimestampMixinDemo, Base):
-    __tablename__ = "forecast_operating_cash_flow_bridge"
-    __table_args__ = (
-        PrimaryKeyConstraint(
-            "organization_id",
-            "scenario_name",
-            "period",
-            name="pk_forecast_operating_cash_flow_bridge",
-        ),
-        ForeignKeyConstraint(["organization_id"], ["organizations.id"], ondelete="CASCADE"),
-    )
-
-    scenario_name: Mapped[str] = mapped_column(String(128), nullable=False, default="Forecast")
-    period: Mapped[date] = mapped_column(Date, nullable=False)
-    net_income: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
-    depreciation_and_amortization: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
-    stock_based_compensation: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
-    noncash_items: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
-    change_in_accounts_receivable: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
-    change_in_deferred_revenue: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
-    change_in_accounts_payable: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
-    change_in_prepaids: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
-    change_in_other_working_capital: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
-    net_cash_from_operating_activities: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
-
-
 class MrrWaterfall(OrganizationRefMixin, TimestampMixinDemo, Base):
     __tablename__ = "mrr_waterfall"
     __table_args__ = (

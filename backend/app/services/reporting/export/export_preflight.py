@@ -106,7 +106,7 @@ def _cash_bridge_identity(
         validation_name="export_preflight_cash_bridge_identity",
         expected_value=expected,
         actual_value=ending,
-        source_tables_used=["cash_flow_bridge", "balance_sheet", "export_preflight"],
+        source_tables_used=["gl_actuals", "balance_sheet", "export_preflight"],
         tolerance=TOLERANCE,
     )
 

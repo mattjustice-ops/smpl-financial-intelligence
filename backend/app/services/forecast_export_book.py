@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.demo_csv.loader import RETIRED_CASH_TABLES
 from app.services.forecast_version_service import resolve_reporting_forecast_version_id
 
 _NAME = re.compile(r"^forecast_[a-z0-9_]+$")
@@ -30,7 +31,6 @@ ENGINE_OWNED = frozenset(
         "forecast_cash_flow_statement",
         "forecast_balance_sheet",
         "forecast_bookings_summary",
-        "forecast_cash_flow_bridge",
         "forecast_headcount_plan_upload",
         "forecast_open_requisitions",
         "forecast_marketing_pipeline",
@@ -61,7 +61,7 @@ _OMIT_COLUMNS = frozenset({"created_at", "updated_at"})
 def is_export_table(name: str) -> bool:
     if not _NAME.match(name or ""):
         return False
-    if name in ENGINE_OWNED or name in _SKIP_EXACT:
+    if name in ENGINE_OWNED or name in _SKIP_EXACT or name in RETIRED_CASH_TABLES:
         return False
     if "validation" in name:
         return False

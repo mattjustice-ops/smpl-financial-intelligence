@@ -78,10 +78,15 @@ def build_and_store_insight_packs(
         "schema_version": 1,
     }
     _store_packs(db, org, period, packs)
-    return packs
+    return _with_gl_cash(packs, _gl_cash_by_period(db, organization_id).get(period[:7]))
 
 
 def load_insight_packs(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, Any] | None:
+    """One month's stored pack, with cash read from the GL walk."""
+    return load_insight_packs_by_period(db, organization_id, [period]).get(period)
+
+
+def _stored_packs(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, Any] | None:
     if not table_exists(db, FACTS_TABLE):
         return None
     found = db.execute(
@@ -107,15 +112,23 @@ def load_insight_packs(db: Session, organization_id: uuid.UUID, period: str) -> 
         return None
 
 
+def stored_packs_by_period(
+    db: Session, organization_id: uuid.UUID, periods: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Packs as Table Update stored them. They hold no cash."""
+    found = {period: _stored_packs(db, organization_id, period) for period in periods}
+    return {period: packs for period, packs in found.items() if packs}
+
+
 def load_insight_packs_by_period(
     db: Session, organization_id: uuid.UUID, periods: list[str]
 ) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
-    for period in periods:
-        packs = load_insight_packs(db, organization_id, period)
-        if packs:
-            out[period] = packs
-    return out
+    """Stored packs with each month's cash read from the GL walk."""
+    out = stored_packs_by_period(db, organization_id, periods)
+    if not out:
+        return out
+    walk = _gl_cash_by_period(db, organization_id)
+    return {period: _with_gl_cash(packs, walk.get(period[:7])) for period, packs in out.items()}
 
 
 def _store_packs(db: Session, org: str, period: str, packs: dict[str, Any]) -> bool:
@@ -269,35 +282,29 @@ def _billings_cash(db: Session, org: str, period: str) -> dict[str, Any]:
             )
             by_driver[label] = float(by_driver.get(label, 0) + float(tot or 0))
 
-    collections = None
-    if table_exists(db, "actual_cash_collections"):
-        found = db.execute(
-            text(
-                """
-                select cash_collections
-                from actual_cash_collections
-                where organization_id = :org and left(cast(period as text), 7) = :period
-                limit 1
-                """
-            ),
-            {"org": org, "period": period},
-        ).first()
-        if found:
-            collections = money(_dec(found[0]))
+    return {"billings_by_cadence": by_driver, "next_bill_dates": []}
 
-    from app.services.warehouse.cash_bridge_residual import read_bridge_residual
 
-    gap = read_bridge_residual(db, uuid.UUID(str(org)), period) if table_exists(db, "gl_actuals") else None
-    bridge_check = None if gap is None else money(gap)
-    bridge_note = "Cash walk from the GL. Ending cash less the walk lines." if gap is not None else None
+def _gl_cash_by_period(db: Session, organization_id: uuid.UUID) -> dict[str, dict[str, float]]:
+    if not table_exists(db, "gl_actuals"):
+        return {}
+    from app.services.reporting.cash_walk_gl import gl_cash_walk
 
-    return {
-        "billings_by_cadence": by_driver,
-        "collections": collections,
-        "bridge_check": bridge_check,
-        "bridge_note": bridge_note,
-        "next_bill_dates": [],
+    return gl_cash_walk(db, organization_id, "actual")
+
+
+def _with_gl_cash(packs: dict[str, Any], walk: dict[str, float] | None) -> dict[str, Any]:
+    """Put the month's GL cash walk on the pack. Cash is never stored with the pack."""
+    from app.services.reporting.cash_walk_gl import walk_gap
+
+    gap = walk_gap(walk) if walk else None
+    cash = {
+        **(packs.get("billings_cash") or {}),
+        "collections": money(_dec(walk["collections"])) if walk else None,
+        "bridge_check": None if gap is None else money(_dec(gap)),
+        "bridge_note": None if gap is None else "Cash walk from the GL. Ending cash less the walk lines.",
     }
+    return {**packs, "billings_cash": cash}
 
 
 def _forecast_miss(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, Any]:

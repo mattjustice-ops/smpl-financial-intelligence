@@ -138,9 +138,10 @@ def test_walk_uses_statement_cash_and_its_months(monkeypatch: pytest.MonkeyPatch
     assert (walk["2026-09"]["beginning_cash"], walk["2026-09"]["ending_cash"]) == (10.0, 451.0)
 
 
-def test_board_payload_reads_the_walk_and_only_the_floor_from_the_stored_table(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_board_payload_reads_the_walk_and_the_company_cash_floor(monkeypatch: pytest.MonkeyPatch) -> None:
     from uuid import uuid4
 
+    from app.services import company_profile
     from app.services.reporting import three_statement_payload as payload
 
     row = {"beginning_cash": 1.0, "commission": 350897.69, "ending_cash": 2.0}
@@ -148,12 +149,28 @@ def test_board_payload_reads_the_walk_and_only_the_floor_from_the_stored_table(m
         walk_mod, "gl_cash_walk",
         lambda _db, _org, prefix: {"2026-09": dict(row)} if prefix == "actual" else {"2026-10": dict(row)},
     )
-    monkeypatch.setattr(
-        payload, "_read_statement_table",
-        lambda _db, _org, table: [{"period": "2026-10", "commission_cash_out": "188999.94", "cash_floor": "10000000"}],
-    )
-    out = payload.build_cash_bridge_data(None, uuid4(), start_period="2026-01", end_period="2026-12")
-    assert out["Actual"]["2026-09"]["commission"] == 350897.69
-    assert out["Forecast"]["2026-10"]["commission"] == 350897.69
-    assert out["Forecast"]["2026-10"]["cash_floor"] == 10000000
-    assert "cash_floor" not in out["Actual"]["2026-09"]
+    build = lambda: payload.build_cash_bridge_data(None, uuid4(), start_period="2026-01", end_period="2026-12")
+    monkeypatch.setattr(company_profile, "company_cash_floor", lambda *_a: 10000000.0)
+    out = build()
+    assert out["Actual"]["2026-09"] == {**row, "cash_floor": 10000000.0}
+    assert out["Forecast"]["2026-10"] == {**row, "cash_floor": 10000000.0}
+    monkeypatch.setattr(company_profile, "company_cash_floor", lambda *_a: None)
+    assert "cash_floor" not in build()["Forecast"]["2026-10"]
+
+
+def test_an_old_cash_file_is_refused_and_an_old_copy_is_not_exported_or_loaded() -> None:
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services.demo_csv import loader
+    from app.services.forecast_export_book import is_export_table
+    from app.services.forecast_version_service import stored_forecast_tables
+
+    for name in ("Actual_cash_flow_bridge.csv", "Budget_cash_flow_bridge.csv", "Forecast_cash_flow_bridge.csv", "Actual_cash_collections.csv"):
+        result = loader.load_demo_csv_core(None, uuid4(), b"period,collections\n2026-10,5\n", filename=name)
+        assert result.rows_upserted == 0
+        assert result.header_error["message"] == loader.RETIRED_CASH_FILE_MESSAGE
+    version = SimpleNamespace(levers=None, results={"tables": {"forecast_cash_flow_bridge": [{"period": "2026-10"}], "forecast_gl_detail": [{"period": "2026-10"}]}})
+    assert list(stored_forecast_tables(version)) == ["forecast_gl_detail"]
+    assert not is_export_table("forecast_cash_flow_bridge")
+    assert not loader.RETIRED_CASH_TABLES & {*loader.PROMOTABLE_FORECAST_TABLES, *loader.PROMOTABLE_BUDGET_TABLES}

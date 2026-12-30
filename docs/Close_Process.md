@@ -92,7 +92,7 @@ Minimum datasets for a full close package:
 |----------|---------|---------------------|
 | P0 | GL actuals | `gl_actuals`, `actual_income_statement` |
 | P0 | MRR waterfall | `mrr_waterfall` / `actual_mrr_waterfall` |
-| P0 | Cash bridge | `actual_operating_cash_flow_bridge` |
+| P0 | Cash walk | Read from `gl_actuals`. No file to load |
 | P0 | Balance sheet | `actual_balance_sheet` |
 | P0 | Deferred revenue waterfall | `actual_deferred_revenue_waterfall` |
 | P1 | Pipeline waterfall | `actual_pipeline_waterfall` |

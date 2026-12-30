@@ -1975,7 +1975,7 @@ export function CashFlowWaterfallTable({
             <div style={tieCheck.status === "pass" ? successBox : warningBox}>
               {tieCheck.status === "pass"
                 ? "Detail lines tie to the waterfall cell."
-                : "Detail line sum differs from the bridge cell — bridge totals come from cash_flow_bridge CSV; GL lines are indicative composition."}
+                : "The detail lines do not add to this cell."}
             </div>
           )}
           {drilldown && drilldown.message && (

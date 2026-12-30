@@ -4,7 +4,7 @@
  *    forecast ending heads; the Forecast's close-month plan heads vs the loaded close total.
  *  - sm_tie: GTM program spend = what posts to the Marketing P&L channel lines, and that sits inside
  *    income-statement S&M. No implied S&M from a prior-year share.
- *  - cash_floor: the Budget floor is the loaded cash flow bridge `cash_floor`; none loaded is flagged.
+ *  - cash_floor: the floor is the company's own setting; none set is flagged.
  *  - grr_floor: plan average GRR vs the prior year's measured average (worst months as context), not a policy band.
  *  - bench: checked only against a loaded bench-cover target.
  *  - packet Monte Carlo: levers move loaded packet fields through identities; residual noise is the
@@ -138,7 +138,7 @@ check('latest Budget bridge row wins', floorCtx(bridge) === 10e6, String(floorCt
 check('Forecast bridge used when no Budget floor', floorCtx({ Forecast: bridge.Forecast }) === 8e6);
 check('no bridge floor → null, not filled', floorCtx({}) === null);
 const noFloor = byId({ ...healthy(), cashFloor: null });
-check('no floor is flagged, never passed', noFloor.cash_floor.severity === 'medium' && /No cash floor loaded/.test(noFloor.cash_floor.title)
+check('no floor is flagged, never passed', noFloor.cash_floor.severity === 'medium' && /No cash floor set/.test(noFloor.cash_floor.title)
   && noFloor.cash_path === undefined);
 check('floor breach past the hard-breach share (risk policy) is high', byId({ ...healthy(), endCash: 8e6, minCash: 7e6 }).cash_floor.severity === 'high');
 check('floor breach inside the hard-breach share is medium', byId({ ...healthy(), endCash: 9e6, minCash: 7e6 }).cash_floor.severity === 'medium');

@@ -668,10 +668,12 @@ def build_cash_bridge_data(
 ) -> dict[str, dict[str, dict[str, float | None]]]:
     """Cash walk by scenario and period, from the same GL the statements read.
 
-    Only the cash floor comes from the stored bridge tables. It is a plan limit, not a cash line.
+    The cash floor is the company's own setting (``company_profile``). It is a limit, not a cash line.
     """
+    from app.services.company_profile import company_cash_floor
     from app.services.reporting.cash_walk_gl import gl_cash_walk
 
+    floor = company_cash_floor(db, organization_id)
     allowed = set(period_range(start_period, end_period))
     # Actual keeps the prior year so a year-to-date comparison can sum both windows.
     # Budget and forecast stay on the fiscal year.
@@ -684,24 +686,12 @@ def build_cash_bridge_data(
             for period, row in gl_cash_walk(db, organization_id, prefix).items()
             if period in period_ok
         }
-        if scenario != "Actual":
-            for period, floor in _loaded_cash_floor(db, organization_id, prefix).items():
-                if period in by_period:
-                    by_period[period]["cash_floor"] = floor
+        if floor is not None:
+            for row in by_period.values():
+                row["cash_floor"] = floor
         if by_period:
             scenarios[scenario] = by_period
     return scenarios
-
-
-def _loaded_cash_floor(db: Session, organization_id: uuid.UUID, prefix: str) -> dict[str, float]:
-    """The minimum cash balance the plan was loaded with, by month."""
-    out: dict[str, float] = {}
-    for raw in _read_statement_table(db, organization_id, f"{prefix}_cash_flow_bridge"):
-        period = raw.get("period") or raw.get("posting_period")
-        floor = _row_field_value(raw, "cash_floor")
-        if period and floor is not None:
-            out[to_period(str(period))] = floor
-    return out
 
 
 def build_unified_outlook_payload(

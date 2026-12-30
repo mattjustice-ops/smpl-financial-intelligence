@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from app.services.company_profile import profile_cash_floor
 from app.services.board_package.package import fmt_money, fmt_pct
 from app.services.board_package.schemas import ChartSpec, KpiCard, TableSpec
 from app.services.mrr.bucket_columns import CUSTOMER_SUCCESS_BEGINNING
@@ -435,7 +436,6 @@ def cash_forecast_line_chart(bundle: ReportingBundle) -> ChartSpec | None:
     year = int(as_of[:4])
     periods: list[str] = []
     cash_vals: list[float] = []
-    floor_vals: list[float] = []
     for m in range(1, 13):
         p = f"{year:04d}-{m:02d}"
         if p > as_of and bundle.scenario != "Forecast":
@@ -445,14 +445,12 @@ def cash_forecast_line_chart(bundle: ReportingBundle) -> ChartSpec | None:
             continue
         periods.append(p[5:7] + "/" + p[2:4])
         cash_vals.append(v)
-        floor_vals.append(
-            float(_wf(bundle, "cash_flow", "cash_floor", p, "Actual") or _wf(bundle, "cash_flow", "cash_floor", p, "Forecast"))
-        )
     if len(periods) < 2:
         return cash_operating_chart(bundle)
     series = {"Ending Cash": cash_vals}
-    if all(floor_vals):
-        series["Cash Floor"] = floor_vals
+    floor = profile_cash_floor(bundle.company_profile)
+    if floor:
+        series["Cash Floor"] = [float(floor)] * len(cash_vals)
     return ChartSpec(
         chart_type="line",
         title="Cash vs Liquidity Floor" if "Cash Floor" in series else "Ending Cash",
