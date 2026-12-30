@@ -220,10 +220,52 @@ check("opening a draft does not keep the previous draft's edits",
   html.includes("fcImplFeeEdits = {}") &&
   html.includes("fcSalesReqState = null") &&
   html.includes("window._fcPlanBeforeScreen = fcCapturePlanState()"));
-check("a shown draft starts from its saved statements, not the last plan overlay",
-  html.includes("function fcPlanSeedDelta(") &&
-  html.includes("d.sm-(planSeed.sm||0)") &&
-  html.includes("fcPinPlanSeed()"));
+check("every version is generated from the ledger and its own saved inputs, counted once",
+  html.includes("function fcLedgerIncome(") &&
+  html.includes("function fcApplyInUseInputs(") &&
+  html.includes("function fcPinSavedHireBase(") &&
+  !html.includes("fcPlanSeedDelta") &&
+  !html.includes("fcPinPlanSeed"));
+check("the headcount comparison uses the same calendar on both sides",
+  html.includes("holidays: saved.holidays, holidayRows: saved.holidayRows"));
+check("account rows carry the expense type",
+  html.includes("expense_type: more.expense_type || ''") &&
+  html.includes("account_number: row.account_number, expense_type: row.expense_type,"));
+check("a save that does not add up stops",
+  html.includes("const problems=fcForecastSaveProblems(engineTables);") &&
+  html.indexOf("fcForecastSaveProblems(engineTables)") < html.lastIndexOf("/api/v1/forecast/versions/draft?"));
+
+const monthDetail = [
+  ["revenue", "Revenue", "4000", "Subscription Revenue", "Revenue", 300],
+  ["cogs", "Support", "5010", "Customer Support Labor COGS", "Labor", 60],
+  ["sm", "Marketing", "6300", "Paid Search", "Marketing Programs", 40],
+  ["bs", "", "1000", "Cash", "Cash", 200],
+].map(([line_type, department, account_number, account_name, expense_type, forecast_amount]) => ({
+  period: "2026-10", line_type, department, account_number, account_name, expense_type, forecast_amount,
+  account_group: "x", statement: line_type === "bs" ? "Balance Sheet" : "Income Statement",
+}));
+const monthTables = detail => ({
+  forecast_income_statement: [{ period: "2026-10", revenue: 300, cost_of_revenue: 60, sales_and_marketing: 40, net_income: 200 }],
+  forecast_cash_flow_statement: [{ period: "2026-10", ending_cash: 200 }],
+  forecast_balance_sheet: [{ period: "2026-10", cash: 200, total_assets: 200, total_liabilities_and_equity: 200 }],
+  forecast_gl_detail: detail,
+});
+vm.runInContext(`
+var FC_P = ["2026-10"];
+var MO12 = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+${extract(html, "fcForecastSaveProblems")}
+${extract(html, "fcSpreadOver")}
+this.fcForecastSaveProblems = fcForecastSaveProblems;
+this.fcSpreadOver = fcSpreadOver;
+`, sandbox);
+check("a month that adds up has nothing to report", sandbox.fcForecastSaveProblems(monthTables(monthDetail)).length === 0);
+const short = sandbox.fcForecastSaveProblems(monthTables(monthDetail.map(r => r.line_type === "sm" ? { ...r, forecast_amount: 30 } : r)));
+check("a short account names its line", short.some(t => t.includes("Oct 2026 Sales & Marketing: accounts are $10 below")));
+const blank = sandbox.fcForecastSaveProblems(monthTables(monthDetail.map(r => r.line_type === "sm" ? { ...r, expense_type: "" } : r)));
+check("a blank expense type names its account", blank.length === 1 && blank[0].includes("Marketing Paid Search: no expense type"));
+const spread = [{ amount: 75 }, { amount: 25 }];
+check("a change to a whole line lands on its accounts by size",
+  sandbox.fcSpreadOver(spread, 20) && spread[0]._add === 15 && spread[1]._add === 5 && !sandbox.fcSpreadOver([], 20));
 check("showing a draft reads that version's saved levers",
   html.includes("packet.levers"));
 const exportRoute = readFileSync(path.join(root, "../backend/app/api/forecast_version_routes.py"), "utf8");
