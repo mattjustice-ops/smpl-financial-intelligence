@@ -1044,17 +1044,30 @@ body {
 }
 
 .engine-nav__mark {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 16px 16px 8px;
-  font-size: 13px;
-  letter-spacing: 0.08em;
   color: var(--text);
 }
 
+.engine-nav__mark img {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.engine-nav__mark span:not(.engine-nav__sr) {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
 .engine-nav--icons .engine-nav__mark {
+  justify-content: center;
   padding: 16px 0 8px;
-  text-align: center;
-  font-size: 11px;
-  letter-spacing: 0.04em;
 }
 
 .engine-nav__list {

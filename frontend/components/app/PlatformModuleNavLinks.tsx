@@ -162,7 +162,10 @@ export function PlatformModuleNavLinks() {
 
   return (
     <aside className={`engine-nav${labeled ? "" : " engine-nav--icons"}`} aria-label="Engines">
-      <div className="engine-nav__mark">SMPL</div>
+      <div className="engine-nav__mark" title="SMPL.ai">
+        <img src="/brand/smpl-mark.png" alt="" />
+        {labeled ? <span>SMPL.ai</span> : <span className="engine-nav__sr">SMPL.ai</span>}
+      </div>
       <nav className="engine-nav__list">
         {ENGINES.map((engine) => (
           <Link
