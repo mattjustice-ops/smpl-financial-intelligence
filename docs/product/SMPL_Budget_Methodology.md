@@ -108,7 +108,7 @@ Beginning ARR is a **lock**, not a driver. The `arr_bridge` constraint enforces 
 1. Caller must hold `admin` or `owner` on the organization.
 2. The version must carry table rows — an empty version cannot be promoted.
 3. Any existing `final` version is marked `superseded`.
-4. Budget tables load into the warehouse: `budget_mrr_waterfall`, `budget_income_statement`, `budget_cash_flow_statement`, `budget_balance_sheet`, `budget_bookings_summary`.
+4. Budget tables load into the warehouse: `budget_mrr_waterfall`, `budget_income_statement`, `budget_cash_flow_statement`, `budget_balance_sheet`, `budget_bookings_summary`, `budget_marketing_pipeline`, `budget_headcount_plan`, and the commission tables. The department, account and vendor rows (`budget_gl_detail`) go to the version's own ledger copy, `Budget:<id>`.
 5. `status` becomes `final` and `promoted_at` is stamped.
 
 **Gap — Partial.** Feasibility is **not** currently a hard gate on promotion. A plan with failing constraints can be promoted. Validation tie-outs gate export; plan feasibility does not gate approval. Whether it should is a product decision — see §9.

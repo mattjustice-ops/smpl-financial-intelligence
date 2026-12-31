@@ -1424,7 +1424,11 @@ PROMOTABLE_BUDGET_TABLES: tuple[str, ...] = (
     "budget_commission_schedule",
     "budget_deferred_commissions_rollforward",
     "budget_headcount_plan",
+    "budget_gl_detail",
 )
+
+# The budget's accounts live on its own ledger copy (gl_actuals, Budget:<id>), the same as the forecast's.
+BUDGET_TABLES_ON_THE_LEDGER = frozenset({"budget_gl_detail"})
 
 
 def load_physical_table_rows(
@@ -1518,7 +1522,7 @@ def promote_budget_tables(
     version_key = str(budget_version_id)
     loaded: dict[str, int] = {}
     for table_name, raw_rows in tables.items():
-        if table_name not in PROMOTABLE_BUDGET_TABLES:
+        if table_name not in PROMOTABLE_BUDGET_TABLES or table_name in BUDGET_TABLES_ON_THE_LEDGER:
             continue
         rows: list[dict[str, str]] = []
         for raw in raw_rows:

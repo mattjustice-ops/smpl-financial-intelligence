@@ -20,6 +20,7 @@
     "verify:board-stale-arr": "node scripts/verify-board-stale-arr.mjs",
     "verify:workforce-groups": "node scripts/verify-workforce-groups.mjs",
     "verify:budget-gl-plan": "node scripts/verify-budget-gl-plan.mjs",
+    "verify:budget-version-export": "node scripts/verify-budget-version-export.mjs",
     "verify:budget-commissions": "node scripts/verify-budget-commissions.mjs",
     "verify:budget-payroll-policies": "node scripts/verify-budget-payroll-policies.mjs",
     "verify:budget-gtm-from-data": "node scripts/verify-budget-gtm-from-data.mjs",
