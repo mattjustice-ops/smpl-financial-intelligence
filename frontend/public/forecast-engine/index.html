@@ -513,7 +513,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
 <script src="/shared/smpl-workforce-groups.js?v=2"></script>
-<script src="/shared/smpl-commission-policy.js?v=2"></script>
+<script src="/shared/smpl-commission-policy.js?v=3"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/financing-rounds.js?v=2"></script>
@@ -1154,7 +1154,33 @@ function fcCommissionAccounts(detail){
   });
   return out;
 }
-/** Operating expense detail for an open month with its commission accounts set to the comp plan's amounts. */
+/** Employer payroll tax on the commissions an open month pays. Null when no rate is loaded. */
+function fcCommissionTax(p, rate){
+  var month=fcForecastCommissionRoll().months[p];
+  return month&&rate!=null?month.paid*rate:null;
+}
+/** Commissions the forecast ledger itself pays that month: its commission expense plus its rise in deferred commissions. */
+function fcLedgerCommissionPaid(p){
+  var book=window.SMPL_FORECAST_GL_BOOK;
+  if(!book._commissionPaid) book._commissionPaid={};
+  if(book._commissionPaid[p]==null){
+    var held=fcCommissionAccounts(fcForecastGlBook(p,'gl_opex'));
+    book._commissionPaid[p]=(book.gl_rows||[]).reduce(function(sum,r){
+      return String(r.period||'').slice(0,7)===p&&/^deferred_commissions_/.test(fcClassifyBsLine(r)||'')?sum+(Number(r.amount)||0):sum;
+    },held.sales.total+held.cs.total);
+  }
+  return book._commissionPaid[p];
+}
+/**
+ * What the comp plan changes in the ledger's payroll taxes. The ledger's tax already covers the commissions the ledger
+ * pays. This is at the loaded rate, because a rate typed on Headcount moves payroll through the headcount change.
+ */
+function fcCommissionTaxDelta(p){
+  if(!fcForecastGlBookReady()) return 0;
+  var tax=fcCommissionTax(p,fcHcRates().loaded.taxRate);
+  return tax==null?0:tax-fcLedgerCommissionPaid(p)*fcHcRates().loaded.taxRate;
+}
+/** Operating expense detail for an open month with its commission accounts, and Sales payroll taxes on them, set to the comp plan's amounts. */
 function fcWithPlanCommissions(p, detail){
   var month=fcForecastCommissionRoll().months[p];
   if(!month) return detail;
@@ -1164,14 +1190,22 @@ function fcWithPlanCommissions(p, detail){
     if(!h.keys.length){ if(t[2]) out['sm|'+t[1]+'|Sales Commissions']=t[2]; return; }
     h.keys.forEach(function(key){ out[key]=h.total?t[2]*(Number(detail[key])||0)/h.total:t[2]/h.keys.length; });
   });
+  var tax=fcCommissionTaxDelta(p);
+  if(tax){
+    var key=Object.keys(out).filter(function(x){
+      var k=fcPlSplitKey(x);
+      return k.line==='sm'&&/payroll tax/i.test(k.account)&&fcHcMapDept(k.team)==='sales';
+    })[0]||'sm|Sales|Payroll Taxes';
+    out[key]=(Number(out[key])||0)+tax;
+  }
   return out;
 }
-/** What the comp plan changes against the forecast ledger's own commission expense. */
+/** What the comp plan changes against the forecast ledger's own commission expense and the payroll tax on it. */
 function fcCommissionExpenseDelta(p){
   var month=fcForecastCommissionRoll().months[p];
   if(!month||!fcForecastGlBookReady()) return 0;
   var held=fcCommissionAccounts(fcForecastGlBook(p,'gl_opex'));
-  return month.expense-held.sales.total-held.cs.total;
+  return month.expense-held.sales.total-held.cs.total+fcCommissionTaxDelta(p);
 }
 function fcApplyCommissionIS(p, is){
   if(!is||!isForecastPeriod(p)) return is;
@@ -7418,7 +7452,8 @@ function fcHcAttachRosterPay(plan) {
         row.severance[d.key] = sev;
       }
       const severanceAmt = Number(row.severance && row.severance[d.key]) || 0;
-      const payrollTax = (wages + bonus + severanceAmt) * (rates.taxRate || 0);
+      const payrollTax = (wages + bonus + severanceAmt) * (rates.taxRate || 0)
+        + (d.key === 'sales' ? fcCommissionTax(p, rates.taxRate) || 0 : 0);
       const k401 = (wages + bonus) * (rates.k401Rate || 0);
       const employeeBenefits = payrollTax + benefits + k401;
       row.wages[d.key] = wages;
@@ -8393,6 +8428,7 @@ function fcCommissionStmtRow(p){
       paidSales:month.paid-month.cs, paidCs:month.cs, payouts:month.paid,
       capitalized:month.capitalized, amortPast:-month.past, amortNew:-month.fresh,
       amort:month.amort, expensedNew:month.expensedNew, expSales:month.sales, expCs:month.cs, expense:month.expense, accruedEnd:0,
+      tax:fcCommissionTax(p,fcHcRates().taxRate),
     });
   } else if(!open){
     row.expense=fcCommissionExpense(p);
@@ -8458,12 +8494,13 @@ function fcCommissionPlanHtml(){
     if(!plan) return 'has no comp plan in '+FC_P[0];
     return plan.capitalize===false?'expensed when earned':'capitalized, '+(plan.amortization_months||'—')+' months straight-line from the month incurred';
   };
+  var taxRate=fcHcRates().taxRate;
   return SMPLCommissionPolicy.tableHtml({
     cls:'comm-policy', word:'Forecast', inputs:inp, returns:fcCommissionReturns(), periods:FC_P, money:fM,
     treatNew:treat('new_business'), treatExp:treat('expansion'),
     renewal:fcCommissionPlan('renewal',FC_P[0])?'expensed when earned':'none',
     timing:'in the month of booking',
-    tax:'not in the commission rows; payroll tax stays on the forecast GL payroll tax account',
+    tax:'expensed when paid, in Sales payroll taxes, at '+(taxRate==null?'— (rate not loaded)':(taxRate*100).toFixed(2)+'%')+' of commissions paid (employer payroll tax policy)',
     renewalBase:'ARR renewing that month (renewal schedule, weighted by renewal probability)',
   });
 }
@@ -10807,7 +10844,7 @@ function renderHC(area){
   let summary = `<thead><tr><th>Forecast Summary</th><th class="fy-h">Value</th><th class="notes-h">Notes</th></tr></thead><tbody>
     <tr class="sec"><td colspan="3">Booked payroll loads. Blank = loaded value; type a value to override.</td></tr>
     <tr class="adj"><td>Merit increase, % of base${meritNote}</td><td class="fy-c">${fcHcLoadInput(fcHcState.meritPct, meritPh, 'meritPct', 0.1)}%</td><td class="notes-c">${fcHcNoteInput('hc_merit', 'Employees on staff at the close')}</td></tr>
-    <tr class="adj"><td>Employer payroll taxes, % of wages, bonus and severance</td><td class="fy-c">${fcHcLoadInput(fcHcState.payrollTaxPct, taxPh, 'payrollTaxPct', 0.1)}%</td><td class="notes-c">${fcHcNoteInput('hc_tax', taxPh ? 'Loaded policy' : 'Not loaded')}</td></tr>
+    <tr class="adj"><td>Employer payroll taxes, % of wages, bonus, severance and commissions paid</td><td class="fy-c">${fcHcLoadInput(fcHcState.payrollTaxPct, taxPh, 'payrollTaxPct', 0.1)}%</td><td class="notes-c">${fcHcNoteInput('hc_tax', taxPh ? 'Loaded policy' : 'Not loaded')}</td></tr>
     <tr class="adj"><td>Health premium, $ per person per month. A start mid-month takes that fraction of the working days.</td><td class="fy-c">$${fcHcLoadInput(fcHcState.healthPerHeadMonthly, healthPh, 'healthPerHeadMonthly', 5)}</td><td class="notes-c">${fcHcNoteInput('hc_ben', healthPh ? 'Loaded policy' : 'Not loaded')}</td></tr>
     <tr class="adj"><td>Company holidays for ${YEAR} and ${Number(YEAR) + 1}. The file includes each date, and the years follow the budget. Add a row for any other closed day, then reload. A blank date stays a working day.<br><span style="color:var(--text3)">${String(SMPLWorkingDays.holidaySummary(fcHolidaySourceRows(), YEAR)).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</span></td><td class="fy-c"><button type="button" class="ov-tog" onclick="downloadFcHolidayTemplate()">Download</button> <button type="button" class="ov-tog" onclick="this.nextElementSibling.click()">Reload</button><input type="file" accept=".csv,text/csv" style="display:none" onchange="reloadFcHolidayTemplate(this)"></td><td class="notes-c">${fcHcNoteInput('hc_holidays', 'Weekdays otherwise')}</td></tr>
     <tr class="adj"><td>401(k) match, % of wages and bonus${rates.loaded.k401Span ? ` (register ${rates.loaded.k401Span})` : ''}</td><td class="fy-c">${fcHcLoadInput(fcHcState.k401Pct, k401Ph, 'k401Pct', 0.1)}%</td><td class="notes-c">${fcHcNoteInput('hc_401k', rates.loaded.k401Span || 'Not loaded')}</td></tr>

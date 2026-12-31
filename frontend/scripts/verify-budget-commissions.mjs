@@ -46,7 +46,7 @@ const answers = {
   '7.21': 'full_amount', '7.22': 'full_amount', '7.23': 'new_business_rate', '7.24': 'all_expansion',
 };
 const inputs = over => ({
-  plans: [plan('new_business', 0.10), plan('expansion', 0.06), plan('renewal', 0.0026)], payroll_tax_rate: 0, missing: [], checks: [],
+  plans: [plan('new_business', 0.10), plan('expansion', 0.06), plan('renewal', 0.0026)], missing: [], checks: [],
   plan_schedule: [plan('new_business', 0.10), plan('expansion', 0.06), plan('renewal', 0.0026)],
   policy: { answers, answered: true, gate_resolved: true, checks: [] },
   returns: { answers, history: { reactivation: {}, expansion: {} }, loaded_practice: null, checks: [] },
@@ -62,7 +62,7 @@ function run(over = {}) {
     const BUD_P = Array.from({ length: 12 }, (_, i) => '2027-' + String(i + 1).padStart(2, '0'));
     const fmtM = v => '$' + v;
     function bsBopLock() { return { dc_current: 240, dc_noncurrent: 960 }; }
-    function hcPayrollRates() { return { taxRate: 0 }; }
+    function hcPayrollRates() { return { taxRate: 0.08 }; }
     function getHistRow(p) { return { '2026-11': { bop: 1000 }, '2026-12': { bop: 1000 } }[p] || null; }
     function computeBudgetArr() { return Object.fromEntries(BUD_P.map(p => [p, { nb: 1000, exp: 500, react: 0, bop: 10000 }])); }
     ${code}
@@ -80,7 +80,10 @@ console.log('rates are the comp plan');
   check('the opening runs off and ties to the balance sheet', near(m.amortOpen, 20) && near(c.tie.diff, 0));
   const { row: r } = run();
   check('Sales and Customer Success add to earned, paid and expense', near(r.earnedSales + r.earnedCs, r.earnedTot)
-    && near(r.paidSales + r.paidCs + r.paidTax, r.payouts) && near(r.expSales + r.expCs + r.expTax, r.expense) && near(r.earnedCs, m.earned.ren));
+    && near(r.paidSales + r.paidCs, r.payouts) && near(r.expSales + r.expCs, r.expense) && near(r.earnedCs, m.earned.ren));
+  check('payroll tax is the policy rate on commissions paid and is outside commission expense', near(r.tax, 0.08 * r.payouts) && near(m.taxExpensed, r.tax) && near(m.payout_check, 0));
+  const cap = run({ policy: { answers: { ...answers, '7.19': 'capitalized' }, answered: true, gate_resolved: true, checks: [] } }).plan.months['2027-01'];
+  check('payroll tax the policy capitalizes is in the roll-forward and only the rest is in payroll taxes', near(cap.capitalized, 130 * 1.08) && near(cap.taxExpensed, 0.08 * m.earned.ren) && near(cap.payout_check, 0));
   check('deferred commissions roll', near(m.dcEnd, 1200 + 130 - 20 - 130 / 60), String(m.dcEnd));
 }
 {

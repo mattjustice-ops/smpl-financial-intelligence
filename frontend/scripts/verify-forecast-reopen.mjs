@@ -55,7 +55,7 @@ const sandbox = {
 };
 vm.createContext(sandbox);
 vm.runInContext(["fcGlNorm", "fcForecastGlBookReady", "fcForecastGlBook", "fcPlSplitKey", "fcGlHasDepartment", "fcGlOpexBase", "fcGlCogsDetail", "fcBaseReqs",
-  "fcHcOtherLoadedReqs", "fcHcOtherEnsureReqs", "fcHcOtherNet", "fcSavedReqListIsMissing", "fcReqActiveFrom", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta"]
+  "fcHcOtherLoadedReqs", "fcHcOtherEnsureReqs", "fcHcOtherNet", "fcSavedReqListIsMissing", "fcReqActiveFrom", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta", "fcCommissionTax", "fcLedgerCommissionPaid", "fcCommissionTaxDelta"]
   .map(extract).join("\n"), sandbox);
 
 check("an open month's operating expense starts from the base ledger, not the loaded version",

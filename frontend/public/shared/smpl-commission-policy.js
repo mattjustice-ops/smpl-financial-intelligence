@@ -172,7 +172,6 @@
       { type: 'sec', label: 'Cash payouts' },
       { key: 'paidSales', label: 'Sales commissions paid', indent: true },
       { key: 'paidCs', label: 'Customer Success commissions paid', indent: true },
-      { key: 'paidTax', label: 'Payroll tax on commissions', indent: true },
       { key: 'payouts', label: 'Total payouts (cash)', sub: true },
       { type: 'sec', label: 'Deferred commissions roll-forward (Sales)' },
       { key: 'dcBeg', label: 'Beginning balance', indent: true, bal: 'first' },
@@ -187,10 +186,11 @@
       { key: 'expensedNew', label: 'New & expansion expensed', indent: true },
       { key: 'expSales', label: 'Sales', sub: true },
       { key: 'expCs', label: 'Customer Success: renewals expensed', sub: true },
-      { key: 'expTax', label: 'Payroll tax expensed', indent: true },
       { key: 'expense', label: 'Total commission expense', sub: true },
       { type: 'sec', label: 'Accrued commissions (earned, not yet paid)' },
       { key: 'accruedEnd', label: 'Ending balance', indent: true, bal: 'last' },
+      { type: 'sec', label: 'In Sales payroll taxes, not commission expense' },
+      { key: 'tax', label: 'Employer payroll tax on commissions paid', indent: true },
     ];
   }
 
