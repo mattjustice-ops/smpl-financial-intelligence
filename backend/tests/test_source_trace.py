@@ -154,27 +154,39 @@ def test_a_waterfall_line_is_only_that_movement(db: Session):
     assert "reduction in ARR" in churn["note"]
 
 
-def test_every_month_opens_to_opportunities_when_the_customer_history_misses_a_movement(db: Session):
-    """July to September: the history file had no contraction rows, so the click showed nothing."""
+def test_a_closed_line_opens_to_the_customers_whose_contracts_changed(db: Session):
+    """The customer table is the line. The CRM is the check beside it, and never adds a row."""
     db.execute(text(
         "create table actual_customer_arr_history (organization_id text, version text, period text, "
         "customer_id text, customer_name text, movement_type text, waterfall_line text, movement_arr text, "
-        "opportunity_id text)"
+        "opportunity_id text, note text)"
     ))
-    db.execute(
-        text("insert into actual_customer_arr_history values (:org, 'Actual', '2026-07', 'A', 'A', 'New Business', 'new_logo', '999', 'A')"),
-        {"org": str(ORG)},
-    )
-    _deal(db, "actual_opportunities", "period", "2026-07", "Shrink Co", "Contraction", "236", "Contraction")
-    _deal(db, "actual_opportunities", "period", "2026-07", "Won Co", "New Business", "40", "Closed Won")
+    for customer, kind, line, amount, note in (
+        ("Shrink Co", "Contraction", "contraction", "-236", "Matches the CRM"),
+        ("New Co", "New Business", "new_logo", "40", "The CRM says Reactivation"),
+    ):
+        db.execute(
+            text("insert into actual_customer_arr_history values (:org, 'Actual', '2026-07', :c, :c, :k, :l, :a, '', :n)"),
+            {"org": str(ORG), "c": customer, "k": kind, "l": line, "a": amount, "n": note},
+        )
+    _deal(db, "actual_opportunities", "period", "2026-07", "Only In CRM", "Contraction", "50", "Open")
+    _deal(db, "actual_opportunities", "period", "2026-07", "Lost Co", "New Business", "70", "Closed Lost")
 
     def opened(kind):
         return build_source_trace(db, ORG, period="2026-07", close="2026-07", grain="opportunities", deal_type=kind)
 
-    assert [(row["customer"], row["amount"]) for row in opened("Contraction")["bookings"]["deals"]] == [("Shrink Co", -236)]
-    assert opened("New Business")["bookings"]["total"] == 40
+    shrink = opened("Contraction")
+    assert [(row["customer"], row["amount"], row["stage"]) for row in shrink["bookings"]["deals"]] == [
+        ("Shrink Co", -236, "Matches the CRM")
+    ]
+    assert shrink["bookings"]["stage_label"] == "CRM check"
+    assert "Only In CRM $50" in shrink["note"]
+    new = opened("New Business")
+    assert new["bookings"]["total"] == 40
+    assert new["bookings"]["deals"][0]["stage"] == "The CRM says Reactivation"
+    assert "Lost Co" not in new["note"]
     assert opened("Reactivation")["bookings"]["total"] is None
-    assert "No reactivation deals are loaded" in opened("Reactivation")["note"]
+    assert "No customer had a reactivation" in opened("Reactivation")["note"]
 
 
 def test_an_open_month_adds_the_estimate_so_the_list_foots_to_the_waterfall(db: Session):

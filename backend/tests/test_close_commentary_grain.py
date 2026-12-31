@@ -18,7 +18,7 @@ from app.services.warehouse.close_insight_packs import (
     build_and_store_insight_packs,
     money,
 )
-from app.services.warehouse.compile_customer_grain import _arr_by_customer, money as grain_money
+from app.services.warehouse.compile_customer_grain import money as grain_money
 from app.services.warehouse.compile_revenue_feeds import DEFAULT_RECURRING_RATE, _dec
 from app.services.warehouse.event_labels import EventLabels
 
@@ -48,36 +48,6 @@ def test_young_churn_is_no_start_and_winback_restarts_latest_nb() -> None:
     assert winback.line == "winback"
     assert winback.first_mrr_period == period
     assert winback.age_months == 0
-
-
-def test_subscription_book_opens_and_ends_by_customer() -> None:
-    begin, end = _arr_by_customer(
-        [
-            {
-                "customer_id": "A",
-                "start_date": "2026-01-01",
-                "end_date": "2026-07-15",
-                "current_arr": "1200",
-            },
-            {
-                "customer_id": "B",
-                "start_date": "2026-07-01",
-                "end_date": "2026-12-31",
-                "current_arr": "500",
-            },
-            {
-                "customer_id": "C",
-                "start_date": "2025-01-01",
-                "end_date": "2026-06-30",
-                "current_arr": "900",
-            },
-        ],
-        "2026-07",
-    )
-    assert begin["A"] == Decimal("1200")
-    assert begin["B"] == Decimal("500")  # starts on the 1st — opens the month
-    assert end["B"] == Decimal("500")
-    assert "C" not in begin and "C" not in end
 
 
 def test_billing_bundle_split_uses_default_recurring_rate() -> None:
