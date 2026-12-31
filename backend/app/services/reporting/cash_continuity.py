@@ -108,12 +108,12 @@ def _add(
 
 
 def _load_statements(
-    db: Session, organization_id: uuid.UUID, prefix: str
+    db: Session, organization_id: uuid.UUID, prefix: str, as_of: str
 ) -> tuple[dict[str, dict[str, float | None]], dict[str, dict[str, float | None]], dict[str, dict[str, float | None]]]:
     is_data = gl_income_statement_by_period(db, organization_id, prefix)
     for row in is_data.values():
         _enrich_is(row)
-    bs_rows, cfs_rows = _gl_statement_rows(db, organization_id, prefix)
+    bs_rows, cfs_rows = _gl_statement_rows(db, organization_id, prefix, as_of)
     bs_data = _period_dict_from_field_specs(bs_rows, BS_FIELD_SPECS)
     for row in bs_data.values():
         _normalize_bs_display(row)
@@ -132,9 +132,9 @@ def validate_cash_continuity(
     """Run the cash-spine checks users should see on an Overview continuity panel."""
     report = CashContinuityReport()
     as_of_p = to_period(as_of)
-    actual_is, actual_bs, actual_cfs = _load_statements(db, organization_id, "actual")
-    budget_is, budget_bs, budget_cfs = _load_statements(db, organization_id, "budget")
-    forecast_is, forecast_bs, forecast_cfs = _load_statements(db, organization_id, "forecast")
+    actual_is, actual_bs, actual_cfs = _load_statements(db, organization_id, "actual", as_of_p)
+    budget_is, budget_bs, budget_cfs = _load_statements(db, organization_id, "budget", as_of_p)
+    forecast_is, forecast_bs, forecast_cfs = _load_statements(db, organization_id, "forecast", as_of_p)
 
     # C1: CFS ending cash ↔ BS cash (statement SoT)
     for scenario, bs, cfs in (
@@ -189,7 +189,7 @@ def validate_cash_continuity(
 
     # C3: Cash walk ending ↔ CFS ending. C4: the walk lines reach that ending.
     bridge = build_cash_bridge_data(
-        db, organization_id, start_period=start_period, end_period=end_period
+        db, organization_id, start_period=start_period, end_period=end_period, as_of=as_of_p
     )
     for scenario, cfs_data in (
         ("Actual", actual_cfs),
@@ -266,7 +266,7 @@ def validate_cash_continuity(
     # C6: An open forecast month moves cash by the forecast's own entries for that month, so opening it on the
     # close does not change what the forecast says the month does.
     _, planned_cfs = gl_balance_sheet_and_cash_flow_by_period(db, organization_id, "forecast")
-    _, rolled_cfs = gl_balance_sheet_and_cash_flow_by_period(db, organization_id, "forecast", roll_from_close=True)
+    _, rolled_cfs = gl_balance_sheet_and_cash_flow_by_period(db, organization_id, "forecast", roll_from_close=True, as_of=as_of_p)
     for period in sorted(p for p in rolled_cfs if p > as_of_p and start_period <= p <= end_period):
         _add(
             report,

@@ -230,6 +230,7 @@ def _load_board_export_enrichment(
             organization_id,
             start_period=bundle.start_period,
             end_period=bundle.end_period,
+            as_of=bundle.as_of_period,
         )
     except Exception:
         logger.warning(

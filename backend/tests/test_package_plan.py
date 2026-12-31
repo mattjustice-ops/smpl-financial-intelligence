@@ -32,6 +32,16 @@ def test_budget_year_reads_the_selected_forecast_year_end():
         reset_compare_versions(tokens)
 
 
+def test_the_original_forecast_reads_its_own_rows():
+    """``loaded`` is the unnamed book, and its rows are on the live key."""
+    tokens = set_compare_versions("loaded", "loaded")
+    try:
+        assert resolve_compare_gl_version("Forecast") == "Forecast"
+        assert resolve_compare_gl_version("Budget") == "Budget"
+    finally:
+        reset_compare_versions(tokens)
+
+
 def test_package_reads_the_in_use_plans_from_the_organization():
     org = SimpleNamespace(
         id=uuid.uuid4(),

@@ -276,6 +276,7 @@ def board_copilot(
             organization_id,
             start_period=start_period,
             end_period=end_period,
+            as_of=as_of,
         )
         ts_data = build_ts_data(
             db,

@@ -491,7 +491,7 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
-<script src="/shared/smpl-outlook.js?v=49"></script>
+<script src="/shared/smpl-outlook.js?v=50"></script>
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
@@ -4043,7 +4043,7 @@ async function loadCommissionInputs() {
   try {
     const res = await fetch('/api/v1/readiness/commission-plan-inputs?organization_id=' + encodeURIComponent(orgId)
       + '&as_of=' + (BUDGET_YEAR - 1) + '-12'
-      + (forecast && forecast !== 'loaded' ? '&forecast_version_id=' + encodeURIComponent(forecast) : ''), { credentials: 'include' });
+      + (forecast ? '&forecast_version_id=' + encodeURIComponent(forecast) : ''), { credentials: 'include' });
     if (!res.ok) {
       COMMISSION_INPUTS_STATE = 'error';
       console.warn('[commissions] plan inputs failed', res.status);
@@ -4069,7 +4069,7 @@ async function loadBudgetAccountMap() {
   try {
     const res = await fetch('/api/v1/budget/versions/account-map?organization_id=' + encodeURIComponent(orgId)
       + '&budget_year=' + BUDGET_YEAR + '&as_of=' + encodeURIComponent(CLOSE_MONTH)
-      + (forecast && forecast !== 'loaded' ? '&forecast_version_id=' + encodeURIComponent(forecast) : ''), { credentials: 'include' });
+      + (forecast ? '&forecast_version_id=' + encodeURIComponent(forecast) : ''), { credentials: 'include' });
     if (!res.ok) {
       BUDGET_ACCOUNTS_STATE = 'error';
       console.warn('[budget-engine] account list failed', res.status);

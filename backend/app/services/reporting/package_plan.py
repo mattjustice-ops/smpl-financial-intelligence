@@ -20,7 +20,11 @@ from sqlalchemy.orm import Session
 from app.api.deps.request_context import reset_compare_versions, set_compare_versions
 from app.models.organization import Organization
 from app.services.budget_version_service import get_active_budget_version, get_budget_version
-from app.services.forecast_version_service import get_active_forecast_version, get_forecast_version
+from app.services.forecast_version_service import (
+    ORIGINAL_FORECAST_NAME,
+    get_active_forecast_version,
+    get_forecast_version,
+)
 
 _SLUG = re.compile(r"[^A-Za-z0-9]+")
 
@@ -148,6 +152,7 @@ def collect_selected_mda(
         organization_id,
         start_period=start_period,
         end_period=end_period,
+        as_of=as_of_period,
     )
     ts_data = build_ts_data(
         db,
@@ -170,7 +175,7 @@ def _forecast_name(db: Session, organization_id: uuid.UUID, override: str | None
     if override is None:
         return (getattr(active, "version_name", None) or "").strip() or "Forecast"
     if override == "loaded":
-        return "Forecast"
+        return ORIGINAL_FORECAST_NAME
     row = get_forecast_version(db, organization_id, uuid.UUID(override))
     if row.promoted_at is None:
         raise HTTPException(status_code=400, detail="That forecast has not been loaded.")

@@ -61,6 +61,9 @@ def get_forecast_version(db: Session, organization_id: uuid.UUID, version_id: uu
     return version
 
 
+ORIGINAL_FORECAST_NAME = "Original forecast"
+
+
 def get_active_forecast_version(db: Session, org: Organization) -> ForecastVersion | None:
     """Return the forecast reporting is using. A later load does not become that book."""
     if org.active_forecast_version_id is None:
@@ -98,7 +101,11 @@ def reporting_forecast_version_id(db: Session, org: Organization) -> str | None:
 
 
 def forecast_compare_choices(db: Session, org: Organization) -> list[dict[str, Any]]:
-    """Versions reporting can open. Approved engine copies only. The unstamped Forecast book is not a forecast source."""
+    """Versions reporting can open: approved engine copies, then the original forecast.
+
+    The original forecast is the unstamped book. It covers the months before a later version starts, so an earlier
+    close can be tied out against it. It is a choice, never the default while a version is loaded.
+    """
     active = get_active_forecast_version(db, org)
     reporting_id = reporting_forecast_version_id(db, org)
     present = ledger_version_names(db, org.id)
@@ -122,6 +129,8 @@ def forecast_compare_choices(db: Session, org: Organization) -> list[dict[str, A
                 "in_use": in_use,
                 "approved": approved,
             })
+    if "Forecast" in present:
+        choices.append({"id": "loaded", "name": ORIGINAL_FORECAST_NAME, "in_use": reporting_id is None, "approved": True})
     return choices
 
 

@@ -1742,7 +1742,7 @@
     try {
       var forecastPlan = sessionStorage.getItem("smpl.forecastCompare");
       var budgetPlan = sessionStorage.getItem("smpl.budgetCompare");
-      if (forecastPlan && forecastPlan !== "loaded") params.set("forecast_version_id", forecastPlan);
+      if (forecastPlan) params.set("forecast_version_id", forecastPlan);
       if (budgetPlan) params.set("budget_version_id", budgetPlan);
     } catch (planErr) { /* private mode */ }
 

@@ -223,14 +223,16 @@ def fetch_walk_rows(
     return cached_read(("cash_walk", str(organization_id), version.lower(), month), load)
 
 
-def gl_cash_walk(db: Session, organization_id: uuid.UUID, scenario: str) -> dict[str, dict[str, float]]:
+def gl_cash_walk(
+    db: Session, organization_id: uuid.UUID, scenario: str, *, as_of: str | None = None
+) -> dict[str, dict[str, float]]:
     """Monthly cash walk for ``actual`` / ``budget`` / ``forecast``.
 
     A month is here when the cash flow statement has it, so the walk and the statement
-    cover the same months and share the same beginning and ending cash.
+    cover the same months and share the same beginning and ending cash. ``as_of`` is the month being closed.
     """
     _, cash_flow = gl_balance_sheet_and_cash_flow_by_period(
-        db, organization_id, scenario.lower(), roll_from_close=True
+        db, organization_id, scenario.lower(), roll_from_close=True, as_of=as_of
     )
     lines = walk_lines_by_period(fetch_walk_rows(db, organization_id, scenario))
     out: dict[str, dict[str, float]] = {}
