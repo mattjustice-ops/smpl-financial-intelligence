@@ -106,6 +106,70 @@
     return out;
   }
 
+  /**
+   * Departments for `heads` new hires in a plan group that covers several (R&D / Product, G&A / Support). Each
+   * hire goes to the department furthest below its share of `start`, so the group keeps its department mix.
+   * `now` is heads by department before these hires.
+   */
+  function placeHires(start, now, heads) {
+    var teams = Object.keys(start).sort();
+    var held = {};
+    teams.forEach(function (team) { held[team] = now[team] || 0; });
+    var startTotal = teams.reduce(function (s, team) { return s + (start[team] || 0); }, 0);
+    var out = {};
+    for (var i = 0; i < heads; i++) {
+      var total = teams.reduce(function (s, team) { return s + held[team]; }, 0) + 1;
+      var best = teams[0];
+      var bestGap = -Infinity;
+      teams.forEach(function (team) {
+        var gap = (startTotal ? (start[team] || 0) / startTotal : 1 / teams.length) * total - held[team];
+        if (gap > bestGap + 1e-9) { best = team; bestGap = gap; }
+      });
+      held[best] += 1;
+      out[best] = (out[best] || 0) + 1;
+    }
+    return out;
+  }
+
+  /**
+   * Planned pay and stock comp by month and department, from a version's own account rows. The forecast splits
+   * Support and Customer Success pay between cost of revenue and operating expense, so it passes `costOfRevenue`.
+   * The budget's operating expense already holds everyone's full pay.
+   */
+  function payByDepartment(detail, costOfRevenue) {
+    var pay = {};
+    (detail || []).forEach(function (r) {
+      if (r.line_type === 'cogs' ? !costOfRevenue : r.line_type === 'bs') return;
+      var kind = r.expense_type === 'Stock-Based Compensation' ? 'sbc'
+        : (/^(Salaries and Wages|Bonus|Severance|Payroll Taxes|Benefits|Retirement Match|Labor)$/.test(r.expense_type) ? 'cash' : null);
+      if (!kind) return;
+      var key = r.period + '|' + r.department;
+      var slot = pay[key] || (pay[key] = { cash: 0, sbc: 0 });
+      slot[kind] += Number(r.amount != null ? r.amount : r.forecast_amount) || 0;
+    });
+    return pay;
+  }
+
+  function cents(v) { return Math.round(v * 100) / 100; }
+
+  /**
+   * One headcount row, the same columns for a budget and a forecast. `quota` is the annual quota of the people on
+   * staff at month end, and the ramped share of it.
+   */
+  function headcountRow(stamp, department, h, cost, quota, openReqs) {
+    return Object.assign({}, stamp, {
+      department: department,
+      headcount_beginning: h.bop, new_hires: h.hires, attrition: h.exits, headcount_ending: h.ending,
+      open_requisitions: openReqs || 0,
+      monthly_cash_payroll_cost: cost ? cents(cost.cash) : '',
+      monthly_gaap_payroll_cost: cost ? cents(cost.cash + cost.sbc) : '',
+      monthly_sbc: cost ? cents(cost.sbc) : '',
+      quota_capacity_arr: quota ? cents(quota.annual) : 0,
+      ramped_quota_capacity_arr: quota ? cents(quota.ramped) : 0,
+      plan_source: 'engine',
+    });
+  }
+
   var api = {
     GROUPS: GROUPS,
     NO_LEVEL: NO_LEVEL,
@@ -113,6 +177,9 @@
     groupValues: groupValues,
     levelOrder: levelOrder,
     startTable: startTable,
+    placeHires: placeHires,
+    payByDepartment: payByDepartment,
+    headcountRow: headcountRow,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.SMPLWorkforceGroups = api;

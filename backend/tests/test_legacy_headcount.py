@@ -21,7 +21,7 @@ from app.models.workforce import (
     WorkforceOpenRequisition,
 )
 from app.services.workforce import service
-from app.services.workforce.legacy_headcount import merge_legacy_headcount, _snapshot_from_mapping
+from app.services.workforce.legacy_headcount import _snapshot_from_mapping, load_legacy_headcount_rows, merge_legacy_headcount
 from app.services.workforce.validation_service import run_workforce_validations
 
 
@@ -283,3 +283,49 @@ def test_validation_passes_when_legacy_headcount_present(db_session) -> None:
         end_period=date(2026, 5, 1),
     )
     assert not any(c.validation_name == "workforce_source_data_missing" for c in result.checks)
+
+
+def _version_rows(session, org_id) -> None:
+    session.execute(text(
+        "CREATE TABLE forecast_headcount_plan_upload (organization_id TEXT, period TEXT, department TEXT, "
+        "headcount_ending TEXT, headcount TEXT, quota_capacity_arr TEXT, forecast_version_id TEXT)"
+    ))
+    rows = [
+        (None, "Sales", "51", None, "20700000"), (None, "Engineering", "55", None, "0"),
+        ("old", "Sales - New Business", None, "51", None), ("old", "R&D / Product", None, "69", None),
+        ("new", "Sales", "53", None, "21500000"), ("new", "Engineering", "57", None, "0"),
+    ]
+    for version, dept, ending, heads, quota in rows:
+        session.execute(
+            text("INSERT INTO forecast_headcount_plan_upload VALUES (:o, '2026-12', :d, :e, :h, :q, :v)"),
+            {"o": str(org_id), "d": dept, "e": ending, "h": heads, "q": quota, "v": version},
+        )
+    # A typed row with no version, as an earlier upload left it.
+    session.add(ForecastHeadcountPlan(
+        organization_id=org_id, version="Forecast", period=date(2026, 12, 1), department="Support", headcount=Decimal("24"),
+    ))
+    session.commit()
+
+
+@pytest.mark.parametrize(
+    ("chosen", "heads", "has_quota"),
+    [
+        ("new", {"Sales": 53, "Engineering": 57}, True),
+        ("old", {"Sales - New Business": 51, "R&D / Product": 69}, False),
+        ("loaded", {"Sales": 51, "Engineering": 55}, True),
+    ],
+)
+def test_forecast_headcount_reads_one_version(db_session, chosen, heads, has_quota) -> None:
+    from app.api.deps.request_context import reset_compare_versions, set_compare_versions
+
+    session, org_id = db_session
+    _version_rows(session, org_id)
+    tokens = set_compare_versions(chosen, None)
+    try:
+        rows = load_legacy_headcount_rows(
+            session, org_id, scenario="Forecast", start_period=date(2026, 10, 1), end_period=date(2026, 12, 1)
+        )
+    finally:
+        reset_compare_versions(tokens)
+    assert {r.department: int(r.headcount_ending) for r in rows} == heads
+    assert all(r.has_quota is has_quota for r in rows)

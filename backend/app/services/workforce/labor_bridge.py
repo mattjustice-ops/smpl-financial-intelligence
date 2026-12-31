@@ -36,12 +36,17 @@ PRICE_BASIS = (
 )
 
 
-def person_month_cost(employee: RosterEmployee) -> Decimal:
-    """Monthly compensation used to price a person. Commissions are not included."""
+def person_month_cost(employee: RosterEmployee, month: date | None = None) -> Decimal:
+    """Monthly compensation used to price a person. Commissions are not included.
+
+    With a ``month``, a budgeted raise counts from its date on.
+    """
     salary = employee.salary_annual or Decimal(0)
     bonus = employee.bonus_annual or Decimal(0)
     pct = employee.benefits_load_pct or Decimal(0)
-    return (salary + bonus) * (Decimal(1) + pct) / Decimal(12)
+    raised = month is not None and employee.merit_pct and employee.merit_date and employee.merit_date.replace(day=1) <= month
+    uplift = Decimal(1) + employee.merit_pct if raised else Decimal(1)
+    return (salary + bonus) * uplift * (Decimal(1) + pct) / Decimal(12)
 
 
 def compensation_of(payroll: GlPayroll) -> Decimal:
@@ -498,18 +503,18 @@ def _budget_bridge(
         if planned is None:
             actual_only[_dept(employee)].append(person_month_cost(employee))
         elif _dept(planned) != _dept(employee):
-            departures[_dept(planned)] -= person_month_cost(planned)
+            departures[_dept(planned)] -= person_month_cost(planned, close)
             departure_heads[_dept(planned)] += 1
             hires[_dept(employee)] += person_month_cost(employee)
             hire_heads[_dept(employee)] += 1
         else:
-            delta = person_month_cost(employee) - person_month_cost(planned)
+            delta = person_month_cost(employee) - person_month_cost(planned, close)
             if _q(delta) != 0:
                 rate[_dept(employee)] += delta
                 rate_heads[_dept(employee)] += 1
     for emp_id, employee in budget.items():
         if emp_id not in actual:
-            budget_only[_dept(employee)].append(person_month_cost(employee))
+            budget_only[_dept(employee)].append(person_month_cost(employee, close))
     for name in set(actual_only) | set(budget_only):
         hire_amt, dep_amt, off_amt, added, removed = _net_unmatched(
             actual_only.get(name, []), budget_only.get(name, [])

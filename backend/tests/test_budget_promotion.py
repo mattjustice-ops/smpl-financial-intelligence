@@ -79,6 +79,10 @@ def _valid_tables() -> dict[str, list[dict[str, str]]]:
         "budget_headcount_plan": [
             {"period": p, "department": "Sales", "headcount_ending": "5", "plan_source": "engine"} for p in PERIODS
         ],
+        "budget_employees": [
+            {"employee_id": f"E{i}", "department": "Sales", "hire_date": "2025-01-01", "termination_date": ""}
+            for i in range(5)
+        ],
         "budget_cash_flow_statement": cfs,
         "budget_balance_sheet": bs,
         "budget_bookings_summary": [{"period": p, "new_business_arr": "1"} for p in PERIODS],
@@ -127,6 +131,22 @@ def test_headcount_is_required_every_month() -> None:
     t = _valid_tables()
     t["budget_headcount_plan"] = t["budget_headcount_plan"][:-1]
     assert "budget_headcount_plan: no headcount for 2027-12." in budget_promotion_failures(t, YEAR)
+
+
+def test_the_people_list_is_required_and_equals_headcount_every_month() -> None:
+    t = _valid_tables()
+    t["budget_employees"][0]["termination_date"] = "2027-06-30"
+    t["budget_employees"].append({"employee_id": "BEMP-27001", "department": "Sales", "hire_date": "2027-06-01"})
+    assert budget_promotion_failures(t, YEAR) == []
+
+    t["budget_employees"][-1]["hire_date"] = "2027-08-01"
+    failures = budget_promotion_failures(t, YEAR)
+    assert [f for f in failures if "budget_employees" in f] == [
+        f"budget_employees 2027-{m}: 4 people in Sales and 5 in the headcount plan." for m in ("06", "07")
+    ]
+
+    del t["budget_employees"]
+    assert any("no list of people" in f and "save it again" in f for f in budget_promotion_failures(t, YEAR))
 
 
 def test_requires_budget_year() -> None:
@@ -331,6 +351,26 @@ def test_promote_budget_tables_stamps_rows_and_replaces_only_this_version(monkey
     assert captured["budget_commission_schedule"]["filename"] == "Budget_commission_schedule.csv"
 
 
+def test_people_requisitions_and_quotas_load_with_the_budget(monkeypatch) -> None:
+    captured = _capture_loads(monkeypatch)
+    version_id = uuid.uuid4()
+    loader.promote_budget_tables(
+        None,
+        uuid.uuid4(),
+        tables={
+            "budget_employees": [{"employee_id": "E1", "department": "Sales", "hire_date": "2025-01-01"}],
+            "budget_open_requisitions": [{"req_id": "BREQ-0001", "planned_start_date": "2027-03-01"}],
+            "budget_sales_quotas": [{"period": "2027-01", "employee_id": "E1", "monthly_quota_arr": 1}],
+        },
+        budget_version_id=version_id,
+        as_of_period="2026-12",
+    )
+    assert set(captured) == {"budget_employees", "budget_open_requisitions", "budget_sales_quotas"}
+    for table in captured.values():
+        assert table["replace"] == str(version_id)
+        assert table["rows"][0]["budget_version_id"] == str(version_id)
+
+
 def test_promote_budget_tables_rejects_row_without_period(monkeypatch) -> None:
     _capture_loads(monkeypatch)
     with pytest.raises(ValueError, match="budget_income_statement"):
@@ -413,7 +453,8 @@ def test_promotion_keeps_versions_and_supersedes_only_the_same_year(orm_session,
     fy27_a = _draft(db, org, "FY2027 Plan A")
     fy27_b = _draft(db, org, "FY2027 Plan B")
     tables_28 = {
-        k: [dict(r, period=r["period"].replace("2027", "2028")) for r in rows] for k, rows in _valid_tables().items()
+        k: [dict(r, period=r["period"].replace("2027", "2028")) if "period" in r else r for r in rows]
+        for k, rows in _valid_tables().items()
     }
     fy28 = _draft(db, org, "FY2028 Plan", year=2028, tables=tables_28)
 

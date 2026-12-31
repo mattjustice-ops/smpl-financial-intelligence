@@ -1424,8 +1424,14 @@ PROMOTABLE_BUDGET_TABLES: tuple[str, ...] = (
     "budget_commission_schedule",
     "budget_deferred_commissions_rollforward",
     "budget_headcount_plan",
+    "budget_employees",
+    "budget_open_requisitions",
+    "budget_sales_quotas",
     "budget_gl_detail",
 )
+
+# One row per person or per seat, with dates of their own. The rest are one or more rows per month.
+BUDGET_TABLES_WITHOUT_PERIOD = frozenset({"budget_employees", "budget_open_requisitions"})
 
 # The budget's accounts live on its own ledger copy (gl_actuals, Budget:<id>), the same as the forecast's.
 BUDGET_TABLES_ON_THE_LEDGER = frozenset({"budget_gl_detail"})
@@ -1530,11 +1536,12 @@ def promote_budget_tables(
             scenario = (row.get("version") or "Budget").strip()
             if scenario.lower() == "actual":
                 continue
-            try:
-                period = to_period(row.get("period") or "")
-            except ValueError as exc:
-                raise ValueError(f"{table_name}: row without a valid period ({row.get('period')!r}).") from exc
-            row["period"] = period
+            if table_name not in BUDGET_TABLES_WITHOUT_PERIOD:
+                try:
+                    period = to_period(row.get("period") or "")
+                except ValueError as exc:
+                    raise ValueError(f"{table_name}: row without a valid period ({row.get('period')!r}).") from exc
+                row["period"] = period
             row.setdefault("organization_id", org_key)
             row["budget_version_id"] = version_key
             row.setdefault("as_of_period", as_of_period)

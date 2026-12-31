@@ -1,12 +1,13 @@
 /**
  * A saved budget carries what the Budget Engine planned: accounts by department, cost of revenue by vendor,
- * the revenue split, income tax and headcount. The rows add up to the statements or nothing is saved.
+ * the revenue split, income tax, headcount, its people, requisitions and quotas. The rows add up to the statements or nothing is saved.
  *
  * Usage: node scripts/verify-budget-version-export.mjs
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -36,8 +37,15 @@ function fnSource(name) {
 const P = '2027-01';
 const acct = (line, department, expense_type, account_number, account_name, amount) =>
   ({ line, department, expense_type, account_number, account_name, account_group: 'g', amount });
+const WF_GROUPS = createRequire(import.meta.url)('../public/shared/smpl-workforce-groups.js');
 const ctx = {
-  console,
+  console, WF_GROUPS, STATE: { hcReqs: [] },
+  plGroupDepts: key => ({ sales: ['Sales'], rd: ['Engineering', 'Product'] }[key]),
+  computeSalesPlan: () => ({ byPeriod: { [P]: { totalMonthQuota: 125000, reps: [
+    { id: 'E1', group: 'nb', annual: 1200000, ramp: 1 }, { seat: 'sales:Sales:0', group: 'nb', annual: 600000, ramp: 0.5 },
+  ] } } }),
+  salesTeamInputs: () => ({ quota_types: {}, employees: [] }),
+  activeHcCfg: () => ({ freeze: { rd: true } }), hcReqShown: r => r.id, hcDeptLabel: key => key,
   BUD_P: [P], BUDGET_YEAR: 2027, MO: ['Jan'], BUDGET_ACCOUNTS_STATE: 'ok',
   PL_GL_WAGES_TYPE: 'Salaries and Wages', PL_GL_SBC_TYPE: 'Stock-Based Compensation',
   BUDGET_ACCOUNTS: {
@@ -65,7 +73,7 @@ const ctx = {
     { key: 'rd', isLine: 'rd', sections: [{ key: 'r', hcKey: 'rd', glDepts: ['Engineering', 'Product'], lines: [
       { k: 'w', from: 'hc_wages' }, { k: 't', from: 'gl', glType: 'Software' }] }] },
   ],
-  HC_DEPTS: [{ key: 'sales' }, { key: 'rd' }],
+  HC_DEPTS: [{ key: 'sales', fromSales: true }, { key: 'rd' }],
   computeDeptPl: () => ({ [P]: { depts: {
     sales: { sections: { s: { lines: { w: 100, b: 20, v: 8 } } } },
     rd: { sections: { r: { lines: { w: 200, t: 40 } } } },
@@ -84,7 +92,8 @@ const ctx = {
 };
 vm.createContext(ctx);
 const names = ['hcTeamHeads', 'hcHireTeams', 'budgetSpread', 'budgetLineParts', 'budgetPostings', 'budgetVendorSplit',
-  'budgetGlDetailRows', 'budgetHeadcountRows', 'budgetSaveProblems'];
+  'budgetGlDetailRows', 'budgetOnStaff', 'budgetQuotaLines', 'budgetQuotaRows', 'budgetRequisitionRows', 'budgetHeadcountRows',
+  'budgetSaveProblems'];
 const payTypes = be.match(/const BUDGET_PAY_TYPES = .*?;/)[0];
 vm.runInContext(`${payTypes}\n${names.map(fnSource).join('\n')}\nObject.assign(this, { ${names.join(', ')} });`, ctx);
 
@@ -109,9 +118,25 @@ check('cost of revenue adds up to the cent',
 check('labor has no vendor', pick('cogs', 'Support', '5010').length === 1 && !pick('cogs', 'Support', '5010')[0].vendor_name);
 
 console.log('headcount');
-const heads = ctx.budgetHeadcountRows('v', 'o', '2026-09', detail);
+const seller = { emp: { name: 'Ada', hire: '2025-01-01' }, empId: 'E1', id: 'E1', team: 'Sales', role: 'Account Executive', region: 'West' };
+const seat = { empId: 'BEMP-27001', id: 'BREQ-0001', seatKey: 'sales:Sales:0', team: 'Sales', role: 'Account Executive', region: 'East', start: '2027-01-01' };
+ctx.STATE.hcReqs = [
+  { id: 'BREQ-0001', dept: 'sales', heads: 1, start: '2027-01-01', role: 'Account Executive', region: 'East', source: 'sales', seatKey: 'sales:Sales:0', salary: 100000 },
+  { id: 'BREQ-0002', dept: 'rd', heads: 2, start: '2027-01-01', salary: 150000 },
+];
+const reqs = ctx.budgetRequisitionRows('v', 'o', '2026-09', [seller, seat]);
+const quotaLines = ctx.budgetQuotaLines([seller, seat]);
+const quotas = ctx.budgetQuotaRows('v', 'o', '2026-09', quotaLines);
+const heads = ctx.budgetHeadcountRows('v', 'o', '2026-09', detail, quotaLines, reqs);
 check('heads come from the plan by department', heads.map(r => r.department + r.headcount_ending).join() === 'Sales2,Engineering2,Product1');
 check('hires, exits and pay are on the row', heads[0].new_hires === 1 && heads[0].attrition === 1 && heads[0].monthly_cash_payroll_cost === 128);
+check('quota on the row is what its people carry', heads[0].quota_capacity_arr === 1800000 && heads[0].ramped_quota_capacity_arr === 1500000
+  && heads[1].quota_capacity_arr === 0);
+check('a planned seller has a quota under the budget employee number', quotas.map(r => r.employee_id + ' ' + r.quota_status + ' ' + r.monthly_quota_arr).join()
+  === 'E1 Filled 100000,BEMP-27001 Open Req 50000', JSON.stringify(quotas));
+check('every seat has a requisition row', reqs.map(r => r.req_id).join() === 'BREQ-0001,BREQ-0002,BREQ-0002-2' && heads[0].open_requisitions === 1);
+check('a frozen seat is on hold and names no hire', reqs[1].status === 'On hold' && reqs[1].approved_flag === 'No' && !reqs[1].source
+  && reqs[0].source.startsWith('BEMP-27001'));
 const split = ctx.hcHireTeams('rd', [{ team: 'Engineering', heads: 6 }, { team: 'Product', heads: 2 }], { Engineering: 6, Product: 2 }, 4);
 check('new hires keep the department mix', split.Engineering === 3 && split.Product === 1, JSON.stringify(split));
 
@@ -121,7 +146,8 @@ const tables = (rows) => ({
   budget_income_statement: [{ period: P, revenue: 1000, cost_of_revenue: 100.01, sales_and_marketing: 128, research_and_development: 240,
     general_and_administrative: 0, depreciation_and_amortization: 30, interest_expense: 10, tax_expense: 50, net_income: net }],
   budget_cash_flow_statement: [{ period: P, ending_cash: 5 }], budget_balance_sheet: [{ period: P, cash: 5 }],
-  budget_headcount_plan: heads, budget_gl_detail: rows,
+  budget_headcount_plan: heads, budget_gl_detail: rows, budget_sales_quotas: quotas,
+  budget_employees: [1, 2, 3, 4, 5].map(i => ({ employee_id: 'E' + i, hire_date: '2025-01-01', termination_date: '' })),
 });
 check('a budget that adds up has nothing to report', ctx.budgetSaveProblems(tables(detail)).length === 0,
   ctx.budgetSaveProblems(tables(detail)).join(' '));
@@ -129,6 +155,10 @@ check('a missing account names its line',
   ctx.budgetSaveProblems(tables(detail.filter(r => r.account_number !== '6420'))).some(t => t.includes('Jan 2027 Research & Development: accounts are $30 below')));
 check('headcount must equal the plan',
   ctx.budgetSaveProblems({ ...tables(detail), budget_headcount_plan: heads.slice(1) }).some(t => t.includes('headcount by department is 3 and the plan is 5')));
+check('the people list must equal the plan',
+  ctx.budgetSaveProblems({ ...tables(detail), budget_employees: tables(detail).budget_employees.slice(1) }).some(t => t.includes('the people list has 4 and the plan is 5')));
+check('quota by person must equal the Sales tab',
+  ctx.budgetSaveProblems({ ...tables(detail), budget_sales_quotas: quotas.slice(1) }).some(t => t.includes('quota by person is $25,000 and the Sales tab is $125,000')));
 ctx.computeGtmPlan = () => ({ [P]: { mqls: null } });
 check('unplanned program spend is not saved as $0',
   ctx.budgetSaveProblems(tables(detail)).some(t => t.includes('Marketing program spend is not planned') && t.includes('October is not loaded.')));
