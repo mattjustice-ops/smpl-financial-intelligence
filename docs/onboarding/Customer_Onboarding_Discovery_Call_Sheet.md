@@ -228,7 +228,7 @@ Ask which they trust and can supply; skip what is irrelevant:
 
 > Under GAAP (ASC 340-40), commissions that are incremental costs of obtaining a contract are capitalized and amortized over the period of benefit, including expected renewals when renewal commissions are not commensurate. Contracts with a benefit period of a year or less may be expensed (practical expedient). Companies choose and document the amortization period, so the answers differ from company to company.
 >
-> **How SMPL uses the answers:** the Forecast and Budget engines read this policy; it is shown read-only and is not a lever. In the engines, commission **cash** follows payout timing (7.18), and commission **expense** follows amortization (7.15–7.17). Actuals come from the GL as booked.
+> **How SMPL uses the answers:** the Forecast and Budget engines run on the **comp plan file**. Answers 7.14–7.19 are checked against it, and a disagreement is shown. The file must carry, for each plan: rate, `capitalize`, `amortization_months`, `payout_lag_months` and `capitalize_payroll_taxes`. In the engines, commission **cash** follows the plan's payout delay, and commission **expense** follows its months. Actuals come from the GL as booked.
 >
 > **How SMPL checks them:** after connect, each answer is compared with the GL and the payout export:
 > - a deferred commissions asset exists if and only if commissions are capitalized;

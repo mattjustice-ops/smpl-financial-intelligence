@@ -496,7 +496,7 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
 <script src="/shared/smpl-workforce-groups.js?v=3"></script>
-<script src="/shared/smpl-commission-policy.js?v=3"></script>
+<script src="/shared/smpl-commission-policy.js?v=4"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script>
 (function(){
@@ -4143,25 +4143,16 @@ function salesTeamPlan() {
   return out;
 }
 
-const COMMISSION_TIMING_LABEL = {
-  month_of_booking: 'in the month of booking',
-  month_after_booking: 'the month after booking',
-  quarter_after_booking: 'the month after quarter end',
-  on_customer_payment: 'on customer payment',
-};
-
 /**
- * Policy the plan applies. Onboarding answers 7.14–7.20 are read-only here; where a question is
- * unanswered, the loaded commission plans' own treatment is used and labeled as such.
+ * What the commission plan has to work with and what needs attention. The comp plan runs the calculation. Onboarding
+ * answers 7.14–7.19 are checked against it, and a disagreement is named.
  */
 function commissionPolicy() {
   const inp = COMMISSION_INPUTS;
   const warnings = [];
   const notes = [];
   const pol = {
-    loaded: !!inp, warnings, notes, source: null,
-    noNewExp: false, capNew: false, capExp: false, monthsNew: null, monthsExp: null,
-    renewalPaid: true, timing: 'month_of_booking', lagMonths: 0, taxCapitalized: false,
+    loaded: !!inp, warnings, notes,
   };
   if (!inp) {
     warnings.push(COMMISSION_INPUTS_STATE === 'signin'
@@ -4172,89 +4163,23 @@ function commissionPolicy() {
     warnings.push('Until they load, commissions can’t be planned: they are left out of the P&L, cash and deferred commissions.');
     return pol;
   }
-  const a = (inp.policy && inp.policy.answers) || {};
-  const plans = inp.plans || [];
-  const planOf = kind => plans.find(p => p.opportunity_type === kind) || null;
-  const answered = ['capitalized', 'expensed', 'no_commissions'].includes(a['7.14']);
-  pol.source = answered ? 'onboarding' : 'loaded_plans';
   if (!inp.policy.gate_resolved) {
-    warnings.push(`Commission Policy Gate unresolved (question${(inp.policy.unresolved_questions || []).length > 1 ? 's' : ''} ${(inp.policy.unresolved_questions || []).join(', ')}). `
-      + 'Answer 7.14–7.20 in onboarding; until then the plan uses the loaded commission plans’ treatment.');
+    const open = inp.policy.unresolved_questions || [];
+    notes.push(`Onboarding commission question${open.length === 1 ? '' : 's'} ${open.join(', ')} ${open.length === 1 ? 'is' : 'are'} unanswered, so the comp plan is not checked against ${open.length === 1 ? 'it' : 'them'}.`);
   }
+  SMPLCommissionPolicy.answerConflicts(inp, BUD_P[0]).forEach(s => warnings.push(s + '. The comp plan is used.'));
   (inp.policy.checks || []).filter(c => c.status === 'conflict').forEach(c => {
     warnings.push(`Policy check conflict (${c.questions}): ${c.finding}.${c.customer_action ? ' ' + c.customer_action + '.' : ''}`);
   });
 
-  const months = v => (v != null && /^\d+$/.test(String(v)) ? Number(v) : null);
-  const treat = (kind, qMonths) => {
-    const plan = planOf(kind);
-    if (answered) {
-      const cap = a['7.14'] === 'capitalized';
-      let n = cap ? months(a[qMonths]) : null;
-      if (cap && n == null) {
-        n = plan ? plan.amortization_months : null;
-        warnings.push(`${qMonths} (amortization months) is unanswered; using the loaded plan’s ${n != null ? n + ' months' : '— none loaded'}.`);
-      }
-      if (cap && plan && plan.amortization_months && n !== plan.amortization_months) {
-        notes.push(`${qMonths} says ${n} months; loaded plan ${plan.plan_id} amortizes over ${plan.amortization_months}. Plan cohorts use ${n}; the opening balance runs off on its loaded schedule.`);
-      }
-      return { cap: cap && n > 0, months: n };
-    }
-    if (!plan) return { cap: false, months: null };
-    return { cap: plan.capitalize === true && plan.amortization_months > 0, months: plan.amortization_months };
-  };
-  pol.noNewExp = a['7.14'] === 'no_commissions';
-  const tn = treat('new_business', '7.15');
-  const te = treat('expansion', '7.16');
-  pol.capNew = tn.cap; pol.monthsNew = tn.months;
-  pol.capExp = te.cap; pol.monthsExp = te.months;
-
-  const ren = planOf('renewal');
-  const renAnswer = a['7.17'];
-  if (renAnswer === 'not_paid') pol.renewalPaid = false;
-  else if (renAnswer == null && !ren) pol.renewalPaid = false;
-  if (renAnswer === 'capitalized' || (renAnswer == null && ren && ren.capitalize === true)) {
-    warnings.push('Renewal commissions are capitalized, but onboarding has no renewal amortization period; the plan expenses them until one is given.');
-  }
-
-  const newPlan = planOf('new_business');
-  const decArMonths = (() => {
-    const o = bsBopLock();
-    return o && o._decArPct != null ? Math.max(0, Math.round(o._decArPct / 100)) : null;
-  })();
-  if (a['7.18']) {
-    pol.timing = a['7.18'];
-    pol.lagMonths = a['7.18'] === 'month_after_booking' ? 1 : a['7.18'] === 'on_customer_payment' ? decArMonths : 0;
-    if (a['7.18'] === 'on_customer_payment') {
-      if (decArMonths == null) {
-        pol.lagMonths = 0;
-        warnings.push('Commissions are paid on customer payment, but the Dec close has no AR to time collections; payouts are shown in the month earned.');
-      } else {
-        notes.push(`Paid on customer payment: ${decArMonths} month${decArMonths === 1 ? '' : 's'} after booking (Dec close AR ÷ Dec revenue).`);
-      }
-    }
-  } else {
-    pol.timing = null;
-    pol.lagMonths = newPlan && newPlan.payout_lag_months != null ? newPlan.payout_lag_months : 0;
-  }
-  if (pol.lagMonths > 0 || pol.timing === 'quarter_after_booking') {
-    warnings.push(`Commissions earned in ${BUDGET_YEAR - 1} and paid in ${BUDGET_YEAR} are not in the plan: the Dec close has no accrued commissions line.`);
-  }
-  pol.taxCapitalized = a['7.19'] ? a['7.19'] === 'capitalized' : !!(newPlan && newPlan.capitalize_payroll_taxes);
   pol.returns = SMPLCommissionPolicy.returnsPolicy(inp, warnings, notes);
   (inp.missing || []).forEach(m => warnings.push('Not loaded: ' + m + '.'));
   return pol;
 }
 
-/** The comp plan in force for one deal type and month (shared with the Forecast Engine). */
-function commissionPlanAt(kind, p) {
-  return SMPLCommissionPolicy.planAt(COMMISSION_INPUTS && COMMISSION_INPUTS.plan_schedule, kind, p);
-}
-
-/** That plan's rate, or null when no plan covers the month. */
-function commissionRateAt(kind, p) {
-  const plan = commissionPlanAt(kind, p);
-  return plan && plan.base_commission_rate != null ? Number(plan.base_commission_rate) : null;
+/** One deal type's comp plan terms in one month (shared with the Forecast Engine). */
+function commissionTermsAt(kind, p) {
+  return SMPLCommissionPolicy.terms(COMMISSION_INPUTS && COMMISSION_INPUTS.plan_schedule, kind, p);
 }
 
 /** Renewing ARR as a share of beginning ARR, from the renewal schedule for the months before the budget year. */
@@ -4273,106 +4198,50 @@ function renewalShareOfBop() {
   return bop > 0 ? { share: base / bop, months } : null;
 }
 
-/**
- * Commissions earned (planned bookings × the comp plan's rate that month), paid (policy timing), capitalized and
- * amortized straight-line from the month incurred (1/n that month), expensed, and the deferred
- * commissions roll-forward from the Dec close. The opening balance runs off as past deals amortize.
- */
 /** Balance sheet vs commission schedule: a month-rounded roll-forward can sit a cent off the schedule's cumulative rounding. */
 function tiesWithinACent(diff) {
   return Math.abs(Math.round(diff * 100)) <= 1;
 }
 
+/**
+ * Budget commissions: planned ARR through the comp plan, on the roll-forward the Forecast Engine uses. The opening is the
+ * Dec close, and past deals run off on their schedule. A deal type the plan does not cover or leaves blank is named.
+ */
 function computeCommissionPlan() {
   const pol = commissionPolicy();
   const inp = COMMISSION_INPUTS;
   const arr = computeBudgetArr();
   const open = bsBopLock();
-  const n = BUD_P.length;
-  const uncovered = kind => BUD_P.filter(p => commissionRateAt(kind, p) == null);
+  const schedule = pol.loaded ? inp.plan_schedule || [] : [];
   const renShare = pol.loaded ? renewalShareOfBop() : null;
-  if (pol.loaded) {
-    const name = (kind, label) => {
-      const gap = uncovered(kind);
-      if (gap.length) pol.warnings.push(`No ${label} commission plan covers ${gap.length === BUD_P.length ? BUDGET_YEAR : gap.join(', ')}; those commissions are not in the plan.`);
-    };
-    if (!pol.noNewExp) { name('new_business', 'new business'); name('expansion', 'expansion'); }
-    if (pol.renewalPaid) {
-      name('renewal', 'renewal');
-      if (!renShare) pol.warnings.push('No renewal schedule is loaded; renewal commissions are not in the plan.');
-    }
-  }
   const taxLoaded = hcPayrollRates().taxRate;
   if (pol.loaded && taxLoaded == null) pol.warnings.push('The payroll tax rate policy is not loaded; payroll tax on commissions is not in the plan.');
   const taxRate = taxLoaded || 0;
 
-  const earned = BUD_P.map(p => {
+  const runoff = inp && inp.opening && Array.isArray(inp.opening.runoff) ? inp.opening.runoff : null;
+  const dcOpen = open.dc_current != null && open.dc_noncurrent != null ? open.dc_current + open.dc_noncurrent : null;
+  const base = Object.fromEntries(BUD_P.map(p => {
     const a = arr[p] || {};
-    if (!pol.loaded) {
-      return { nb: 0, exp: 0, ren: 0, react: 0, nbBase: null, expBase: null, renBase: null, reactBase: null };
-    }
-    const rate = kind => commissionRateAt(kind, p);
-    const ret = pol.returns;
-    const reactBase = ret.reactShare != null ? (a.react || 0) * ret.reactShare : 0;
-    const reactToNb = ret.reactRate === 'new_business';
-    const nbBase = (a.nb || 0) + (reactToNb ? reactBase : 0);
-    const expBase = (ret.expShare != null ? (a.exp || 0) * ret.expShare : 0) + (reactToNb ? 0 : reactBase);
-    const renBase = renShare ? (a.bop || 0) * renShare.share : 0;
-    return {
-      nb: pol.noNewExp ? 0 : nbBase * (rate('new_business') || 0),
-      exp: pol.noNewExp ? 0 : expBase * (rate('expansion') || 0),
-      ren: pol.renewalPaid ? renBase * (rate('renewal') || 0) : 0,
-      react: pol.noNewExp ? 0 : reactBase * ((reactToNb ? rate('new_business') : rate('expansion')) || 0),
-      nbBase, expBase, renBase, reactBase,
-    };
+    return [p, { nb: a.nb, exp: a.exp, react: a.react, ren: renShare ? (a.bop || 0) * renShare.share : 0 }];
+  }));
+  const roll = SMPLCommissionPolicy.roll({
+    schedule, periods: BUD_P, base, returns: pol.returns || {}, taxRate, opening: { balance: dcOpen, runoff },
   });
-  if (pol.loaded && !pol.noNewExp) {
+  if (pol.loaded) {
+    const none = !schedule.length && ((inp.policy && inp.policy.answers) || {})['7.14'] === 'no_commissions';
+    if (!none) roll.gaps.forEach(g => pol.warnings.push(`${g}; those commissions are not in the plan.`));
+    if (!renShare && schedule.some(r => r.opportunity_type === 'renewal')) pol.warnings.push('No renewal schedule is loaded; renewal commissions are not in the plan.');
+    if (roll.delayed) pol.warnings.push(`Commissions earned in ${BUDGET_YEAR - 1} and paid in ${BUDGET_YEAR} are not in the plan: the Dec close has no accrued commissions line.`);
     const ret = pol.returns;
     const fyArr = k => BUD_P.reduce((s, p) => s + ((arr[p] || {})[k] || 0), 0);
-    if (ret.reactShare == null && fyArr('react') > 0.5) {
+    if (schedule.length && ret.reactShare == null && fyArr('react') > 0.5) {
       pol.warnings.push(`Reactivation commissions are not in the plan: ${ret.reactReason}. Planned reactivation ARR ${fmtM(fyArr('react'))} has no commission.`);
     }
-    if (ret.expShare == null && fyArr('exp') > 0.5) {
+    if (schedule.length && ret.expShare == null && fyArr('exp') > 0.5) {
       pol.warnings.push(`Expansion commissions are not in the plan: ${ret.expReason}. Planned expansion ARR ${fmtM(fyArr('exp'))} has no commission.`);
     }
   }
 
-  const paidIndex = i => {
-    if (pol.timing === 'quarter_after_booking') return (Math.floor(i / 3) + 1) * 3;
-    return i + (pol.lagMonths || 0);
-  };
-  const paid = BUD_P.map(() => ({ nb: 0, exp: 0, ren: 0 }));
-  earned.forEach((e, i) => {
-    const j = paidIndex(i);
-    if (j < n) { paid[j].nb += e.nb; paid[j].exp += e.exp; paid[j].ren += e.ren; }
-  });
-
-  const cohorts = [];
-  const capitalized = new Array(n).fill(0);
-  const expensedNewExp = new Array(n).fill(0);
-  const taxExpensed = new Array(n).fill(0);
-  const tax = new Array(n).fill(0);
-  for (let i = 0; i < n; i++) {
-    const e = earned[i];
-    if (pol.capNew && e.nb) { cohorts.push({ start: i, amount: e.nb, months: pol.monthsNew }); capitalized[i] += e.nb; }
-    else expensedNewExp[i] += e.nb;
-    if (pol.capExp && e.exp) { cohorts.push({ start: i, amount: e.exp, months: pol.monthsExp }); capitalized[i] += e.exp; }
-    else expensedNewExp[i] += e.exp;
-    const pd = paid[i];
-    tax[i] = (pd.nb + pd.exp + pd.ren) * taxRate;
-    let taxCap = 0;
-    if (pol.taxCapitalized && pol.capNew && pd.nb) { cohorts.push({ start: i, amount: pd.nb * taxRate, months: pol.monthsNew }); taxCap += pd.nb * taxRate; }
-    if (pol.taxCapitalized && pol.capExp && pd.exp) { cohorts.push({ start: i, amount: pd.exp * taxRate, months: pol.monthsExp }); taxCap += pd.exp * taxRate; }
-    capitalized[i] += taxCap;
-    taxExpensed[i] = tax[i] - taxCap;
-  }
-  const cohortAmort = (c, k) => (k >= c.start && k < c.start + c.months ? c.amount / c.months : 0);
-
-  const runoff = inp && inp.opening && Array.isArray(inp.opening.runoff) ? inp.opening.runoff : null;
-  const runoffBy = {};
-  if (runoff) runoff.forEach(r => { runoffBy[r.period] = r.amortization; });
-  const runoffAfter = j => (runoff ? runoff.slice(j + 1, j + 13).reduce((s, r) => s + r.amortization, 0) : 0);
-  const dcOpen = open.dc_current != null && open.dc_noncurrent != null ? open.dc_current + open.dc_noncurrent : null;
   const scheduleBalance = inp && inp.opening ? inp.opening.balance : null;
   const tie = {
     bs: dcOpen,
@@ -4387,43 +4256,7 @@ function computeCommissionPlan() {
   if (tie.diff != null && !tiesWithinACent(tie.diff)) {
     pol.warnings.push(`Dec ${BUDGET_YEAR - 1} deferred commissions on the balance sheet (${fmtM(dcOpen)}) ≠ their amortization schedule (${fmtM(scheduleBalance)}); difference ${fmtM(tie.diff)}.`);
   }
-
-  const out = { policy: pol, tie, taxRate, renShare, months: {} };
-  let dc = dcOpen != null ? dcOpen : 0;
-  let accrued = 0;
-  for (let j = 0; j < n; j++) {
-    const p = BUD_P[j];
-    const amortOpen = runoff ? (runoffBy[p] || 0) : 0;
-    const amortPlan = cohorts.reduce((s, c) => s + cohortAmort(c, j), 0);
-    const amort = amortOpen + amortPlan;
-    const dcBeg = dc;
-    dc = dcBeg + capitalized[j] - amort;
-    let curPlan = 0;
-    for (const c of cohorts) {
-      if (c.start > j) continue;
-      for (let k = j + 1; k <= j + 12; k++) curPlan += cohortAmort(c, k);
-    }
-    const current = Math.min(dc, runoffAfter(j) + curPlan);
-    const earnedTot = earned[j].nb + earned[j].exp + earned[j].ren;
-    const paidTot = paid[j].nb + paid[j].exp + paid[j].ren;
-    const accBeg = accrued;
-    accrued = accBeg + earnedTot - paidTot;
-    const expNewExp = amort + expensedNewExp[j];
-    const expRen = earned[j].ren;
-    // Payroll tax sits in Sales payroll taxes. Only tax the policy capitalizes is in the roll-forward.
-    const payouts = paidTot;
-    const expense = expNewExp + expRen;
-    out.months[p] = {
-      earned: earned[j], paid: paid[j], earnedTot, paidTot, tax: tax[j], payouts,
-      capitalized: capitalized[j], amortOpen, amortPlan, amort,
-      expensedNewExp: expensedNewExp[j], expNewExp, expRen, taxExpensed: taxExpensed[j], expense,
-      dcBeg, dcEnd: dc, dcCurrent: current, dcNoncurrent: dc - current,
-      accruedBeg: accBeg, accruedEnd: accrued,
-      chg_dc: dcBeg - dc, chg_accrued: accrued - accBeg,
-      payout_check: payouts + (tax[j] - taxExpensed[j]) - (expense + (dc - dcBeg) - (accrued - accBeg)),
-    };
-  }
-  return out;
+  return { policy: pol, tie, taxRate, renShare, roll, months: roll.months };
 }
 
 /**
@@ -7732,20 +7565,6 @@ function renderBS() {
   return html;
 }
 
-/** One budget month in the shared table's rows, Sales and Customer Success apart. */
-function commissionRowValues(x) {
-  const sales = o => o.nb + o.exp;
-  return {
-    earnedNb: x.earned.nb, earnedExp: x.earned.exp, earnedReact: x.earned.react || 0,
-    earnedSales: sales(x.earned), earnedCs: x.earned.ren, earnedTot: x.earnedTot,
-    paidSales: sales(x.paid), paidCs: x.paid.ren, payouts: x.payouts,
-    dcBeg: x.dcBeg, capitalized: x.capitalized, amortPast: -x.amortOpen, amortNew: -x.amortPlan,
-    dcEnd: x.dcEnd, dcCurrent: x.dcCurrent, dcNoncurrent: x.dcNoncurrent,
-    amort: x.amort, expensedNew: x.expensedNewExp, expSales: x.expNewExp, expCs: x.expRen,
-    expense: x.expense, accruedEnd: x.accruedEnd, tax: x.tax,
-  };
-}
-
 /** Deferred commissions roll-forward, payouts and the read-only policy behind them. */
 function renderCommissionRollforward(comm) {
   const pol = comm.policy;
@@ -7754,12 +7573,7 @@ function renderCommissionRollforward(comm) {
   const m = comm.months;
   const fy = k => BUD_P.reduce((s, p) => s + (m[p][k] || 0), 0);
   const pct = v => (v == null ? '—' : (v * 100).toFixed(2) + '%');
-  const months = n => (n ? n + ' months' : '—');
-  const treatment = (cap, n) => (cap ? `capitalized, ${months(n)} straight-line from the month incurred` : 'expensed when earned');
-  const timing = pol.timing ? COMMISSION_TIMING_LABEL[pol.timing] : (pol.lagMonths ? `${pol.lagMonths} month(s) after booking` : 'in the month of booking');
-  const sourceLabel = !pol.loaded ? 'not loaded'
-    : pol.source === 'onboarding' ? 'onboarding answers 7.14–7.20 (read-only)'
-    : 'loaded commission plans (onboarding 7.14–7.20 unanswered)';
+  const sourceLabel = pol.loaded ? 'the loaded comp plan (read-only)' : 'not loaded';
   const ret = pol.returns || null;
   const tie = comm.tie;
   const tieOk = tie.diff != null && tiesWithinACent(tie.diff);
@@ -7795,16 +7609,12 @@ function renderCommissionRollforward(comm) {
       : hcPayrollRates().taxRate != null ? 'employer payroll tax policy' : 'not loaded';
   html += `<div class="tbl-clip"><div class="tbl-round" style="max-width:980px">${SMPLCommissionPolicy.tableHtml({
     cls: 'bud-tbl in-clip', word: 'Plan', inputs: inp, returns: ret, periods: BUD_P, money: fmtM,
-    treatNew: pol.noNewExp ? 'none' : treatment(pol.capNew, pol.monthsNew),
-    treatExp: pol.noNewExp ? 'none' : treatment(pol.capExp, pol.monthsExp),
-    renewal: pol.renewalPaid ? 'expensed when earned' : 'none',
-    timing,
-    tax: `${pol.taxCapitalized ? 'capitalized with the commission' : 'expensed when paid, in Sales payroll taxes,'} at ${pct(comm.taxRate)} of commissions paid (${taxSource})`,
+    taxRate: comm.taxRate, taxSource,
     renewalBase: `renewing ARR = beginning ARR × ${comm.renShare ? pct(comm.renShare.share) : '—'} (renewal schedule ÷ beginning ARR${comm.renShare ? ', ' + comm.renShare.months[0] + ' to ' + comm.renShare.months[comm.renShare.months.length - 1] : ''})`,
   })}</div></div>`;
 
   const rfRows = SMPLCommissionPolicy.rollRows(ret);
-  const cells = Object.fromEntries(BUD_P.map(p => [p, commissionRowValues(m[p])]));
+  const cells = Object.fromEntries(BUD_P.map(p => [p, SMPLCommissionPolicy.rowValues(m[p])]));
   html += `<div class="tbl-clip full sheet"><div class="tbl-scroll"><table class="bud-tbl in-clip"><thead><tr><th></th>${BUD_P.map(p => `<th class="bud-h">${p}</th>`).join('')}<th>FY</th><th></th></tr></thead><tbody>`;
   for (const r of rfRows) {
     if (r.type === 'sec') { html += `<tr class="sec"><td colspan="${colSpan}">${r.label}</td></tr>`; continue; }
@@ -13669,53 +13479,52 @@ function buildBudgetCommissionRows(vid, org, asOf) {
   const ren = cm.renShare;
   const kinds = [
     {
-      key: 'nb', kind: 'new_business', planned: !pol.noNewExp,
-      cap: pol.capNew, months: pol.monthsNew, base: e => e.nbBase,
+      key: 'nb', kind: 'new_business', planned: true, base: e => e.nbBase,
       source: `Budget Engine: planned new business ARR${reactKind === 'new_business' ? ' + commissionable reactivation ARR' : ''} x comp plan new business rate`,
     },
     {
-      key: 'exp', kind: 'expansion', planned: !pol.noNewExp,
-      cap: pol.capExp, months: pol.monthsExp, base: e => e.expBase,
+      key: 'exp', kind: 'expansion', planned: true, base: e => e.expBase,
       source: 'Budget Engine: ' + ([
         ret.expShare != null ? `planned expansion ARR${ret.expShare < 1 ? ' above prior level' : ''}` : null,
         reactKind === 'expansion' ? 'commissionable reactivation ARR' : null,
       ].filter(Boolean).join(' + ') || 'no commissionable expansion ARR') + ' x comp plan expansion rate',
     },
     {
-      key: 'ren', kind: 'renewal', planned: pol.renewalPaid && !!ren,
-      cap: false, months: 0, base: e => e.renBase,
+      key: 'ren', kind: 'renewal', planned: !!ren, base: e => e.renBase,
       source: ren ? `Budget Engine: beginning ARR x ${ren.months[0]}..${ren.months[ren.months.length - 1]} renewal share x renewal rate` : '',
     },
   ];
   const schedule = [];
   BUD_P.forEach(p => {
     const m = cm.months[p];
-    kinds.filter(k => k.planned && commissionRateAt(k.kind, p) != null).forEach(k => {
+    kinds.filter(k => k.planned).forEach(k => {
+      const terms = commissionTermsAt(k.kind, p);
+      if (!terms.plan || terms.missing.length) return;
       const payout = m.earned[k.key];
       schedule.push({
         budget_version_id: vid, organization_id: org, version: 'Budget', period: p, as_of_period: asOf,
-        plan_id: commissionPlanAt(k.kind, p).plan_id, commission_base_arr: k.base(m.earned), commission_rate: commissionRateAt(k.kind, p),
-        commission_payout: payout, capitalize: k.cap ? 'Y' : 'N',
-        capitalized_amount: k.cap ? payout : 0, expensed_amount: k.cap ? 0 : payout,
-        amortization_months: k.cap ? k.months : 0, source: k.source,
+        plan_id: terms.plan.plan_id, commission_base_arr: k.base(m.earned), commission_rate: terms.rate,
+        commission_payout: payout, capitalize: terms.capitalize ? 'Y' : 'N',
+        capitalized_amount: terms.capitalize ? payout : 0, expensed_amount: terms.capitalize ? 0 : payout,
+        amortization_months: terms.capitalize ? terms.months : 0, source: k.source,
       });
     });
   });
-  const capMonths = pol.capNew ? pol.monthsNew : pol.capExp ? pol.monthsExp : 0;
   const notes = [
     'Budget Engine roll-forward from the Dec close',
-    pol.taxCapitalized ? 'payroll tax on capitalized commissions is capitalized' : 'payroll tax expensed',
-    pol.lagMonths > 0 || pol.timing === 'quarter_after_booking' ? 'payouts are cash paid (lagged from earned)' : 'payouts paid in the month earned',
+    cm.roll.taxCapitalized ? 'payroll tax on capitalized commissions is capitalized' : 'payroll tax expensed',
+    cm.roll.delayed ? 'payouts are cash paid (lagged from earned)' : 'payouts paid in the month earned',
   ].join('; ');
   const rollforward = BUD_P.map(p => {
     const m = cm.months[p];
+    const spread = ['new_business', 'expansion', 'renewal'].map(kind => commissionTermsAt(kind, p)).find(x => x.capitalize && !x.missing.length);
     return {
       budget_version_id: vid, organization_id: org, version: 'Budget', period: p, as_of_period: asOf,
       beginning_deferred_commissions: m.dcBeg, capitalized_commissions: m.capitalized,
       commission_amortization: m.amort, ending_deferred_commissions: m.dcEnd,
       current_portion: m.dcCurrent, noncurrent_portion: m.dcNoncurrent,
-      expensed_commissions: m.expensedNewExp + m.expRen, total_commission_payouts: m.paidTot,
-      payroll_tax_on_commissions: m.tax, amortization_months: capMonths, notes,
+      expensed_commissions: m.expensedNewExp + m.expensedRen, total_commission_payouts: m.payouts,
+      payroll_tax_on_commissions: m.taxExpensed + m.capitalizedTax, amortization_months: spread ? spread.months : 0, notes,
     };
   });
   return { budget_commission_schedule: schedule, budget_deferred_commissions_rollforward: rollforward };

@@ -1,10 +1,10 @@
 """Commission inputs for the planning engines (ASC 340-40), read from loaded data only.
 
 - Policy: onboarding answers 7.14–7.20, read-only, with the Commission Policy Gate status and the
-  readiness checks of those answers against the books.
-- Plans: each plan's opportunity type, capitalize flag, amortization months and base rate from the most
+  readiness checks of those answers against the books. The engines check them against the plan and never run on them.
+- Plans: each plan's opportunity type, capitalize flag, amortization months, payout delay, payroll tax flag and rate from the most
   recently imported ``*_commission_plans`` file, with its import day and start month (``plan_schedule``).
-  The Forecast and Budget engines use these rates. A payout file sets no rate.
+  The Forecast and Budget engines use these terms. A payout file sets no rate.
 - Renewals: ARR up for renewal by month from ``forecast_renewal_pipeline``, the base for renewal commissions,
   after ``as_of`` (``renewals``) and for the 12 months through it (``renewal_base``).
 - Opening layer: deferred commissions at ``as_of`` and how they amortize. Closed months are compiled from the

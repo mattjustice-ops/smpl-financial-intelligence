@@ -288,7 +288,10 @@ vm.createContext(capexBox);
 vm.runInContext(`
 var FC_P = ["2026-10"];
 function getDisplayIS() { return { da: da }; }
-${["fcGlNorm", "fcForecastGlBookRows", "fcCloseGlBalances", "fcBsLineAmount", "fcExportBalanceSheetGl"].map(n => extract(html, n)).join("\n")}
+var commissions = { months: {} };
+function fcForecastCommissionRoll() { return commissions; }
+${html.match(/var FC_CAPITALIZED_TAX=[^;]+;/)[0]}
+${["fcGlNorm", "fcIsAccruedCommission", "fcForecastGlBookRows", "fcCloseGlBalances", "fcBsLineAmount", "fcExportBalanceSheetGl"].map(n => extract(html, n)).join("\n")}
 this.fcExportBalanceSheetGl = fcExportBalanceSheetGl;
 `, capexBox);
 const saved = ppe => capexBox.fcExportBalanceSheetGl({ "2026-10": { ppe, other_assets: 430, cash: 840 } });
@@ -303,6 +306,18 @@ capexBox.da = 120;
 const moreDa = saved(1045);
 check("the depreciation row follows this version's depreciation expense",
   part(moreDa, "1500", false) === 165 && part(moreDa, "1500", true) === -120);
+// A payout delay has its own account, and capitalized payroll tax its own row.
+capexBox.commissions = { accruedAccount: "2070", months: { "2026-10": { accruedEnd: 900, capitalizedTax: 40 } } };
+capexBox.window.SMPL_FORECAST_GL_BOOK.close_balances.push(
+  { account_number: "2070", account_name: "Accrued Commissions", statement: "Balance Sheet", amount: -500 },
+  { account_number: "2600", account_name: "Other Liabilities", statement: "Balance Sheet", amount: -1000 },
+  { account_number: "1250", account_name: "Deferred Commissions - Current", statement: "Balance Sheet", amount: 300 });
+const accrual = capexBox.fcExportBalanceSheetGl({ "2026-10": { ppe: 1045, other_assets: 430, cash: 840, other_liab: 1900, deferred_commissions_current: 450 } });
+check("accrued commissions are saved on their account and not again in other liabilities",
+  part(accrual, "2070", false) === -400 && part(accrual, "2600", false) === 0);
+check("capitalized payroll tax is a marked row inside deferred commissions",
+  accrual.filter(r => r.account_number === "1250").map(r => r.amount).sort((a, b) => a - b).join() === "40,110"
+  && accrual.some(r => r.account_number === "1250" && r.amount === 40 && r.notes === "Payroll tax capitalized with commissions"));
 const property = amount => monthTables(monthDetail.concat([
   { ...monthDetail[3], account_number: "1500", forecast_amount: amount },
   { ...monthDetail[3], account_number: "2000", forecast_amount: -amount },

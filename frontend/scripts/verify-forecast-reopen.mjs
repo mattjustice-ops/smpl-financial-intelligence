@@ -40,7 +40,7 @@ const sandbox = {
   fcWorkforce: () => ({ reqs: [] }),
   fcSalesEnsureReqs: () => [{ id: "R-3" }],
   fcArrAtDefault: () => sandbox.atDefault,
-  fcForecastCommissionRoll: () => ({ months: { "2026-10": { expense: 8000, sales: 7000, cs: 1000, paid: 10000 }, "2026-11": null } }),
+  fcForecastCommissionRoll: () => ({ months: { "2026-10": { expense: 8000, expNewExp: 7000, expRen: 1000, taxedPaid: 10000 }, "2026-11": null } }),
   fcHcRates: () => ({ taxRate: 0.08, loaded: { taxRate: 0.08 } }),
   window: {
     SMPLOutlook: {
@@ -56,7 +56,7 @@ const sandbox = {
 };
 vm.createContext(sandbox);
 vm.runInContext(["fcGlNorm", "fcForecastGlBookReady", "fcForecastGlBook", "fcPlSplitKey", "fcGlHasDepartment", "fcGlOpexBase", "fcGlCogsDetail", "fcBaseReqs",
-  "fcHcOtherLoadedReqs", "fcHcOtherEnsureReqs", "fcHcOtherNet", "fcSavedReqListIsMissing", "fcReqActiveFrom", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta", "fcCommissionTax", "fcLedgerCommissionPaid", "fcCommissionTaxDelta"]
+  "fcHcOtherLoadedReqs", "fcHcOtherEnsureReqs", "fcHcOtherNet", "fcSavedReqListIsMissing", "fcReqActiveFrom", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta", "fcCommissionTax", "fcLedgerCapitalizedTax", "fcLedgerCommissionAccrued", "fcLedgerCommissionPaid", "fcCommissionTaxDelta"]
   .map(extract).join("\n"), sandbox);
 
 check("an open month's operating expense starts from the base ledger, not the loaded version",
