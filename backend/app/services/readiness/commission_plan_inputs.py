@@ -4,18 +4,16 @@
   readiness checks of those answers against the books.
 - Plans: each plan's opportunity type, capitalize flag, amortization months and base rate from the most
   recently imported ``*_commission_plans`` file, with its import day and start month (``plan_schedule``).
-  The Forecast engine uses these rates.
-- Renewals: ARR up for renewal by month from ``forecast_renewal_pipeline``, the base for renewal commissions.
-- Rates: trailing 12 months of loaded commission payouts, payouts ÷ commission base, by opportunity type.
-  A plan base rate is used only when that opportunity type has no loaded payout rate.
-- Opening layer: capitalized payouts through ``as_of``, amortized straight-line from the payout month
-  with cumulative amortization rounded half-up to the cent. The compiled balance is checked against
-  the close GL deferred commissions. A commission schedule or a deferred-commission roll-forward file
-  is not a source.
+  The Forecast and Budget engines use these rates. A payout file sets no rate.
+- Renewals: ARR up for renewal by month from ``forecast_renewal_pipeline``, the base for renewal commissions,
+  after ``as_of`` (``renewals``) and for the 12 months through it (``renewal_base``).
+- Opening layer: deferred commissions at ``as_of`` and how they amortize. Closed months are compiled from the
+  Actual GL. Months after the close are the deferred commissions of the forecast in use. A payout file, a
+  commission schedule, or a deferred-commission roll-forward file is not a source.
 - Returns (7.21–7.24): how customers back after cancelling or a pause and expansion after a contraction are
   paid, the share of returned / expansion ARR above the customer's prior level measured from the customer ARR history
   (``actual_customer_arr_history``; CRM opportunities when it isn't loaded), and what the loaded payouts
-  did with Reactivation opportunities.
+  did with Reactivation opportunities. The payouts are a check on the answers, never a plan input.
 - Clawbacks (7.41–7.42): the clawback window and amount recovered, checked against each plan's
   ``clawback_window_months`` and the loaded ``actual_commission_clawbacks`` rows.
 - Sales plan (7.25–7.29): expected attainment, quota credit, attainment period, expansion owner and variable
@@ -123,49 +121,6 @@ def opening_layer(cohorts: dict[str, list[tuple[Decimal, int]]], as_of: str) -> 
     }
 
 
-def clawback_removals(rows: list[dict[str, Any]], plans: dict[str, dict[str, Any]],
-                      missing: list[str]) -> dict[str, list[tuple[Decimal, int]]]:
-    """Negative cohort layers for capitalized commissions taken off the books by a clawback or write-down.
-
-    The commission paid ``A`` was capitalized in its payout month (booked period + the plan's payout lag) over the
-    plan's ``n`` months. From the removal month, the unamortized ``A × (n − k) / n`` (``k`` months amortized)
-    runs off negatively over the ``n − k`` months left, so the original layer stops amortizing and its balance is
-    zero. The loaded ``amortized_before_removal`` / ``unamortized_removed`` must agree to the cent, and the
-    removal is the booked ``unamortized_removed``; a row that can't be placed or doesn't agree is reported in
-    ``missing`` and not removed.
-    """
-    out: dict[str, list[tuple[Decimal, int]]] = defaultdict(list)
-    for r in rows:
-        who = f"actual_commission_clawbacks {r.get('customer_id')}"
-        plan = plans.get(str(r.get("plan_id") or ""))
-        if plan is not None and plan.get("capitalize") is False:
-            continue
-        paid, booked = _num(r.get("commission_paid")), str(r.get("booked_period") or "").strip()
-        n = plan and plan.get("amortization_months")
-        lag = plan and plan.get("payout_lag_months")
-        if plan is None or not n or lag is None or paid is None or not booked:
-            missing.append(f"{who}: needs a capitalized plan with amortization months and payout lag, the "
-                           f"commission paid and the booked period to come off the commission schedule")
-            continue
-        removed_at = to_period(str(r["period"]))
-        k = _age(removed_at, _padd(to_period(booked), lag)) - 1
-        if k < 0 or k >= n:
-            continue
-        amortized = _cents(paid * k / n)
-        # The books store the unamortized as the paid amount minus that cent, so the two add back to the commission.
-        unamortized = paid - amortized
-        expected = {"amortized_before_removal": amortized, "unamortized_removed": unamortized}
-        off = [f"{field} {loaded:,.2f} vs {expected[field]:,.2f}"
-               for field, loaded in ((field, _num(r.get(field))) for field in expected)
-               if loaded is not None and abs(loaded - expected[field]) >= CENT]
-        if off:
-            missing.append(f"{who}: {'; '.join(off)} on the {n}-month schedule; not taken off the schedule")
-            continue
-        booked_off = _num(r.get("unamortized_removed"))
-        out[removed_at].append((-(booked_off if booked_off is not None else unamortized), n - k))
-    return out
-
-
 def _rows(db: Session, table: str, org_id: uuid.UUID) -> list[dict[str, Any]] | None:
     from app.services.dashboard.query_utils import fetch_table_rows, table_exists
 
@@ -257,53 +212,78 @@ def renewing_arr(db: Session, org_id: uuid.UUID, as_of: str) -> dict[str, dict[s
     return {p: {k: float(v) for k, v in m.items()} for p, m in sorted(out.items())}
 
 
-def _payout_rows(
-    db: Session,
-    org_id: uuid.UUID,
-    as_of: str,
-    missing: list[str],
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """Actual commission payouts and renewal commissions through ``as_of``.
+def _forecast_deferred_commissions(db: Session, org: Organization, forecast_version: str | None) -> dict[str, Decimal]:
+    """Month-end deferred commissions of the forecast in use, the same balance sheet the engines open on."""
+    from app.api.deps.request_context import reset_compare_versions, set_compare_versions
+    from app.services.reporting.gl_balance_sheet import gl_balance_sheet_and_cash_flow_by_period
 
-    Closed-month commissions on the statements are the GL. These payout rows are
-    the cash detail and the capitalized cohorts. A commission schedule or a
-    deferred-commission roll-forward file is not read.
+    tokens = set_compare_versions(forecast_version, None)
+    try:
+        balance, _ = gl_balance_sheet_and_cash_flow_by_period(db, org.id, "forecast", roll_from_close=True)
+    except Exception:  # noqa: BLE001 — an unreadable ledger is reported as missing months
+        db.rollback()
+        return {}
+    finally:
+        reset_compare_versions(tokens)
+    out = {}
+    for period, row in balance.items():
+        parts = [row.get("deferred_commissions_current"), row.get("deferred_commissions_noncurrent")]
+        if any(v is not None for v in parts):
+            out[period] = _cents(sum((_num(v) or ZERO for v in parts), ZERO))
+    return out
+
+
+def roll_opening_forward(close: dict[str, Any], ending: dict[str, Decimal], as_of: str, amort_months: int,
+                         missing: list[str]) -> dict[str, Any] | None:
+    """The close opening carried through forecast months to ``as_of``.
+
+    Past deals keep their own runoff. What a forecast month capitalized is the change in its deferred commissions
+    plus that month's amortization, spread over the plan's months from that month. So the balance at ``as_of`` is
+    the forecast's, and the runoff adds to it.
     """
-    tables: list[str] = []
-    rows: list[dict[str, Any]] = []
-    payouts = _rows(db, "actual_commission_payouts", org_id)
-    if payouts is None:
-        missing.append("actual_commission_payouts is not loaded")
-    else:
-        tables.append("actual_commission_payouts")
-        rows.extend(dict(r, period=to_period(str(r["period"])), payout_table="actual_commission_payouts")
-                    for r in payouts if r.get("period"))
-    renewals = _rows(db, "actual_renewal_commissions", org_id)
-    if renewals is None:
-        missing.append("actual_renewal_commissions is not loaded")
-    else:
-        tables.append("actual_renewal_commissions")
-        for r in renewals:
-            if not r.get("period"):
-                continue
-            rows.append(dict(
-                r,
-                period=to_period(str(r["period"])),
-                plan_id=str(r.get("plan_id") or "PLAN-RENEWAL"),
-                payout_table="actual_renewal_commissions",
-            ))
-    rows = [r for r in rows if r["period"] <= as_of]
-    return rows, tables
+    past = {r["period"]: Decimal(str(r["amortization"])) for r in close["runoff"]}
+    cohorts: dict[str, list[tuple[Decimal, int]]] = {}
+    before = Decimal(str(close["balance"]))
+    for period in period_range(_padd(close["as_of"], 1), as_of):
+        if period not in ending:
+            missing.append(f"The forecast in use has no deferred commissions for {period}")
+            return None
+        fresh = sum((amount / n for layers in cohorts.values() for amount, n in layers), ZERO)
+        spread = ending[period] - before + past.get(period, ZERO) + fresh
+        amount = spread * amort_months / (amort_months - 1) if amort_months > 1 else ZERO
+        if amount < -CENT:
+            missing.append(f"{period}: the forecast's deferred commissions fall by more than their amortization")
+            return None
+        if amount > 0:
+            cohorts[period] = [(amount, amort_months)]
+        before = ending[period]
+    runoff = {p: a for p, a in past.items() if p > as_of}
+    for row in opening_layer(cohorts, as_of)["runoff"]:
+        runoff[row["period"]] = runoff.get(row["period"], ZERO) + Decimal(str(row["amortization"]))
+    rows = [{"period": p, "amortization": float(_cents(a))} for p, a in sorted(runoff.items())]
+    current = min(before, sum((Decimal(str(r["amortization"])) for r in rows[:12]), ZERO))
+    return {
+        **close,
+        "balance": float(before),
+        "current_portion": float(_cents(current)),
+        "noncurrent_portion": float(_cents(before - current)),
+        "runoff": rows,
+        "as_of": as_of,
+        "closed_through": close["as_of"],
+        "cohort_months": close["cohort_months"] + len(cohorts),
+    }
 
 
 def _gl_commission_opening(
     db: Session,
     org: Organization,
-    as_of: str,
+    through: str,
     amort_months: int,
     missing: list[str],
 ) -> dict[str, Any] | None:
     """Opening deferred commissions compiled from GL activity and the plan amortization months.
+
+    The opening is at the last closed month on or before ``through``.
 
     The first GL commission month is the opening balance. Each later closed month
     capitalizes the deferred-commission change plus Sales Commissions amortization.
@@ -329,7 +309,7 @@ def _gl_commission_opening(
             ),
             {"org": str(org.id)},
         ).mappings()
-    except Exception:  # noqa: BLE001 — an unreadable ledger leaves the payout path
+    except Exception:  # noqa: BLE001 — an unreadable ledger is reported as not loaded
         db.rollback()
         return None
 
@@ -338,7 +318,7 @@ def _gl_commission_opening(
         if not row.get("period"):
             continue
         period = to_period(row["period"])
-        if period > as_of:
+        if period > through:
             continue
         amount = _num(row.get("amount")) or ZERO
         if str(row.get("account_number")) == "6200":
@@ -349,6 +329,7 @@ def _gl_commission_opening(
         return None
 
     periods = sorted(by_month)
+    as_of = periods[-1]
     cohorts: dict[str, list[tuple[Decimal, int]]] = defaultdict(list)
     ending = ZERO
     first = periods[0]
@@ -412,7 +393,7 @@ def _gl_commission_opening(
         "complete": True,
         "gl_opening_month": first,
         "residual_before_gl_history": float(residual if residual > 0 else ZERO),
-        "clawback_removals": 0,
+        "closed_through": as_of,
     }
 
 
@@ -763,7 +744,12 @@ def clawback_policy(answers: dict[str, str], plans: dict[str, dict[str, Any]],
     }
 
 
-def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, Any]:
+#: Policy checks that compare the payout file with the books. The engines do not plan from that file.
+PAYOUT_FILE_CHECKS = ("commission_payouts_tie_to_gl", "commission_payout_detail")
+
+
+def build_plan_inputs(db: Session, org: Organization, as_of: str, forecast_version: str | None = None) -> dict[str, Any]:
+    """Commission inputs at ``as_of``. ``forecast_version`` is the forecast the months after the close come from."""
     from app.services.readiness.engine import _normalization_status, commission_policy_checks, normalize_answers
     from app.services.readiness.evidence import build_commission_facts
     from app.services.readiness.service import get_answers
@@ -780,7 +766,7 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
         "answered": any(v is not None for v in commission_answers.values()),
         "gate_resolved": gate["resolved"],
         "unresolved_questions": gate["unresolved_questions"],
-        "checks": commission_policy_checks(answers, facts),
+        "checks": [c for c in commission_policy_checks(answers, facts) if c["id"] not in PAYOUT_FILE_CHECKS],
         "checks_as_of": facts.get("as_of"),
     }
 
@@ -800,113 +786,36 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
     clawbacks = clawback_policy(answers, plans, clawback_rows, missing, terms)
     sales = sales_plan(db, org.id, answers, as_of)
     team = sales_team(db, org.id, answers, as_of, sales["measured"], close=facts.get("as_of"))
-    payouts, tables = _payout_rows(db, org.id, as_of, missing)
     amort_months = [p["amortization_months"] for p in plans.values()
                     if p.get("capitalize") and p.get("amortization_months")]
-    window_start = _padd(as_of, 1 - max(amort_months)) if amort_months else as_of
-    covered = {r["period"] for r in payouts if r.get("payout_table") == "actual_commission_payouts"}
-    gap = [p for p in period_range(window_start, as_of) if p not in covered]
-    if gap:
-        missing.append(
-            f"commission payouts have no rows for {gap[0]}–{gap[-1]}"
-            if len(gap) > 1 else f"commission payouts have no rows for {gap[0]}"
-        )
-
-    cohorts: dict[str, list[tuple[Decimal, int]]] = defaultdict(list)
-    for r in payouts:
-        plan = plans.get(str(r.get("plan_id") or ""))
-        amount = _num(r.get("commission_amount"))
-        if not amount:
-            continue
-        if plan is None:
-            missing.append(f"{r['period']} {r.get('plan_id')}: payout plan is not in the commission plans")
-            continue
-        if plan.get("capitalize") is False:
-            continue
-        n = plan.get("amortization_months")
-        if not n or n <= 0:
-            missing.append(f"{r['period']} {plan['plan_id']}: capitalized {amount} with no amortization months")
-            continue
-        cohorts[r["period"]].append((amount, n))
-    cohort_meta = {
-        "cohort_months": len(cohorts),
-        "first_cohort": min(cohorts) if cohorts else None,
-        "amortization_months": sorted({n for layers in cohorts.values() for _, n in layers}),
-        "complete": not gap,
-    }
-    removals = clawback_removals(clawback_rows or [], plans, missing)
-    for period, layers in removals.items():
-        cohorts[period].extend(layers)
-    opening = opening_layer(cohorts, as_of)
-    opening.update({"as_of": as_of, "source_tables": tables, **cohort_meta,
-                    "clawback_removals": sum(len(v) for v in removals.values())})
-    gl_opening = _gl_commission_opening(
-        db, org, as_of, max(amort_months) if amort_months else 0, missing
-    )
-    if gl_opening is not None:
-        opening = gl_opening
-
-    trailing = period_range(_padd(as_of, -11), as_of)
-    by_type: dict[str, dict[str, Any]] = {}
-    unplanned: set[str] = set()
-    for r in payouts:
-        if r["period"] not in trailing:
-            continue
-        plan = plans.get(str(r.get("plan_id") or ""))
-        kind = plan and plan["opportunity_type"]
-        if not kind:
-            unplanned.add(str(r.get("plan_id")))
-            continue
-        t = by_type.setdefault(kind, {"base": ZERO, "payout": ZERO, "plans": set(), "by_period": defaultdict(Decimal)})
-        base = _num(r.get("commission_base_arr"))
-        if base is None:
-            base = _num(r.get("booked_arr")) or ZERO
-        payout = _num(r.get("commission_amount")) or ZERO
-        t["base"] += base
-        t["payout"] += payout
-        t["plans"].add(plan["plan_id"])
-        t["by_period"][r["period"]] += base
-    for plan_id in sorted(unplanned):
-        missing.append(f"Payout plan {plan_id} is not in the commission plans; its payouts are not in any rate")
-    rates = {
-        kind: {
-            "rate": float(t["payout"] / t["base"]) if t["base"] else None,
-            "base": float(t["base"]),
-            "payout": float(t["payout"]),
-            "plans": sorted(t["plans"]),
-            "base_by_period": {p: float(v) for p, v in sorted(t["by_period"].items())},
-            "source": "payouts",
-        }
-        for kind, t in by_type.items()
-    }
-    for plan in plans.values():
-        kind = plan.get("opportunity_type")
-        if not kind or kind in rates or plan.get("base_commission_rate") is None:
-            continue
-        rates[kind] = {
-            "rate": plan["base_commission_rate"],
-            "base": None,
-            "payout": None,
-            "plans": [plan["plan_id"]],
-            "base_by_period": {},
-            "source": "plan",
-        }
+    longest = max(amort_months) if amort_months else 0
+    opening = _gl_commission_opening(db, org, as_of, longest, missing)
+    if opening is None:
+        missing.append("The GL has no commission activity, so deferred commissions have no opening balance" if longest
+                       else "No commission plan has months to amortize over, so deferred commissions have no opening schedule")
+    elif opening["as_of"] < as_of:
+        opening = roll_opening_forward(
+            opening, _forecast_deferred_commissions(db, org, forecast_version), as_of, longest, missing)
+    if opening is None:
+        opening = {"balance": None, "current_portion": None, "noncurrent_portion": None, "runoff": None,
+                   "as_of": as_of, "source_tables": [], "amortization_months": [], "first_cohort": None,
+                   "complete": False}
+    renewal_base = {p: m["weighted"] for p, m in renewing_arr(db, org.id, _padd(as_of, -12)).items() if p <= as_of}
 
     checks: list[dict[str, Any]] = []
     payroll_tax_rate = None
     from app.services.dashboard.query_utils import table_exists
 
-    if table_exists(db, "gl_actuals"):
+    if opening["balance"] is not None and opening["closed_through"] == as_of and table_exists(db, "gl_actuals"):
         gl_balance = _gl_deferred_commissions(db, org, as_of)
         if gl_balance is None:
             missing.append(f"GL deferred commissions at {as_of} are not loaded")
         else:
             diff = Decimal(str(opening["balance"])) - Decimal(str(gl_balance))
-            source = "GL commission activity" if opening.get("source_tables") == ["gl_actuals"] else "Capitalized payouts"
             checks.append({
                 "id": "opening_balance_vs_gl",
                 "status": "pass" if abs(diff) <= CENT else "conflict",
-                "finding": f"{source} at {as_of} {opening['balance']:,.2f} vs "
+                "finding": f"GL commission activity at {as_of} {opening['balance']:,.2f} vs "
                            f"GL deferred commissions {gl_balance:,.2f}; difference {float(diff):,.2f}",
             })
 
@@ -917,8 +826,7 @@ def build_plan_inputs(db: Session, org: Organization, as_of: str) -> dict[str, A
         "plans": list(plans.values()),
         "plan_schedule": schedule,
         "renewals": renewing_arr(db, org.id, as_of),
-        "trailing": {"start": trailing[0], "end": trailing[-1]},
-        "rates": rates,
+        "renewal_base": renewal_base,
         "payroll_tax_rate": payroll_tax_rate,
         "opening": opening,
         "returns": returns,

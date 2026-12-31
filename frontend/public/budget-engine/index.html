@@ -3851,16 +3851,19 @@ function plFlatPeriod(deptKey, lineKey, period, fallback) {
 }
 
 /* ---------- Sales commissions (ASC 340-40) ---------- */
-/** GET /readiness/commission-plan-inputs: policy (read-only), plan rates, opening cohort runoff. */
+/** GET /readiness/commission-plan-inputs: policy (read-only), comp plan rates, and the Dec opening from the GL and the forecast on screen. */
 let COMMISSION_INPUTS = null;
 let COMMISSION_INPUTS_STATE = 'pending';
 
 async function loadCommissionInputs() {
   const orgId = await resolveBudgetOrgId();
   if (!orgId) { COMMISSION_INPUTS_STATE = 'signin'; return; }
+  let forecast = '';
+  try { forecast = sessionStorage.getItem('smpl.forecastCompare') || ''; } catch (e) { /* private mode */ }
   try {
     const res = await fetch('/api/v1/readiness/commission-plan-inputs?organization_id=' + encodeURIComponent(orgId)
-      + '&as_of=' + (BUDGET_YEAR - 1) + '-12', { credentials: 'include' });
+      + '&as_of=' + (BUDGET_YEAR - 1) + '-12'
+      + (forecast && forecast !== 'loaded' ? '&forecast_version_id=' + encodeURIComponent(forecast) : ''), { credentials: 'include' });
     if (!res.ok) {
       COMMISSION_INPUTS_STATE = 'error';
       console.warn('[commissions] plan inputs failed', res.status);
@@ -4127,7 +4130,6 @@ function returnsPolicy(inp, warnings, notes) {
   const a = r.answers || {};
   const hist = r.history || {};
   const react = hist.reactivation || {};
-  const practice = r.loaded_practice || {};
   const fromHistory = hist.source === 'customer_arr_history';
   const span = !hist.from ? 'the loaded opportunities'
     : fromHistory ? `the customer ARR history ${hist.from}–${hist.to}` : `${hist.from}–${hist.to} opportunities`;
@@ -4135,7 +4137,7 @@ function returnsPolicy(inp, warnings, notes) {
   const pct1 = v => (v * 100).toFixed(1) + '%';
   const words = v => String(v).replace(/_/g, ' ');
   const out = {
-    basis: null, reactShare: null, reactRate: null, reactReason: null, fromPractice: false,
+    basis: null, reactShare: null, reactRate: null, reactReason: null,
     expBasis: a['7.24'] || null, expShare: 1, expReason: null,
   };
   (r.checks || []).filter(c => c.status === 'conflict').forEach(c => {
@@ -4148,11 +4150,8 @@ function returnsPolicy(inp, warnings, notes) {
   } else if (w || s) {
     out.basis = w && s ? w : null;
     if (!out.basis) out.reactReason = `${w ? '7.22 (back after a pause)' : '7.21 (back after cancelling)'} is unanswered, and the plan can’t split reactivation between customers back after cancelling and after a pause`;
-  } else if (practice.payouts > 0 && practice.paid_on_full_amount) {
-    out.basis = 'full_amount';
-    out.fromPractice = true;
   } else {
-    out.reactReason = '7.21–7.22 are unanswered and the loaded payouts have no Reactivation commissions to follow';
+    out.reactReason = '7.21–7.22 are unanswered';
   }
 
   if (out.basis === 'not_paid') out.reactShare = 0;
@@ -4167,18 +4166,12 @@ function returnsPolicy(inp, warnings, notes) {
   }
   if (out.reactShare > 0) {
     const ra = a['7.23'];
-    out.reactRate = ra === 'expansion_rate' ? 'expansion' : ra === 'new_business_rate' ? 'new_business' : practice.rate_type || null;
+    out.reactRate = ra === 'expansion_rate' ? 'expansion' : ra === 'new_business_rate' ? 'new_business' : null;
     if (!out.reactRate) {
       out.reactShare = null;
-      out.reactReason = '7.23 (rate on customers back after cancelling or a pause) is unanswered and the loaded payouts don’t show one';
-    } else if (!ra) {
-      notes.push(`7.23 unanswered: reactivation uses the ${words(out.reactRate)} rate, as the loaded Reactivation payouts did.`);
+      out.reactReason = '7.23 (rate on customers back after cancelling or a pause) is unanswered';
     }
   }
-  if (out.fromPractice && out.reactShare != null) {
-    warnings.push(`7.21–7.22 unanswered: reactivation earns commission on all returned ARR, as the ${practice.payouts} loaded Reactivation payouts (${fmtM(practice.commission)}) did.`);
-  }
-
   if (out.expBasis === 'above_prior_level') {
     const sh = hist.expansion && hist.expansion.above_prior_level_share;
     if (sh != null) {
@@ -4194,13 +4187,27 @@ function returnsPolicy(inp, warnings, notes) {
   return out;
 }
 
-/** Renewing ARR as a share of beginning ARR, from the loaded schedule's renewal base and ARR history. */
+/** The comp plan in force for one deal type and month: the latest start date on or before it. No start date covers every month. */
+function commissionPlanAt(kind, p) {
+  const rows = ((COMMISSION_INPUTS && COMMISSION_INPUTS.plan_schedule) || [])
+    .filter(r => r.opportunity_type === kind && (!r.effective_from || r.effective_from <= p));
+  rows.sort((a, b) => String(b.effective_from || '').localeCompare(String(a.effective_from || '')));
+  return rows[0] || null;
+}
+
+/** That plan's rate, or null when no plan covers the month. */
+function commissionRateAt(kind, p) {
+  const plan = commissionPlanAt(kind, p);
+  return plan && plan.base_commission_rate != null ? Number(plan.base_commission_rate) : null;
+}
+
+/** Renewing ARR as a share of beginning ARR, from the renewal schedule for the months before the budget year. */
 function renewalShareOfBop() {
-  const r = COMMISSION_INPUTS && COMMISSION_INPUTS.rates && COMMISSION_INPUTS.rates.renewal;
-  if (!r || !r.base_by_period) return null;
+  const renewing = COMMISSION_INPUTS && COMMISSION_INPUTS.renewal_base;
+  if (!renewing) return null;
   let base = 0, bop = 0;
   const months = [];
-  for (const [p, b] of Object.entries(r.base_by_period)) {
+  for (const [p, b] of Object.entries(renewing)) {
     const h = getHistRow(p);
     if (!h || h.bop == null || !(h.bop > 0)) continue;
     base += b;
@@ -4211,9 +4218,9 @@ function renewalShareOfBop() {
 }
 
 /**
- * Commissions earned (planned bookings × trailing plan rate), paid (policy timing), capitalized and
+ * Commissions earned (planned bookings × the comp plan's rate that month), paid (policy timing), capitalized and
  * amortized straight-line from the month incurred (1/n that month), expensed, and the deferred
- * commissions roll-forward from the Dec close. The opening balance runs off on its loaded cohorts.
+ * commissions roll-forward from the Dec close. The opening balance runs off as past deals amortize.
  */
 /** Balance sheet vs commission schedule: a month-rounded roll-forward can sit a cent off the schedule's cumulative rounding. */
 function tiesWithinACent(diff) {
@@ -4226,12 +4233,18 @@ function computeCommissionPlan() {
   const arr = computeBudgetArr();
   const open = bsBopLock();
   const n = BUD_P.length;
-  const rate = k => (inp && inp.rates && inp.rates[k] && inp.rates[k].rate != null ? inp.rates[k].rate : null);
+  const uncovered = kind => BUD_P.filter(p => commissionRateAt(kind, p) == null);
   const renShare = pol.loaded ? renewalShareOfBop() : null;
   if (pol.loaded) {
-    if (!pol.noNewExp && rate('new_business') == null) pol.warnings.push('No loaded new business commission rate; new business commissions are not in the plan.');
-    if (!pol.noNewExp && rate('expansion') == null) pol.warnings.push('No loaded expansion commission rate; expansion commissions are not in the plan.');
-    if (pol.renewalPaid && (rate('renewal') == null || !renShare)) pol.warnings.push('No loaded renewal commission rate or renewal base; renewal commissions are not in the plan.');
+    const name = (kind, label) => {
+      const gap = uncovered(kind);
+      if (gap.length) pol.warnings.push(`No ${label} commission plan covers ${gap.length === BUD_P.length ? BUDGET_YEAR : gap.join(', ')}; those commissions are not in the plan.`);
+    };
+    if (!pol.noNewExp) { name('new_business', 'new business'); name('expansion', 'expansion'); }
+    if (pol.renewalPaid) {
+      name('renewal', 'renewal');
+      if (!renShare) pol.warnings.push('No renewal schedule is loaded; renewal commissions are not in the plan.');
+    }
   }
   const policyTax = hcPayrollRates().taxRate;
   const taxLoaded = inp && inp.payroll_tax_rate != null ? inp.payroll_tax_rate : policyTax;
@@ -4243,6 +4256,7 @@ function computeCommissionPlan() {
     if (!pol.loaded) {
       return { nb: 0, exp: 0, ren: 0, react: 0, nbBase: null, expBase: null, renBase: null, reactBase: null };
     }
+    const rate = kind => commissionRateAt(kind, p);
     const ret = pol.returns;
     const reactBase = ret.reactShare != null ? (a.react || 0) * ret.reactShare : 0;
     const reactToNb = ret.reactRate === 'new_business';
@@ -4316,10 +4330,10 @@ function computeCommissionPlan() {
     pol.warnings.push(`Dec ${BUDGET_YEAR - 1} deferred commissions ${fmtM(dcOpen)} have no loaded cohort schedule; the opening balance is held flat (no amortization).`);
   }
   if (tie.diff != null && !tiesWithinACent(tie.diff)) {
-    pol.warnings.push(`Dec ${BUDGET_YEAR - 1} deferred commissions on the balance sheet (${fmtM(dcOpen)}) ≠ capitalized payouts (${fmtM(scheduleBalance)}); difference ${fmtM(tie.diff)}.`);
+    pol.warnings.push(`Dec ${BUDGET_YEAR - 1} deferred commissions on the balance sheet (${fmtM(dcOpen)}) ≠ their amortization schedule (${fmtM(scheduleBalance)}); difference ${fmtM(tie.diff)}.`);
   }
 
-  const out = { policy: pol, tie, taxRate, renShare, rates: { nb: rate('new_business'), exp: rate('expansion'), ren: rate('renewal') }, months: {} };
+  const out = { policy: pol, tie, taxRate, renShare, months: {} };
   let dc = dcOpen != null ? dcOpen : 0;
   let accrued = 0;
   for (let j = 0; j < n; j++) {
@@ -7667,13 +7681,12 @@ function returnPolicyRows(pol, shown, pct) {
   const exp = hist.expansion || {};
   const reactPlan = ret.reactShare == null ? `not in the plan — ${ret.reactReason}`
     : ret.reactShare === 0 ? 'none'
-      : `${pct(ret.reactShare)} of reactivation ARR at the ${String(ret.reactRate).replace(/_/g, ' ')} rate`
-        + (ret.fromPractice ? ' (as the loaded payouts did)' : '');
+      : `${pct(ret.reactShare)} of reactivation ARR at the ${String(ret.reactRate).replace(/_/g, ' ')} rate`;
   const expPlan = ret.expShare == null ? `not in the plan — ${ret.expReason}` : `${pct(ret.expShare)} of expansion ARR`;
   const basis = v => (v && RETURN_BASIS_LABEL[v] ? RETURN_BASIS_LABEL[v] : null);
   return `
     <tr><td>7.21 / 7.22 Back after cancelling / after a pause</td><td>${shown(ans['7.21'])} / ${shown(ans['7.22'])}</td><td>Plan: ${basis(ret.basis) ? basis(ret.basis) + '; ' : ''}${reactPlan}</td></tr>
-    <tr><td>7.23 Rate on customers back after cancelling or a pause</td><td>${shown(ans['7.23'])}</td><td>Loaded Reactivation payouts: ${(COMMISSION_INPUTS.returns.loaded_practice || {}).payouts || 0} (${fmtM((COMMISSION_INPUTS.returns.loaded_practice || {}).commission || 0)})</td></tr>
+    <tr><td>7.23 Rate on customers back after cancelling or a pause</td><td>${shown(ans['7.23'])}</td><td>Plan: ${ret.reactRate ? String(ret.reactRate).replace(/_/g, ' ') + ' rate' : '—'}</td></tr>
     <tr><td>7.24 Expansion after a contraction</td><td>${shown(ans['7.24'])}</td><td>Plan: ${expPlan}</td></tr>
     <tr><td>History behind the shares</td><td colspan="2">${historyBehindShares(hist, react, exp)}</td></tr>`;
 }
@@ -7698,6 +7711,16 @@ function renderCommissionRollforward(comm) {
   const m = comm.months;
   const fy = k => BUD_P.reduce((s, p) => s + (m[p][k] || 0), 0);
   const pct = v => (v == null ? '—' : (v * 100).toFixed(2) + '%');
+  /** One rate for the year, or each rate with the month it starts. */
+  const planRate = kind => {
+    const steps = [];
+    BUD_P.forEach(p => {
+      const r = commissionRateAt(kind, p);
+      if (!steps.length || steps[steps.length - 1].r !== r) steps.push({ p, r });
+    });
+    return steps.map((s, i) => pct(s.r) + (steps.length > 1 ? (i ? ' from ' + s.p : ' to start') : '')).join(', ');
+  };
+  const planDay = ((inp && inp.plan_schedule) || []).map(r => r.loaded_at || '').sort().pop() || '';
   const ans = (inp && inp.policy && inp.policy.answers) || {};
   const shown = v => (v == null ? '<span style="color:var(--text3)">unanswered</span>' : String(v).replace(/_/g, ' '));
   const months = n => (n ? n + ' months' : '—');
@@ -7712,7 +7735,7 @@ function renderCommissionRollforward(comm) {
   const curTie = tie.currentBs != null && tie.currentSchedule != null ? tie.currentBs - tie.currentSchedule : null;
   const payoutWorst = BUD_P.reduce((mx, p) => Math.max(mx, Math.abs(m[p].payout_check)), 0);
   const checks = [
-    { label: `Dec ${BUDGET_YEAR - 1} deferred commissions: balance sheet vs capitalized payouts`, ok: tieOk,
+    { label: `Dec ${BUDGET_YEAR - 1} deferred commissions: balance sheet vs amortization schedule`, ok: tieOk,
       detail: tie.diff == null ? 'not checked — ' + (tie.bs == null ? 'balance sheet line not loaded' : 'schedule not loaded') : `${fmtM(tie.bs)} vs ${fmtM(tie.schedule)} (difference ${fmtM(tie.diff)})` },
     { label: `Dec ${BUDGET_YEAR - 1} current portion: balance sheet vs schedule (next 12 months of amortization)`, ok: curTie != null && tiesWithinACent(curTie),
       detail: curTie == null ? 'not checked' : `${fmtM(tie.currentBs)} vs ${fmtM(tie.currentSchedule)} (difference ${fmtM(curTie)})` },
@@ -7740,16 +7763,16 @@ function renderCommissionRollforward(comm) {
   html += `<div class="tbl-clip"><div class="tbl-round"><table class="bud-tbl in-clip" style="max-width:980px"><tbody>
     <tr class="sec"><td colspan="3">Policy (read-only — change it in onboarding, not here)</td></tr>
     <tr><td>7.14 New &amp; expansion commissions</td><td>${shown(ans['7.14'])}</td><td>Plan: new business ${pol.noNewExp ? 'none' : treatment(pol.capNew, pol.monthsNew)}; expansion ${pol.noNewExp ? 'none' : treatment(pol.capExp, pol.monthsExp)}</td></tr>
-    <tr><td>7.15 / 7.16 Amortization months</td><td>${shown(ans['7.15'])} / ${shown(ans['7.16'])}</td><td>Opening balance runs off on its loaded cohorts (${inp && inp.opening ? (inp.opening.amortization_months || []).join(', ') || '—' : '—'} months; first cohort ${inp && inp.opening && inp.opening.first_cohort ? inp.opening.first_cohort : '—'})</td></tr>
+    <tr><td>7.15 / 7.16 Amortization months</td><td>${shown(ans['7.15'])} / ${shown(ans['7.16'])}</td><td>Opening balance runs off as past deals amortize (${inp && inp.opening ? (inp.opening.amortization_months || []).join(', ') || '—' : '—'} months; first cohort ${inp && inp.opening && inp.opening.first_cohort ? inp.opening.first_cohort : '—'})</td></tr>
     <tr><td>7.17 Renewal commissions</td><td>${shown(ans['7.17'])}</td><td>Plan: ${pol.renewalPaid ? 'expensed when earned' : 'none'}</td></tr>
     <tr><td>7.18 When paid</td><td>${shown(ans['7.18'])}</td><td>Plan: paid ${timing}</td></tr>
     <tr><td>7.19 Payroll tax on commissions</td><td>${shown(ans['7.19'])}</td><td>Plan: ${pol.taxCapitalized ? 'capitalized with the commission' : 'expensed when paid'} at ${pct(comm.taxRate)} of payouts (${inp && inp.payroll_tax_rate != null ? 'loaded roll-forward, trailing 12 months' : (STATE.payrollTaxPct != null ? 'Headcount-tab payroll tax override' : (hcPayrollRates().taxRate != null ? 'employer payroll tax policy' : 'not loaded'))})</td></tr>
     <tr><td>7.20 Payout system of record</td><td>${shown(ans['7.20'])}</td><td></td></tr>
     ${returnPolicyRows(pol, shown, pct)}
-    <tr class="sec"><td colspan="3">Rates (forward levers come from data: trailing 12 months of the loaded commission payouts, payouts ÷ base)</td></tr>
-    <tr><td>New business</td><td>${pct(comm.rates.nb)}</td><td>× planned new business ARR${ret && ret.reactRate === 'new_business' ? ' + commissionable reactivation ARR' : ''}</td></tr>
-    <tr><td>Expansion</td><td>${pct(comm.rates.exp)}</td><td>× planned expansion ARR${ret && ret.expShare != null && ret.expShare < 1 ? ' × ' + pct(ret.expShare) + ' above prior level' : ''}${ret && ret.reactRate === 'expansion' ? ' + commissionable reactivation ARR' : ''}</td></tr>
-    <tr><td>Renewal</td><td>${pct(comm.rates.ren)}</td><td>× renewing ARR = beginning ARR × ${comm.renShare ? pct(comm.renShare.share) : '—'} (loaded renewal base ÷ beginning ARR${comm.renShare ? ', ' + comm.renShare.months.length + ' months' : ''})</td></tr>
+    <tr class="sec"><td colspan="3">Rates (the loaded comp plan${planDay ? ', imported ' + planDay : ''}; the same plan the forecast uses)</td></tr>
+    <tr><td>New business</td><td>${planRate('new_business')}</td><td>× planned new business ARR${ret && ret.reactRate === 'new_business' ? ' + commissionable reactivation ARR' : ''}</td></tr>
+    <tr><td>Expansion</td><td>${planRate('expansion')}</td><td>× planned expansion ARR${ret && ret.expShare != null && ret.expShare < 1 ? ' × ' + pct(ret.expShare) + ' above prior level' : ''}${ret && ret.reactRate === 'expansion' ? ' + commissionable reactivation ARR' : ''}</td></tr>
+    <tr><td>Renewal</td><td>${planRate('renewal')}</td><td>× renewing ARR = beginning ARR × ${comm.renShare ? pct(comm.renShare.share) : '—'} (renewal schedule ÷ beginning ARR${comm.renShare ? ', ' + comm.renShare.months[0] + ' to ' + comm.renShare.months[comm.renShare.months.length - 1] : ''})</td></tr>
   </tbody></table></div></div>`;
 
   const rfRows = [
@@ -7766,7 +7789,7 @@ function renderCommissionRollforward(comm) {
     { type: 'sec', label: 'Deferred commissions roll-forward' },
     { label: 'Beginning balance', get: p => m[p].dcBeg, indent: true, bal: true },
     { label: '+ Capitalized', get: p => m[p].capitalized, indent: true },
-    { label: '− Amortization of Dec close balance (loaded cohorts)', get: p => -m[p].amortOpen, indent: true },
+    { label: '− Amortization of the Dec opening balance (past deals)', get: p => -m[p].amortOpen, indent: true },
     { label: `− Amortization of ${BUDGET_YEAR} cohorts`, get: p => -m[p].amortPlan, indent: true },
     { label: 'Ending balance', get: p => m[p].dcEnd, sub: true, bal: true },
     { label: 'Current portion (next 12 months of amortization)', get: p => m[p].dcCurrent, indent: true, bal: true },
@@ -13329,27 +13352,23 @@ function buildBudgetCommissionRows(vid, org, asOf) {
   if (!pol.loaded) return {};
   const ret = pol.returns || {};
   const reactKind = ret.reactShare > 0 ? ret.reactRate : null;
-  const plansOf = kind => {
-    const r = COMMISSION_INPUTS.rates && COMMISSION_INPUTS.rates[kind];
-    return r && r.plans && r.plans.length ? r.plans.join('+') : '';
-  };
   const ren = cm.renShare;
   const kinds = [
     {
-      key: 'nb', kind: 'new_business', planned: !pol.noNewExp && cm.rates.nb != null,
+      key: 'nb', kind: 'new_business', planned: !pol.noNewExp,
       cap: pol.capNew, months: pol.monthsNew, base: e => e.nbBase,
-      source: `Budget Engine: planned new business ARR${reactKind === 'new_business' ? ' + commissionable reactivation ARR' : ''} x loaded new business rate`,
+      source: `Budget Engine: planned new business ARR${reactKind === 'new_business' ? ' + commissionable reactivation ARR' : ''} x comp plan new business rate`,
     },
     {
-      key: 'exp', kind: 'expansion', planned: !pol.noNewExp && cm.rates.exp != null,
+      key: 'exp', kind: 'expansion', planned: !pol.noNewExp,
       cap: pol.capExp, months: pol.monthsExp, base: e => e.expBase,
       source: 'Budget Engine: ' + ([
         ret.expShare != null ? `planned expansion ARR${ret.expShare < 1 ? ' above prior level' : ''}` : null,
         reactKind === 'expansion' ? 'commissionable reactivation ARR' : null,
-      ].filter(Boolean).join(' + ') || 'no commissionable expansion ARR') + ' x loaded expansion rate',
+      ].filter(Boolean).join(' + ') || 'no commissionable expansion ARR') + ' x comp plan expansion rate',
     },
     {
-      key: 'ren', kind: 'renewal', planned: pol.renewalPaid && cm.rates.ren != null && !!ren,
+      key: 'ren', kind: 'renewal', planned: pol.renewalPaid && !!ren,
       cap: false, months: 0, base: e => e.renBase,
       source: ren ? `Budget Engine: beginning ARR x ${ren.months[0]}..${ren.months[ren.months.length - 1]} renewal share x renewal rate` : '',
     },
@@ -13357,11 +13376,11 @@ function buildBudgetCommissionRows(vid, org, asOf) {
   const schedule = [];
   BUD_P.forEach(p => {
     const m = cm.months[p];
-    kinds.filter(k => k.planned).forEach(k => {
+    kinds.filter(k => k.planned && commissionRateAt(k.kind, p) != null).forEach(k => {
       const payout = m.earned[k.key];
       schedule.push({
         budget_version_id: vid, organization_id: org, version: 'Budget', period: p, as_of_period: asOf,
-        plan_id: plansOf(k.kind), commission_base_arr: k.base(m.earned), commission_rate: cm.rates[k.key],
+        plan_id: commissionPlanAt(k.kind, p).plan_id, commission_base_arr: k.base(m.earned), commission_rate: commissionRateAt(k.kind, p),
         commission_payout: payout, capitalize: k.cap ? 'Y' : 'N',
         capitalized_amount: k.cap ? payout : 0, expensed_amount: k.cap ? 0 : payout,
         amortization_months: k.cap ? k.months : 0, source: k.source,

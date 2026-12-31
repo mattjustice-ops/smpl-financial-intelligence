@@ -52,7 +52,7 @@ Holes: [../OPEN_ITEMS.md](../OPEN_ITEMS.md).
 |---|---|---|
 | Close / GL load | Actual GL rows. Schedules are not written here. | Yes — primary Actual path. Import only saves the files or loads data. Table Update is the step that builds the statements, and the screen already says import does not build them. You press Build the statements when the load is finished and the accounts are mapped. |
 | Forecast engine | Forecast scenario tables / GL lines for **open months** | Yes — after write to DW. Plan Assurance pace checks compare closed months through the loaded close with the remaining forecast months. Contract event totals open on the base `forecast_mrr_waterfall` (rows with no version), the weighted part is `forecast_opportunities`, and the rest is the estimate still to come. A saved forecast writes that estimate into its opportunities as `EST-` lines, which readers do not count as deals. Must also generate commission-related outputs from bookings/pipeline/quotas (**F2** in OPEN_ITEMS) |
-| Budget engine | Budget scenario tables. Commission amounts are written from the close GL, bookings, plans, and payouts | Yes — after write to DW |
+| Budget engine | Budget scenario tables. Commission amounts are written from budget bookings, `*_commission_plans`, `forecast_renewal_pipeline`, and a December opening from the GL and the forecast in use. Payouts are not read for a number | Yes — after write to DW |
 
 ---
 

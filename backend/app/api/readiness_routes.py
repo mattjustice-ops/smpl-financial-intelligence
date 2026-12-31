@@ -42,12 +42,16 @@ def get_upload_manifest() -> dict[str, Any]:
 @readiness_router.get("/commission-plan-inputs")
 def get_commission_plan_inputs(
     organization_id: uuid.UUID = Query(...),
-    as_of: str = Query(..., pattern=r"^\d{4}-\d{2}$", description="Close the plan opens from, YYYY-MM"),
+    as_of: str = Query(..., pattern=r"^\d{4}-\d{2}$", description="Month the plan opens from, YYYY-MM"),
+    forecast_version_id: uuid.UUID | None = Query(None, description="Forecast on screen; blank reads the one in use"),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Commission policy (read-only), plan rates and the deferred commissions opening runoff for the engines."""
+    from app.services.forecast_version_service import reporting_forecast_version_id
+
     org = get_organization_or_404(db, organization_id)
-    return build_plan_inputs(db, org, as_of)
+    version = str(forecast_version_id) if forecast_version_id else reporting_forecast_version_id(db, org) or "loaded"
+    return build_plan_inputs(db, org, as_of, version)
 
 
 @readiness_router.put("/answers")
