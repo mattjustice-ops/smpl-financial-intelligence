@@ -495,7 +495,7 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
-<script src="/shared/smpl-workforce-groups.js?v=3"></script>
+<script src="/shared/smpl-workforce-groups.js?v=4"></script>
 <script src="/shared/smpl-commission-policy.js?v=4"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script>
@@ -836,9 +836,9 @@ const BUDGET_METRIC_DEFS = [
     formula: 'Subscription revenue + Recurring services + Implementation & onboarding',
     formula_id: 'is_total_revenue' },
   { id: 'cogs', domain: 'Income Statement', label: 'Cost of revenue', source_type: 'COMPUTED', tab: 'is',
-    description: 'The rate defaults to prior-year cost of revenue ÷ prior-year revenue (GL actual + forecast); editable on the IS tab.',
-    formula: 'Total revenue × COGS % of revenue',
-    formula_id: 'is_cogs_pct_rev' },
+    description: 'Support and Customer Success pay comes from Headcount, on the share the GL books in cost of revenue. Hosting and other non-pay cost defaults to its prior-year share of revenue (GL actual + forecast); editable on the IS tab.',
+    formula: 'Headcount pay × GL cost of revenue share + stock comp run-rate × heads + Total revenue × non-pay cost of revenue %',
+    formula_id: 'is_cogs_people_plus_pct_rev' },
   { id: 'gross_profit', domain: 'Income Statement', label: 'Gross profit', source_type: 'COMPUTED', tab: 'is',
     description: 'Revenue after cost of revenue.',
     formula: 'Total revenue − COGS',
@@ -875,7 +875,7 @@ const BUDGET_METRIC_DEFS = [
     formula_id: 'bs_equity_roll' },
   { id: 'cfo', domain: 'Cash Flow', label: 'Cash from operations (CFO)', source_type: 'COMPUTED', tab: 'cf',
     description: 'Indirect-method operating cash.',
-    formula: 'Net income + D&A + SBC + ΔAR + ΔDR + ΔAP + ΔPrepaids + ΔDeferred commissions + ΔAccrued commissions\n(sign convention: AR↓ / DR↑ / AP↑ / Prepaid↓ increase cash)\nSBC = department stock comp + COGS × GL stock comp share of cost of revenue · ΔPrepaids = (Dec prior-year − Dec two-years-prior) ÷ 12',
+    formula: 'Net income + D&A + SBC + ΔAR + ΔDR + ΔAP + ΔPrepaids + ΔDeferred commissions + ΔAccrued commissions\n(sign convention: AR↓ / DR↑ / AP↑ / Prepaid↓ increase cash)\nSBC = department stock comp + cost of revenue stock comp · ΔPrepaids = (Dec prior-year − Dec two-years-prior) ÷ 12',
     formula_id: 'cfs_cfo_indirect' },
   { id: 'ending_cash', domain: 'Cash Flow', label: 'Ending cash', source_type: 'COMPUTED', tab: 'cf',
     description: 'Cash after operating, investing, and financing flows. Opens at Dec\'26 CFS ending cash.',
@@ -1046,7 +1046,7 @@ const PL_RUN_RATE_MONTHS = 3;
 let _plGlRunRate = { rows: null, value: null };
 /**
  * Prior-year exit run-rate from the loaded GL, $/month:
- * `{ months, byDept: { dept: { expenseType: amt } }, cogs: { expenseType: amt }, unmapped: [dept] }`.
+ * `{ months, byDept: { dept: { expenseType: amt } }, cogsByDept: the same for cost of revenue, unmapped: [dept] }`.
  * Null when any run-rate month has no expense-type detail loaded.
  */
 function plGlRunRate() {
@@ -1059,23 +1059,76 @@ function plGlRunRate() {
   let value = null;
   if (rows.every(r => r && Object.keys(r).length)) {
     const byDept = {};
-    const cogs = {};
+    const cogsByDept = {};
     const unmapped = new Set();
     rows.forEach(r => Object.keys(r).forEach(key => {
       const [line, dept, type] = key.split('|');
       const amt = (Number(r[key]) || 0) / months.length;
       if (line === 'cogs') {
-        cogs[type] = (cogs[type] || 0) + amt;
+        const slot = cogsByDept[dept] || (cogsByDept[dept] = {});
+        slot[type] = (slot[type] || 0) + amt;
         return;
       }
       if (!WF_GROUPS.groupOf(dept)) unmapped.add(dept);
       const d = byDept[dept] || (byDept[dept] = {});
       d[type] = (d[type] || 0) + amt;
     }));
-    value = { months, byDept, cogs, unmapped: [...unmapped].sort() };
+    value = { months, byDept, cogsByDept, unmapped: [...unmapped].sort() };
   }
   _plGlRunRate = { rows, value };
   return value;
+}
+
+/** Pay accounts in operating expense. Cost of revenue books its people's full pay to one Labor account. */
+const PL_GL_PAY_TYPES = ['Salaries and Wages', 'Bonus', 'Payroll Taxes', 'Benefits', 'Retirement Match'];
+
+/** Cost of revenue that is people: their pay and stock comp, for departments on the Headcount tab. */
+function plCogsIsPeople(dept, type) {
+  return (type === 'Labor' || type === PL_GL_SBC_TYPE) && !!WF_GROUPS.groupOf(dept);
+}
+
+/**
+ * Share of a department's pay the GL books in cost of revenue, over the run-rate months. The rest is operating
+ * expense, so each person's pay is in the budget once.
+ */
+function plCogsPayShare(dept) {
+  const rr = plGlRunRate();
+  const labor = (rr && rr.cogsByDept[dept] && rr.cogsByDept[dept].Labor) || 0;
+  if (!labor) return 0;
+  const types = rr.byDept[dept] || {};
+  return labor / (labor + PL_GL_PAY_TYPES.reduce((s, t) => s + (types[t] || 0), 0));
+}
+
+/** A department's Headcount tab pay for one month: what each operating expense account takes, and what cost of revenue takes. */
+function plDeptPay(hcRow, dept) {
+  const pay = hcRow.deptPay[dept] || { wages: 0, bonus: 0, payrollTax: 0, benefits: 0, k401: 0, severance: 0 };
+  const share = plCogsPayShare(dept);
+  const parts = ['wages', 'bonus', 'payrollTax', 'benefits', 'k401'];
+  const out = { severance: pay.severance, cogs: parts.reduce((s, k) => s + pay[k], 0) * share };
+  parts.forEach(k => { out[k] = pay[k] * (1 - share); });
+  return out;
+}
+
+/** Stock comp run-rate scaled by the group's planned heads over its December heads. */
+function plSbcForHeads(runRate, hcRow, hcKey) {
+  const bop = HC_BOP_LOCK[hcKey];
+  return bop > 0 ? runRate * ((hcRow.ending[hcKey] || 0) / bop) : runRate;
+}
+
+/** Pay and stock comp in cost of revenue for one month, by department. */
+function plCogsPeople(hcRow) {
+  const rr = plGlRunRate();
+  const out = { labor: {}, sbc: {}, laborTotal: 0, sbcTotal: 0 };
+  WF_GROUPS.GROUPS.forEach(g => g.depts.forEach(dept => {
+    const labor = plDeptPay(hcRow, dept).cogs;
+    const runRate = (rr && rr.cogsByDept[dept] && rr.cogsByDept[dept][PL_GL_SBC_TYPE]) || 0;
+    const sbc = plSbcForHeads(runRate, hcRow, g.key);
+    if (labor) out.labor[dept] = labor;
+    if (sbc) out.sbc[dept] = sbc;
+    out.laborTotal += labor;
+    out.sbcTotal += sbc;
+  }));
+  return out;
 }
 
 /** e.g. "Oct–Dec ’26" for the run-rate window. */
@@ -1141,37 +1194,30 @@ const PL_PAY_LINES = [
   { k: 'benefits', label: 'Employee benefits', from: 'hc_benefits' },
   { k: 'severance', label: 'Severance / RIF', from: 'hc_severance' },
 ];
-const PL_PAY_SHARE_LINES = PL_PAY_LINES.map(l => ({ ...l, from: `${l.from}_share` }));
 
-function plSection(key, label, hcKey, glDepts, planLines, payShare) {
+function plSection(key, label, hcKey, glDepts, planLines) {
   return {
-    key, label, hcKey, glDepts, payShare,
+    key, label, hcKey, glDepts,
     get lines() {
       const plan = typeof planLines === 'function' ? planLines() : planLines;
-      return [...(payShare != null ? PL_PAY_SHARE_LINES : PL_PAY_LINES), ...plan, ...plGlSectionLines(this)];
+      return [...PL_PAY_LINES, ...plan, ...plGlSectionLines(this)];
     },
   };
 }
 
-let _plGaSections = { rr: undefined, sections: null };
-/**
- * G&A sections are the loaded G&A departments; Headcount plans G&A pay as one group, split by each
- * department's share of run-rate GL wages. Without the run-rate there is one G&A section.
- */
+let _plGaSections = { key: null, sections: null };
+/** One G&A section per department with loaded spend or people. Without the run-rate there is one G&A section. */
 function plGaSections() {
   const rr = plGlRunRate();
-  if (_plGaSections.rr === rr && _plGaSections.sections) return _plGaSections.sections;
   const gaDepts = plGroupDepts('ga');
-  let sections = [plSection('ga', 'G&A', 'ga', gaDepts, [])];
-  if (rr) {
-    const present = gaDepts.filter(dept => rr.byDept[dept]);
-    const wages = present.map(dept => rr.byDept[dept][PL_GL_WAGES_TYPE] || 0);
-    const total = wages.reduce((s, v) => s + v, 0);
-    if (present.length && total > 0) {
-      sections = present.map((dept, i) => plSection(`ga_${plLineSlug(dept)}`, dept, 'ga', [dept], [], wages[i] / total));
-    }
-  }
-  _plGaSections = { rr, sections };
+  const staffed = new Set(hcRosterPeople().map(x => x.team));
+  const present = rr ? gaDepts.filter(dept => rr.byDept[dept] || staffed.has(dept)) : [];
+  const key = present.join('|');
+  if (_plGaSections.key === key && _plGaSections.sections) return _plGaSections.sections;
+  const sections = present.length
+    ? present.map(dept => plSection(`ga_${plLineSlug(dept)}`, dept, 'ga', [dept], []))
+    : [plSection('ga', 'G&A', 'ga', gaDepts, [])];
+  _plGaSections = { key, sections };
   return sections;
 }
 
@@ -1225,7 +1271,7 @@ const PL_DEPTS = [
 function plAllLines(dept) {
   const out = [];
   for (const sec of (dept.sections || [])) {
-    for (const line of sec.lines) out.push({ ...line, section: sec.key, hcKey: sec.hcKey, payShare: sec.payShare });
+    for (const line of sec.lines) out.push({ ...line, section: sec.key, hcKey: sec.hcKey });
   }
   return out;
 }
@@ -1257,8 +1303,8 @@ const STATE = {
   payrollTaxPct: null,
   healthPerHeadMonthly: null,
   k401Pct: null,
-  /** Cost of revenue as % of revenue. null = prior-year actual + forecast data. */
-  cogsPctRev: null,
+  /** Cost of revenue other than people (hosting, product fees) as % of revenue. null = prior-year actual + forecast data. */
+  cogsOtherPctRev: null,
   /** Effective tax rate on pretax income, %. null = prior-year actual + forecast data. */
   taxRatePct: null,
   /** Implementation & onboarding revenue as % of new-business ARR. null = prior-year actual + forecast data. */
@@ -3746,6 +3792,7 @@ function computeHcPlan(people) {
       employeeBenefits: {},
       bonusAccrual: {},
       payroll: {},
+      deptPay: {},
       payrollTotal: 0,
       wagesTotal: 0,
       employeeBenefitsTotal: 0,
@@ -3808,6 +3855,8 @@ function computeHcPlan(people) {
       let bonusAccrual = 0;
       let healthHeads = 0;
       const wagesByLevel = {};
+      const byTeam = {};
+      const teamSlot = team => byTeam[team] || (byTeam[team] = { wages: 0, bonus: 0, health: 0, severance: 0 });
       list.forEach(person => {
         const h = person.heads || 1;
         const split = person.merit && meritDate
@@ -3821,7 +3870,13 @@ function computeHcPlan(people) {
         const lv = person.level;
         wagesByLevel[lv] = (wagesByLevel[lv] || 0) + base;
         const days = split.before + split.after;
-        if (monthDays) healthHeads += h * (days / monthDays);
+        const slot = teamSlot(person.team);
+        slot.wages += base;
+        slot.bonus += bonus;
+        if (monthDays) {
+          healthHeads += h * (days / monthDays);
+          slot.health += h * (days / monthDays);
+        }
       });
 
       let staffed = people ? list.slice() : null;
@@ -3854,10 +3909,16 @@ function computeHcPlan(people) {
         for (const rif of deptRifs) {
           const n = Math.max(0, Math.round(Number(rif.heads) || 0));
           if (n <= 0) continue;
+          const headsBefore = hcTeamHeads(list);
           const actually = hcExitsByMix(list, n);
+          const headsAfter = hcTeamHeads(list);
           rifExitCount += actually;
           const weeks = rif.weeks != null ? Math.max(0, Number(rif.weeks) || 0) : (hcPolicySeveranceWeeks(d.key, p, rates) || 0);
           severanceAmt += actually * avgSal * (weeks / 52);
+          Object.keys(headsBefore).forEach(team => {
+            const left = headsBefore[team] - (headsAfter[team] || 0);
+            if (left) teamSlot(team).severance += left * avgSal * (weeks / 52);
+          });
         }
         markLeft('Reduction');
       }
@@ -3870,12 +3931,24 @@ function computeHcPlan(people) {
         ending += h;
       });
 
-      const payrollTax = (wages + bonusAccrual + severanceAmt) * (rates.taxRate || 0)
-        + (d.key === 'sales' ? commissionMonths[p].taxExpensed : 0);
+      const commissionTax = d.key === 'sales' ? commissionMonths[p].taxExpensed : 0;
+      const payrollTax = (wages + bonusAccrual + severanceAmt) * (rates.taxRate || 0) + commissionTax;
       const benefits = healthHeads * premium;
       const k401 = (wages + bonusAccrual) * (rates.k401Rate || 0);
       const employeeBenefits = payrollTax + benefits + k401;
       const payroll = wages + employeeBenefits + bonusAccrual;
+      if (commissionTax) teamSlot(d.sourceDepts[0]);
+      Object.keys(byTeam).forEach(team => {
+        const x = byTeam[team];
+        row.deptPay[team] = {
+          wages: x.wages,
+          bonus: x.bonus,
+          payrollTax: (x.wages + x.bonus + x.severance) * (rates.taxRate || 0) + (team === d.sourceDepts[0] ? commissionTax : 0),
+          benefits: x.health * premium,
+          k401: (x.wages + x.bonus) * (rates.k401Rate || 0),
+          severance: x.severance,
+        };
+      });
 
       const teamEnd = hcTeamHeads(list);
       row.teams[d.key] = {};
@@ -4261,7 +4334,7 @@ function computeCommissionPlan() {
 
 /**
  * Department books.
- * Comp from HC breakouts (wages, employee benefits, bonus); commissions from the
+ * Comp from Headcount by department, less the share the GL books in cost of revenue; commissions from the
  * ASC 340-40 roll-forward; other GL expense types per month (seeded at the prior-year run-rate; edit cells for seasonality).
  */
 function computeDeptPl() {
@@ -4281,29 +4354,17 @@ function computeDeptPl() {
       let nbTotal = 0;
       let csTotal = 0;
       for (const sec of d.sections) {
-        const share = sec.payShare != null && sec.payShare > 0
-          ? sec.payShare
-          : (sec.payShare === 0 ? 0 : 1);
-        const wagesFull = hcRow.wages[sec.hcKey] || 0;
-        const benFull = hcRow.employeeBenefits[sec.hcKey] || 0;
-        const bonusFull = hcRow.bonusAccrual[sec.hcKey] || 0;
-        const sevFull = hcRow.severance[sec.hcKey] || 0;
-        const payFull = hcRow.payroll[sec.hcKey] || 0;
+        const pays = sec.glDepts.map(dept => plDeptPay(hcRow, dept));
+        const paySum = (...keys) => pays.reduce((s, x) => s + keys.reduce((n, k) => n + x[k], 0), 0);
         const secLines = {};
         let secTot = 0;
         for (const line of sec.lines) {
           let amt = 0;
-          if (line.from === 'hc_wages') amt = wagesFull;
-          else if (line.from === 'hc_benefits') amt = benFull;
-          else if (line.from === 'hc_bonus') amt = bonusFull;
-          else if (line.from === 'hc_severance') amt = sevFull;
-          else if (line.from === 'hc_wages_share') amt = wagesFull * share;
-          else if (line.from === 'hc_benefits_share') amt = benFull * share;
-          else if (line.from === 'hc_bonus_share') amt = bonusFull * share;
-          else if (line.from === 'hc_severance_share') amt = sevFull * share;
-          else if (line.from === 'hc' || line.from === 'hc_share') {
-            amt = line.from === 'hc_share' ? payFull * share : payFull;
-          } else if (line.from === 'gtm') amt = gtm[p].spend || 0;
+          if (line.from === 'hc_wages') amt = paySum('wages');
+          else if (line.from === 'hc_benefits') amt = paySum('payrollTax', 'benefits', 'k401');
+          else if (line.from === 'hc_bonus') amt = paySum('bonus');
+          else if (line.from === 'hc_severance') amt = paySum('severance');
+          else if (line.from === 'gtm') amt = gtm[p].spend || 0;
           else if (line.from === 'gtm_channel') {
             const ch = line.channel && gtm[p].channels && gtm[p].channels[line.channel];
             amt = ch ? (ch.spend || 0) : 0;
@@ -4312,8 +4373,7 @@ function computeDeptPl() {
           else if (line.from === 'flat') {
             amt = plFlatPeriod(d.key, line.k, p, line.flatMonthly);
           } else if (line.from === 'gl_sbc') {
-            const bop = HC_BOP_LOCK[sec.hcKey];
-            amt = bop > 0 ? line.runRate * ((hcRow.ending[sec.hcKey] || 0) / bop) : line.runRate;
+            amt = plSbcForHeads(line.runRate, hcRow, sec.hcKey);
             sbc += amt;
           }
           secLines[line.k] = amt;
@@ -4331,18 +4391,12 @@ function computeDeptPl() {
         total,
         nbTotal,
         csTotal,
-        payroll: d.sections.reduce((s, sec) => s + (hcRow.payroll[sec.hcKey] || 0), 0),
       };
       if (d.isLine === 'sm') sm += total;
       else if (d.isLine === 'rd') rd += total;
       else if (d.isLine === 'ga') ga += total;
     }
-    depts.cs = {
-      total: depts.sales.csTotal,
-      lines: depts.sales.sections.cs ? depts.sales.sections.cs.lines : {},
-      payroll: hcRow.payroll.cs || 0,
-    };
-    out[p] = { depts, sm, rd, ga, opex: sm + rd + ga, sbc };
+    out[p] = { depts, sm, rd, ga, opex: sm + rd + ga, sbc, cogsPeople: plCogsPeople(hcRow) };
   }
   return out;
 }
@@ -4528,26 +4582,42 @@ function priorYearTaxRatePct() {
   return tax === 0 ? 0 : null;
 }
 
-function cogsPctRev() {
-  return STATE.cogsPctRev != null ? STATE.cogsPctRev : priorYearPctRev('is', 'cogs');
+/**
+ * Prior-year cost of revenue other than people ÷ revenue, in %. Support and Customer Success pay and stock comp come
+ * from Headcount, so they are not in this rate. Null when any month is not loaded.
+ */
+function priorYearCogsOtherPct() {
+  const SO = window.SMPLOutlook;
+  if (!SO || typeof SO.getWarehouseGlExpenseTypes !== 'function') return null;
+  const months = yearPeriods(BUDGET_YEAR - 1);
+  const cogs = loadedStmtSum(months, 'is', 'cogs');
+  const rev = loadedStmtSum(months, 'is', 'revenue');
+  if (cogs == null || !(rev > 0)) return null;
+  let people = 0;
+  for (const p of months) {
+    const row = SO.getWarehouseGlExpenseTypes(p, CLOSE_MONTH);
+    if (!row || !Object.keys(row).length) return null;
+    Object.keys(row).forEach(key => {
+      const [line, dept, type] = key.split('|');
+      if (line === 'cogs' && plCogsIsPeople(dept, type)) people += Number(row[key]) || 0;
+    });
+  }
+  return ((cogs - people) / rev) * 100;
+}
+
+function cogsOtherPctRev() {
+  return STATE.cogsOtherPctRev != null ? STATE.cogsOtherPctRev : priorYearCogsOtherPct();
 }
 
 function taxRatePct() {
   return STATE.taxRatePct != null ? STATE.taxRatePct : priorYearTaxRatePct();
 }
 
-/** Stock comp share of run-rate cost of revenue in the GL. */
-function cogsSbcShare() {
-  const rr = plGlRunRate();
-  if (!rr) return null;
-  const total = Object.values(rr.cogs).reduce((s, v) => s + v, 0);
-  return total > 0 ? (rr.cogs[PL_GL_SBC_TYPE] || 0) / total : null;
-}
-
 /** Plan drivers that come from loaded statements, with the ones not loaded listed. */
 function isPlanDrivers() {
   const d = {
-    cogsPct: cogsPctRev(),
+    cogsPct: cogsOtherPctRev(),
+    cogsPay: plGlRunRate() ? true : null,
     da: priorYearIsRunRate('da'),
     interest: priorYearIsRunRate('interest'),
     taxPct: taxRatePct(),
@@ -4557,18 +4627,18 @@ function isPlanDrivers() {
 }
 
 function cogsLeverHtml() {
-  const pct = cogsPctRev();
-  const src = STATE.cogsPctRev != null ? 'edited' : `${BUDGET_YEAR - 1} cost of revenue ÷ revenue`;
+  const pct = cogsOtherPctRev();
+  const src = `${STATE.cogsOtherPctRev != null ? 'edited' : `${BUDGET_YEAR - 1} hosting and other non-pay cost of revenue ÷ revenue`}. Support and Customer Success pay is added from Headcount.`;
   if (pct == null) {
     return `
       <div class="lever" id="is-lever-cogs">
-        <div class="lever-row"><span class="lever-lbl">COGS % of revenue</span><span class="lever-val">not loaded</span></div>
+        <div class="lever-row"><span class="lever-lbl">Non-pay cost of revenue, % of revenue</span><span class="lever-val">not loaded</span></div>
         <div style="font-size:9.5px;color:var(--amber);margin-top:4px">${BUDGET_YEAR - 1} cost of revenue or revenue is not loaded; cost of revenue is not planned</div>
       </div>`;
   }
   return `
       <div class="lever" id="is-lever-cogs">
-        <div class="lever-row"><span class="lever-lbl">COGS % of revenue</span><span class="lever-val" id="v-cogs">${pct.toFixed(1)}%</span></div>
+        <div class="lever-row"><span class="lever-lbl">Non-pay cost of revenue, % of revenue</span><span class="lever-val" id="v-cogs">${pct.toFixed(1)}%</span></div>
         <input type="range" min="0" max="${Math.max(40, Math.ceil(pct * 1.5))}" step="0.1" value="${pct.toFixed(1)}" oninput="setCogsPct(+this.value)">
         <div style="font-size:9.5px;color:var(--text3);margin-top:4px">${src}</div>
       </div>`;
@@ -4614,7 +4684,9 @@ function computeIsPlan() {
     const recurring = sub + recSvc;
     const svc = recSvc + impl;
     const revenue = sub + svc;
-    const cogs = revenue * ((drv.cogsPct || 0) / 100);
+    const people = pl[p].cogsPeople;
+    const cogsOther = revenue * ((drv.cogsPct || 0) / 100);
+    const cogs = cogsOther + people.laborTotal + people.sbcTotal;
     const gp = revenue - cogs;
     const mktProgram = gtm[p].spend;
     const salesPay = hc[p].payroll.sales || 0;
@@ -4631,12 +4703,12 @@ function computeIsPlan() {
     const pretax = opIncome - interest;
     const tax = pretax > 0 ? pretax * ((drv.taxPct || 0) / 100) : 0;
     const ni = pretax - tax;
-    const sbc = pl[p].sbc + cogs * (cogsSbcShare() || 0);
+    const sbc = pl[p].sbc + people.sbcTotal;
     const salesPl = pl[p].depts.sales.nbTotal;
     const csPl = pl[p].depts.sales.csTotal;
     const mktPl = pl[p].depts.marketing.total;
     out[p] = {
-      sub, recSvc, recurring, impl, svc, revenue, cogs, gp, gm: revenue > 0 ? gp / revenue : null,
+      sub, recSvc, recurring, impl, svc, revenue, cogs, cogsOther, cogsLabor: people.laborTotal, gp, gm: revenue > 0 ? gp / revenue : null,
       billings: bridge[p].billings,
       chg_dr: bridge[p].chg_dr,
       begDR: bridge[p].begDR,
@@ -4754,7 +4826,6 @@ function cfPlanDrivers() {
   const d = {
     capexPct: STATE.capexPctRev != null ? STATE.capexPctRev : trailingCapex().pct,
     prepaidDelta: STATE.prepaidMonthlyDelta != null ? STATE.prepaidMonthlyDelta : priorYearPrepaidMonthlyDelta(),
-    cogsSbcShare: cogsSbcShare(),
   };
   d.missing = Object.keys(d).filter(k => d[k] == null);
   return d;
@@ -5028,7 +5099,7 @@ function renderSidebar() {
       <div style="font-size:11px;color:var(--text2);line-height:1.55">
         FY revenue<br><strong style="font-family:var(--mono);color:var(--text)">${fmtM(fyRev)}</strong><br><br>
         FY EBITDA<br><strong style="font-family:var(--mono);color:${fyEbitda >= 0 ? 'var(--teal)' : 'var(--amber)'}">${fmtM(fyEbitda)}</strong><br>
-        <span style="font-size:9.5px">OpEx from P&amp;L tab · COGS % of revenue</span><br>
+        <span style="font-size:9.5px">OpEx from P&amp;L tab · cost of revenue = Headcount pay + % of revenue</span><br>
         ${belowEbitdaNote(isPlanDrivers())}
       </div>`;
     return;
@@ -5048,7 +5119,7 @@ function renderSidebar() {
       <div class="panel-lbl">WC / cash drivers</div>
       <div class="lever">
         <div class="lever-row"><span class="lever-lbl">Stock comp add-back (FY)</span><span class="lever-val">${fmtM(fySbc)}</span></div>
-        <div style="font-size:9.5px;color:var(--text3);margin-top:4px">Department P&amp;L stock comp + cost of revenue × ${drv.cogsSbcShare != null ? (drv.cogsSbcShare * 100).toFixed(1) + '%' : 'not loaded'} GL stock comp share</div>
+        <div style="font-size:9.5px;color:var(--text3);margin-top:4px">Department P&amp;L stock comp + cost of revenue stock comp, each at the ${plRunRateLabel()} GL run-rate × heads</div>
       </div>
       <div class="lever">
         <div class="lever-row"><span class="lever-lbl">AR % of monthly rev</span><span class="lever-val">${pctOf(open.ar, open._decRev)}</span></div>
@@ -5468,7 +5539,7 @@ window.updateHcHireLevel = function(period, dept, level, val) {
 };
 
 window.setCogsPct = function(v) {
-  STATE.cogsPctRev = v;
+  STATE.cogsOtherPctRev = v;
   const el = document.getElementById('v-cogs');
   if (el) el.textContent = v.toFixed(1) + '%';
   refresh();
@@ -7138,12 +7209,6 @@ function fyIsValue(is, row) {
 }
 
 function fyPlDeptValue(pl, spec, line, secKey) {
-  if (line.from === 'hc' || line.from === 'hc_share' || line.k === 'payroll') {
-    return fmtM(BUD_P.reduce((s, p) => {
-      const sec = pl[p].depts[spec.key].sections[secKey];
-      return s + (sec && sec.lines[line.k] || 0);
-    }, 0));
-  }
   return fmtM(BUD_P.reduce((s, p) => {
     const sec = pl[p].depts[spec.key].sections[secKey];
     return s + (sec && sec.lines[line.k] || 0);
@@ -7205,7 +7270,7 @@ function renderPnL() {
       <div class="kpi"><div class="kpi-lbl">EBITDA margin</div><div class="kpi-val" style="color:${fyEbitda>=0?'var(--teal)':'var(--amber)'}">${fyRev ? fmtPct(fyEbitda / fyRev) : '—'}</div></div>
       <div class="kpi"><div class="kpi-lbl">ARR / FTE (Dec)</div><div class="kpi-val">${fmtM(arrPerFte)}</div></div>
     </div>
-    <div class="ctx-banner">Sales (NB+CS) + Marketing = S&amp;M ${fmtM(fySm)} · R&amp;D ${fmtM(fyRd)} · G&amp;A ${fmtM(fyGa)}.</div>`;
+    <div class="ctx-banner">Sales (NB+CS) + Marketing = S&amp;M ${fmtM(fySm)} · R&amp;D ${fmtM(fyRd)} · G&amp;A ${fmtM(fyGa)}. Cost of revenue includes ${fmtM(BUD_P.reduce((s, p) => s + is[p].cogsLabor, 0))} of Support and Customer Success pay from Headcount.</div>`;
 
     const sections = [
       { sec: 'Revenue & gross profit', rows: [
@@ -7272,7 +7337,8 @@ function renderPnL() {
       : ''}${plGlRunRate()
       ? `Other lines are the department's GL expense types at the ${plRunRateLabel()} monthly run-rate; stock comp scales with planned heads. Edit any month cell and use notes for the rationale.`
       : `<span style="color:var(--amber)">GL detail by expense type for ${plRunRateLabel()} is not loaded, so non-payroll spend and stock comp are not planned.</span>`}
-    ${spec.key === 'ga' && plGlRunRate() ? ` G&amp;A pay is split by each department's share of run-rate GL wages.` : ''}
+    ${spec.key === 'ga' && plGlRunRate() ? ` Each department carries its own people's pay.` : ''}
+    ${spec.sections.some(sec => sec.glDepts.some(plCogsPayShare)) ? ` Not in these lines: ${spec.sections.flatMap(sec => sec.glDepts).filter(plCogsPayShare).map(dept => `${fmtM(BUD_P.reduce((s, p) => s + plDeptPay(hc[p], dept).cogs, 0))} of ${hcEsc(dept)} pay`).join(' and ')}, which is in cost of revenue.` : ''}
     ${plGlRunRate() && plGlRunRate().unmapped.length ? `<span style="color:var(--amber)"> GL departments not mapped to a plan group: ${plGlRunRate().unmapped.join(', ')}.</span>` : ''}
     </div>`;
 
@@ -7320,7 +7386,7 @@ function renderIS() {
   let html = `
     <div class="slide-title">Income Statement · FY${BUDGET_YEAR} Plan</div>
     <div class="slide-sub">Traditional company IS — same breakout as the Board platform. OpEx rolls up from ${originTag('P&L', 'pnl', { plDept: 'total', title: 'Open P&L' })}.</div>
-    <div class="ctx-banner">FY revenue ${fmtM(fyRev)} · EBITDA ${fmtM(fyEbitda)} · Net income ${fmtM(fyNi)}. Subscription from ${originTag('ARR → Rev bridge', 'arr', { scrollTo: 'rev-bridge', title: 'Open ARR revenue bridge' })} (Beg DR + Billings − End DR — not ARR÷12). S&amp;M / R&amp;D / G&amp;A from department books. Cost of revenue ${is[BUD_P[0]].missing.includes('cogsPct') ? 'rate not loaded' : `${cogsPctRev().toFixed(1)}% of revenue`}; D&amp;A and interest at the ${plRunRateLabel()} run-rate; tax ${is[BUD_P[0]].missing.includes('taxPct') ? 'rate not loaded' : `${taxRatePct().toFixed(1)}% of pretax income`}.</div>${is[BUD_P[0]].missing.length ? `<div class="ctx-banner warn"><strong>${BUDGET_YEAR - 1} statement drivers not loaded (not filled in):</strong> ${is[BUD_P[0]].missing.join(', ')}. Those lines are planned at zero until the dataset includes them.</div>` : ''}`;
+    <div class="ctx-banner">FY revenue ${fmtM(fyRev)} · EBITDA ${fmtM(fyEbitda)} · Net income ${fmtM(fyNi)}. Subscription from ${originTag('ARR → Rev bridge', 'arr', { scrollTo: 'rev-bridge', title: 'Open ARR revenue bridge' })} (Beg DR + Billings − End DR — not ARR÷12). S&amp;M / R&amp;D / G&amp;A from department books. Cost of revenue ${is[BUD_P[0]].missing.includes('cogsPct') ? 'rate not loaded' : `${fmtM(BUD_P.reduce((s, p) => s + is[p].cogsLabor, 0))} of Headcount pay plus ${cogsOtherPctRev().toFixed(1)}% of revenue for non-pay cost`}; D&amp;A and interest at the ${plRunRateLabel()} run-rate; tax ${is[BUD_P[0]].missing.includes('taxPct') ? 'rate not loaded' : `${taxRatePct().toFixed(1)}% of pretax income`}.</div>${is[BUD_P[0]].missing.length ? `<div class="ctx-banner warn"><strong>${BUDGET_YEAR - 1} statement drivers not loaded (not filled in):</strong> ${is[BUD_P[0]].missing.join(', ')}. Those lines are planned at zero until the dataset includes them.</div>` : ''}`;
 
   // Board platform isRows order (Financials → Income Statement)
   const rows = [
@@ -10961,7 +11027,7 @@ function cloneScenarioJson(v) {
 const SCENARIO_LEVER_KEYS = [
   'yoyEndingArrGrowthPct', 'pipelineCoverageMult', 'salesAttritionPct', '_attrShockPp',
   'salesAttainPct', 'csChurnCoverageMult', 'quotaYoyLiftPct',
-  'annualBillPct', 'cogsPctRev',
+  'annualBillPct', 'cogsOtherPctRev',
   'gtmRatesByPeriod', 'mixByPeriod',
 ];
 
@@ -13034,37 +13100,36 @@ function budgetSpread(rows, amount, weight) {
 
 const BUDGET_PAY_TYPES = { wages: PL_GL_WAGES_TYPE, bonus: 'Bonus', severance: 'Severance' };
 
-/** One Department P&L line as the GL expense types it posts to: [{ type, amount, account }]. */
+/** One Department P&L line as the GL expense types it posts to: [{ type, amount, account, dept }]. Pay names its department. */
 function budgetLineParts(line, sec, amount, hcRow) {
-  const pay = /^hc_(wages|bonus|benefits|severance)(_share)?$/.exec(line.from);
-  if (pay && pay[1] === 'benefits') {
-    const share = pay[2] ? (sec.payShare || 0) : 1;
-    return [
-      { type: 'Payroll Taxes', amount: (hcRow.payrollTax[sec.hcKey] || 0) * share },
-      { type: 'Benefits', amount: (hcRow.benefits[sec.hcKey] || 0) * share },
-      { type: 'Retirement Match', amount: (hcRow.k401[sec.hcKey] || 0) * share },
-    ];
+  const pay = /^hc_(wages|bonus|benefits|severance)$/.exec(line.from);
+  if (pay) {
+    return sec.glDepts.flatMap(dept => {
+      const x = plDeptPay(hcRow, dept);
+      if (pay[1] !== 'benefits') return [{ type: BUDGET_PAY_TYPES[pay[1]], amount: x[pay[1]], dept }];
+      return [
+        { type: 'Payroll Taxes', amount: x.payrollTax, dept },
+        { type: 'Benefits', amount: x.benefits, dept },
+        { type: 'Retirement Match', amount: x.k401, dept },
+      ];
+    });
   }
-  if (pay) return [{ type: BUDGET_PAY_TYPES[pay[1]], amount, pay: true }];
   if (line.from === 'comm_nb' || line.from === 'comm_ren') return [{ type: 'Commissions', amount }];
   if (line.from === 'gtm_channel') return [{ type: 'Marketing Programs', amount, account: line.channel }];
   return [{ type: line.glType, amount }];
 }
 
 /**
- * The accounts one amount posts to. A section with several departments splits pay by each department's share of
- * run-rate wages, the same as the G&A sections on screen, and other types by that type's own run-rate. Within a
- * department an expense type splits over its accounts by their run-rate. An account with no run-rate is used only
- * when the type has none anywhere in the section.
+ * The accounts one amount posts to. Pay goes to the department its people are in. Other types split over a
+ * section's departments by that type's run-rate. Within a department an expense type splits over its accounts by
+ * their run-rate. An account with no run-rate is used only when the type has none anywhere in the section.
  */
 function budgetPostings(accounts, isLine, depts, part) {
-  const pay = /^(Salaries and Wages|Bonus|Severance|Payroll Taxes|Benefits|Retirement Match)$/.test(part.type);
   const inSection = accounts.filter(a => a.line === isLine && depts.indexOf(a.department) >= 0);
   const matches = inSection.filter(a => a.expense_type === part.type && (!part.account || a.account_name === part.account));
-  const sum = (rows) => rows.reduce((s, a) => s + a.amount, 0);
-  const teams = depts.map(dept => ({
+  const teams = part.dept ? [{ dept: part.dept, weight: 1 }] : depts.map(dept => ({
     dept,
-    weight: sum((pay ? inSection.filter(a => a.expense_type === PL_GL_WAGES_TYPE) : matches).filter(a => a.department === dept)),
+    weight: matches.filter(a => a.department === dept).reduce((s, a) => s + a.amount, 0),
   })).filter(x => x.weight);
   if (!teams.length && matches.length) teams.push({ dept: matches[0].department, weight: 1 });
   const out = [];
@@ -13113,8 +13178,11 @@ function budgetGlDetailRows(vid, org, asOf) {
     fixed('da', 'G&A', '7000', 'Depreciation and Amortization', 'D&A', 'Depreciation and Amortization', r.da);
     fixed('interest', 'Finance', '7100', 'Interest Expense', 'Interest', 'Interest Expense', r.interest);
     fixed('tax', 'Finance', '7200', 'Tax Expense', 'Taxes', 'Tax Expense', r.tax);
-    budgetSpread(cogsAccounts, r.cogs, a => a.amount)
+    budgetSpread(cogsAccounts.filter(a => !plCogsIsPeople(a.department, a.expense_type)), r.cogsOther, a => a.amount)
       .forEach(x => budgetVendorSplit(x.row, x.amount).forEach(v => month.cogs.push(v)));
+    [['labor', 'Labor'], ['sbc', PL_GL_SBC_TYPE]].forEach(([key, type]) => Object.keys(pl[p].cogsPeople[key]).forEach(dept => {
+      budgetPostings(accounts, 'cogs', [dept], { type, amount: pl[p].cogsPeople[key][dept], dept }).forEach(x => month.cogs.push(x));
+    }));
     PL_DEPTS.forEach(d => d.sections.forEach(sec => sec.lines.forEach(line => {
       const amount = pl[p].depts[d.key].sections[sec.key].lines[line.k] || 0;
       budgetLineParts(line, sec, amount, hc[p]).filter(part => part.amount).forEach(part => {
@@ -13308,7 +13376,8 @@ function budgetSaveProblems(tables) {
   const moved = new Set((STATE.hcReqs || []).filter(r => r.seatKey && r.source !== 'sales').map(r => r.seatKey));
   const gtm = computeGtmPlan();
   if (BUD_P.some(p => gtm[p].mqls == null)) out.push('Marketing program spend is not planned, so it would save as $0. ' + (gtmDataFlags()[0] || ''));
-  const names = { cogsPct: 'Cost of revenue', da: 'Depreciation', interest: 'Interest', taxPct: 'Tax' };
+  const booked = WF_GROUPS.payByDepartment(detail);
+  const names = { cogsPct: 'Hosting and other non-pay cost of revenue', cogsPay: 'Support and Customer Success pay in cost of revenue', da: 'Depreciation', interest: 'Interest', taxPct: 'Tax' };
   isPlanDrivers().missing.forEach(k => out.push(names[k] + ' is not loaded for ' + (BUDGET_YEAR - 1) + ', so it would save as $0.'));
   BUD_P.forEach(p => {
     const rows = detail.filter(r => r.period === p);
@@ -13327,6 +13396,12 @@ function budgetSaveProblems(tables) {
     const listed = (tables.budget_employees || []).filter(r => !(r.hire_date && r.hire_date.slice(0, 7) > p)
       && !(r.termination_date && r.termination_date.slice(0, 7) <= p)).length;
     if (heads && listed !== plan[p].headsTotal) out.push(month(p) + ': the people list has ' + listed + ' and the plan is ' + plan[p].headsTotal + '.');
+    // Each person's pay is in the accounts once, cost of revenue and operating expense together.
+    new Set([...Object.keys(plan[p].deptPay), ...rows.map(r => r.department)]).forEach(dept => {
+      const pay = Object.values(plan[p].deptPay[dept] || {}).reduce((t, v) => t + v, 0);
+      const gap = ((booked[p + '|' + dept] || {}).cash || 0) - pay;
+      if (Math.abs(gap) > 1) out.push(month(p) + ' ' + dept + ': pay in the accounts is ' + money(gap) + (gap > 0 ? ' above' : ' below') + ' the Headcount tab.');
+    });
     // A seat moved out of Sales takes its quota with it.
     const team = sales.byPeriod[p];
     const capacity = team.totalMonthQuota - team.reps.filter(r => r.seat && moved.has(r.seat)).reduce((t, r) => t + r.annual / 12 * r.ramp, 0);

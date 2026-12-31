@@ -248,7 +248,7 @@ check("every row of the table is filled, and both engines fill it from the share
   && [html, budget].every(s => s.includes("SMPLCommissionPolicy.rowValues(") && s.includes("SMPLCommissionPolicy.roll({")));
 check("neither engine reads an onboarding answer as a commission term", [html, budget].every(s => !/\['7\.1[5-9]'\]/.test(s)) && !/a\['7\.14'\]/.test(budget));
 check("both engines put payroll tax on commissions in Sales payroll taxes",
-  /const payrollTax = [^;]*d\.key === 'sales' \? commissionMonths\[p\]\.taxExpensed/.test(budget) && !budget.includes("comm_tax")
+  /const commissionTax = d\.key === 'sales' \? commissionMonths\[p\]\.taxExpensed : 0;/.test(budget) && /const payrollTax = [^;]*\+ commissionTax;/.test(budget) && !budget.includes("comm_tax")
   && /const payrollTax = [^;]*d\.key === 'sales' \? fcCommissionTax\(p, rates\.taxRate\)/.test(html));
 check("both engines read the one definition file",
   [html, budget].every(s => s.includes("/shared/smpl-commission-policy.js") && s.includes("SMPLCommissionPolicy.returnsPolicy(") && s.includes("SMPLCommissionPolicy.tableHtml(") && s.includes("SMPLCommissionPolicy.rollRows(") && s.includes("SMPLCommissionPolicy.checksHtml(") && !/function returnsPolicy\(/.test(s)));

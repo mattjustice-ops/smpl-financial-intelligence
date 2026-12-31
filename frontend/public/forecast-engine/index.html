@@ -512,7 +512,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <script src="/shared/smpl-pipeline.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
-<script src="/shared/smpl-workforce-groups.js?v=3"></script>
+<script src="/shared/smpl-workforce-groups.js?v=4"></script>
 <script src="/shared/smpl-commission-policy.js?v=4"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
@@ -11211,7 +11211,7 @@ function forecastHeadcountRows(vid, orgId, asOf, detail) {
   const WG = window.SMPLWorkforceGroups;
   const heads = fcHeadcountByDepartment();
   const quota = fcQuotaByDepartment(heads);
-  const pay = WG.payByDepartment(detail || forecastGlDetailRows(vid, orgId, asOf), true);
+  const pay = WG.payByDepartment(detail || forecastGlDetailRows(vid, orgId, asOf));
   const reqs = forecastRequisitionRows(vid, orgId, asOf);
   const rows = [];
   Object.keys(heads).forEach(p => Object.keys(heads[p]).sort().forEach(team => {
