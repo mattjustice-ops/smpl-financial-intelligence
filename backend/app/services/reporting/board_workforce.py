@@ -116,6 +116,20 @@ def apply_engine_plan_after_close(
     return out, hires, exits
 
 
+def _budget_totals(
+    budget_heads: dict[str, list[int]], budget_plan: list[LegacyHeadcountSnapshot], months: list[date]
+) -> list[int] | None:
+    """Budget heads by month. A budget saved from the engine carries its own headcount, which is the plan."""
+    engine: dict[date, Decimal] = defaultdict(Decimal)
+    for row in budget_plan:
+        if row.plan_source == "engine":
+            engine[row.period.replace(day=1)] += Decimal(str(row.headcount_ending))
+    if not budget_heads and not engine:
+        return None
+    base = _totals(budget_heads, len(months)) if budget_heads else [0] * len(months)
+    return [int(engine[month]) if month in engine else base[i] for i, month in enumerate(months)]
+
+
 def _ytd_headcount(register: list[dict[str, Any]] | None, as_of_period: str) -> dict[str, Any] | None:
     """Average headcount for January through the close, against the same months last year.
 
@@ -463,7 +477,7 @@ def workforce_board_payload(
     budget_heads, _ = _heads(budget_roster, budget_plan, months)
     total = _totals(heads, len(months))
     total, hires_total, exits_total = apply_engine_plan_after_close(total, plan, months, close)
-    budget_total = _totals(budget_heads, len(months)) if budget_heads else None
+    budget_total = _budget_totals(budget_heads, budget_plan, months)
 
     gl_months = payroll.periods()
     teams = _ordered(team for (period, team) in payroll.by_department if period in set(months))

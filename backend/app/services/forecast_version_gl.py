@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.models.demo_finance import GlActual
 from app.services.dashboard.query_utils import table_exists
 from app.services.reporting.board_workforce import base_forecast_reqs
+from app.services.reporting.engine_accounts import cogs_vendor_shares
 from app.services.reporting.gl_income_statement import (
     build_cogs_detail_rows,
     build_opex_detail_rows,
@@ -210,6 +211,7 @@ def forecast_gl_book(
         "gl_cogs": build_cogs_detail_rows(rows),
         "gl_rows": gl_rows,
         "close_balances": list(rolled.values()),
+        "cogs_vendors": cogs_vendor_shares(db, organization_id, as_of),
         "open_reqs": base_forecast_reqs(db, organization_id, as_of),
         "funnel": base_forecast_funnel(db, organization_id, as_of),
         "arr_goal": base_forecast_arr(db, organization_id, as_of),
@@ -325,10 +327,10 @@ _LINE_LABEL = {
 }
 
 
-def version_detail_problems(tables: dict[str, list[dict[str, Any]]]) -> list[str]:
+def version_detail_problems(tables: dict[str, list[dict[str, Any]]], *, scenario: str = "forecast") -> list[str]:
     """Why a version's own accounts cannot stand behind its income statement. Empty when they can."""
-    income = [row for row in (tables.get("forecast_income_statement") or []) if isinstance(row, dict)]
-    detail = [row for row in (tables.get("forecast_gl_detail") or []) if isinstance(row, dict)]
+    income = [row for row in (tables.get(f"{scenario}_income_statement") or []) if isinstance(row, dict)]
+    detail = [row for row in (tables.get(f"{scenario}_gl_detail") or []) if isinstance(row, dict)]
     if not income:
         return []
     if not detail:
@@ -427,16 +429,18 @@ def write_version_gl_detail(
     organization_id: uuid.UUID,
     copy_name: str,
     tables: dict[str, list[dict[str, Any]]],
+    *,
+    scenario: str = "forecast",
 ) -> int:
-    """Put the version's department and account rows on the copy ledger.
+    """Put the version's department, account and vendor rows on the copy ledger.
 
     Statement-total journals stay when the version has no account detail, or when
     that detail does not equal the saved income statement. Detail that foots
     replaces those statement totals so the board does not count the month twice.
     Balance sheet and cash accounts replace the statement journals for those months.
     """
-    detail = [row for row in (tables.get("forecast_gl_detail") or []) if isinstance(row, dict)]
-    income = [row for row in (tables.get("forecast_income_statement") or []) if isinstance(row, dict)]
+    detail = [row for row in (tables.get(f"{scenario}_gl_detail") or []) if isinstance(row, dict)]
+    income = [row for row in (tables.get(f"{scenario}_income_statement") or []) if isinstance(row, dict)]
     written = _write_balance_sheet_detail(db, organization_id, copy_name, detail)
     foots = footing_lines(detail, income)
     if not foots:
@@ -482,14 +486,15 @@ def write_version_gl_detail(
                 department=department,
                 cost_center="",
                 sub_department="",
-                vendor_id="",
+                vendor_id=str(row.get("vendor_id") or "").strip(),
+                vendor_name=str(row.get("vendor_name") or "").strip() or None,
                 source_file=f"{copy_name}_gl_detail.csv",
                 source_record_id=f"{copy_name}-{period}-{idx}",
                 amount=Decimal(str(round(signed, 2))),
                 currency="USD",
                 subsidiary="US Parent",
-                source_system="forecast_version_gl",
-                notes="Forecast version department and account row",
+                source_system=f"{scenario}_version_gl",
+                notes=f"{scenario.capitalize()} version department and account row",
             )
         )
         written += 1

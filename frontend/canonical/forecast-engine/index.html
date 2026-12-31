@@ -11547,6 +11547,15 @@ function fcExportBalanceSheetGl(exportBs) {
   return out;
 }
 
+/** One cost of revenue account by vendor, on the vendors' share of the last three closed months. Other rows stay whole. */
+function fcVendorSplit(row) {
+  const book = window.SMPL_FORECAST_GL_BOOK;
+  const vendors = row.line !== 'cogs' ? [] : ((book && book.cogs_vendors) || []).filter(v => v.department === row.department
+    && String(v.account_number) === String(row.account_number));
+  if (!vendors.length) return [{ amount: row.amount }];
+  return vendors.map(v => ({ vendor_id: v.vendor_id, vendor_name: v.vendor_name, amount: row.amount * v.share }));
+}
+
 function forecastGlDetailRows(vid, orgId, asOf) {
   const rows = [];
   const push = (period, line, department, account, amount, category, group, extra) => {
@@ -11559,14 +11568,17 @@ function forecastGlDetailRows(vid, orgId, asOf) {
       account_number: more.account_number || '', account_group: group || '',
       expense_type: more.expense_type || '',
       statement: more.statement || 'Income Statement', notes: more.notes || '',
+      vendor_id: more.vendor_id || '', vendor_name: more.vendor_name || '',
       forecast_amount: Number(amount),
     });
   };
   const category = { cogs: 'COGS' };
   FC_P.forEach(period => {
     fcEngineExpenseRows(period).forEach(row => {
-      push(period, row.line, row.department, row.account_name, row.amount, category[row.line] || 'Operating Expense', row.account_group, {
-        account_number: row.account_number, expense_type: row.expense_type,
+      fcVendorSplit(row).forEach(part => {
+        push(period, row.line, row.department, row.account_name, part.amount, category[row.line] || 'Operating Expense', row.account_group, {
+          account_number: row.account_number, expense_type: row.expense_type, vendor_id: part.vendor_id, vendor_name: part.vendor_name,
+        });
       });
     });
     const income = typeof getDisplayIS === 'function' ? getDisplayIS(period) : null;

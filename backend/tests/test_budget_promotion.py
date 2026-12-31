@@ -18,6 +18,30 @@ YEAR = 2027
 PERIODS = [f"{YEAR}-{m:02d}" for m in range(1, 13)]
 
 
+_INCOME = {
+    "revenue": "1000", "cost_of_revenue": "200", "sales_and_marketing": "300", "research_and_development": "150",
+    "general_and_administrative": "100", "depreciation_and_amortization": "20", "interest_expense": "10",
+    "tax_expense": "44", "net_income": "176",
+}
+_DETAIL = [
+    ("revenue", "Revenue", "4000", "Subscription Revenue", "Revenue", "", "-900"),
+    ("revenue", "Revenue", "4200", "Recurring Services Revenue", "Recurring Services", "", "-100"),
+    ("cogs", "Engineering", "5000", "Cloud Hosting COGS", "Cloud Hosting", "Amazon Web Services", "150"),
+    ("cogs", "Engineering", "5000", "Cloud Hosting COGS", "Cloud Hosting", "Datadog", "50"),
+    ("sm", "Sales", "6100", "Base Salaries", "Salaries and Wages", "", "300"),
+    ("rd", "Engineering", "6100", "Base Salaries", "Salaries and Wages", "", "150"),
+    ("ga", "Finance", "6100", "Base Salaries", "Salaries and Wages", "", "100"),
+    ("da", "G&A", "7000", "Depreciation and Amortization", "Depreciation and Amortization", "", "20"),
+    ("interest", "Finance", "7100", "Interest Expense", "Interest Expense", "", "10"),
+    ("tax", "Finance", "7200", "Tax Expense", "Tax Expense", "", "44"),
+]
+
+
+def _detail(period: str) -> list[dict[str, str]]:
+    keys = ("line_type", "department", "account_number", "account_name", "expense_type", "vendor_name", "amount")
+    return [{"period": period, "statement": "Income Statement", **dict(zip(keys, row))} for row in _DETAIL]
+
+
 def _valid_tables() -> dict[str, list[dict[str, str]]]:
     """FY2027 tables that tie: NB capitalized over 60 months, renewal expensed, 5% payroll tax expensed."""
     schedule, rollforward, bs, cfs = [], [], [], []
@@ -50,7 +74,11 @@ def _valid_tables() -> dict[str, list[dict[str, str]]]:
         cfs.append({"period": p, "change_in_deferred_commissions": str(beg - end)})
     return {
         "budget_mrr_waterfall": [{"period": p, "ending_arr": "1"} for p in PERIODS],
-        "budget_income_statement": [{"period": p, "revenue": "1"} for p in PERIODS],
+        "budget_income_statement": [{"period": p, **_INCOME} for p in PERIODS],
+        "budget_gl_detail": [row for p in PERIODS for row in _detail(p)],
+        "budget_headcount_plan": [
+            {"period": p, "department": "Sales", "headcount_ending": "5", "plan_source": "engine"} for p in PERIODS
+        ],
         "budget_cash_flow_statement": cfs,
         "budget_balance_sheet": bs,
         "budget_bookings_summary": [{"period": p, "new_business_arr": "1"} for p in PERIODS],
@@ -71,6 +99,34 @@ def test_without_commission_tables_core_still_checked() -> None:
     t = _valid_tables()
     del t["budget_commission_schedule"], t["budget_deferred_commissions_rollforward"]
     assert budget_promotion_failures(t, YEAR) == []
+
+
+def test_a_budget_without_accounts_must_be_saved_again() -> None:
+    t = _valid_tables()
+    del t["budget_gl_detail"]
+    assert any("no department and account rows" in f and "save it again" in f for f in budget_promotion_failures(t, YEAR))
+
+
+def test_accounts_must_equal_the_income_statement() -> None:
+    t = _valid_tables()
+    row = next(r for r in t["budget_gl_detail"] if r["period"] == "2027-03" and r["vendor_name"] == "Datadog")
+    row["amount"] = "40"
+    assert "2027-03 Cost of revenue: the accounts do not equal the income statement." in budget_promotion_failures(t, YEAR)
+
+
+def test_tax_is_required_and_net_income_must_foot() -> None:
+    t = _valid_tables()
+    t["budget_income_statement"][0]["tax_expense"] = ""
+    t["budget_income_statement"][1]["net_income"] = "220"
+    failures = budget_promotion_failures(t, YEAR)
+    assert any("2027-01: missing or non-numeric tax_expense" in f for f in failures)
+    assert any("2027-02: revenue less expenses and tax is off from net income" in f for f in failures)
+
+
+def test_headcount_is_required_every_month() -> None:
+    t = _valid_tables()
+    t["budget_headcount_plan"] = t["budget_headcount_plan"][:-1]
+    assert "budget_headcount_plan: no headcount for 2027-12." in budget_promotion_failures(t, YEAR)
 
 
 def test_requires_budget_year() -> None:

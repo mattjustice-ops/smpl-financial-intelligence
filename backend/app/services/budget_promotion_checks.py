@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from app.services.forecast_version_gl import version_detail_problems
 from app.services.reporting.period_utils import to_period
 
 TOLERANCE = 0.01
@@ -18,6 +19,8 @@ CORE_TABLES: tuple[str, ...] = (
 MONTHLY_TABLES: tuple[str, ...] = (*CORE_TABLES, "budget_deferred_commissions_rollforward")
 SCHEDULE = "budget_commission_schedule"
 ROLLFORWARD = "budget_deferred_commissions_rollforward"
+INCOME = "budget_income_statement"
+HEADCOUNT = "budget_headcount_plan"
 
 
 def _period(value: Any) -> Optional[str]:
@@ -64,6 +67,28 @@ def _required(
     return values
 
 
+def _detail_failures(tables: dict[str, list[dict[str, Any]]], expected: list[str]) -> list[str]:
+    """The budget reaches reporting on its own accounts, tax and headcount, never on statement totals alone."""
+    if not tables.get("budget_gl_detail"):
+        return ["This budget has no department and account rows. Open it in the Budget Engine and save it again."]
+    failures = version_detail_problems(tables, scenario="budget")
+    for row in tables.get(INCOME) or []:
+        p = _period(row.get("period"))
+        keys = ("cost_of_revenue", "sales_and_marketing", "research_and_development", "general_and_administrative",
+                "depreciation_and_amortization", "interest_expense", "tax_expense")
+        v = _required(failures, INCOME, p or "(no period)", row, ("revenue", *keys, "net_income"))
+        if v is None:
+            continue
+        gap = v["revenue"] - sum(v[k] for k in keys) - v["net_income"]
+        if abs(gap) > 1:
+            failures.append(f"{INCOME} {p}: revenue less expenses and tax is off from net income by {_money(gap)}.")
+    heads = {_period(row.get("period")) for row in tables.get(HEADCOUNT) or [] if _num(row, "headcount_ending") is not None}
+    missing = [p for p in expected if p not in heads]
+    if missing:
+        failures.append(f"{HEADCOUNT}: no headcount for {', '.join(missing)}.")
+    return failures
+
+
 def budget_promotion_failures(
     tables: dict[str, list[dict[str, Any]]], budget_year: Optional[int]
 ) -> list[str]:
@@ -101,6 +126,8 @@ def budget_promotion_failures(
             if missing:
                 failures.append(f"{table}: no row for {', '.join(missing)}.")
         by_period[table] = seen
+
+    failures.extend(_detail_failures(tables, expected))
 
     has_schedule = SCHEDULE in tables
     has_rollforward = ROLLFORWARD in tables

@@ -3407,6 +3407,7 @@ function hcRosterPeople() {
     people.push({
       id: String(r.id || ''),
       dept,
+      team: String(r.dept || '').trim(),
       level: String(r.lvl || '').trim() || WF_GROUPS.NO_LEVEL,
       salary: Number(r.base) || 0,
       bonusAnnual: Number(r.bonus) || 0,
@@ -3594,6 +3595,36 @@ function hcSyncSalesReqs() {
   hcNumberReqs();
 }
 
+/** Heads by department in one plan group. */
+function hcTeamHeads(list) {
+  const out = {};
+  list.forEach(person => { out[person.team] = (out[person.team] || 0) + (person.heads || 1); });
+  return out;
+}
+
+/**
+ * Departments for new hires in a plan group that covers several (R&D / Product, G&A / Support). Each hire goes to
+ * the department furthest below its share of the December roster, so the group keeps its department mix.
+ */
+function hcHireTeams(groupKey, list, startTeams, heads) {
+  const teams = Object.keys(startTeams).length ? Object.keys(startTeams).sort() : [plGroupDepts(groupKey)[0]];
+  const startTotal = teams.reduce((s, team) => s + (startTeams[team] || 0), 0);
+  const now = hcTeamHeads(list);
+  const out = {};
+  for (let i = 0; i < heads; i++) {
+    const total = teams.reduce((s, team) => s + (now[team] || 0), 0) + 1;
+    let best = teams[0];
+    let bestGap = -Infinity;
+    teams.forEach(team => {
+      const gap = (startTotal ? startTeams[team] / startTotal : 1 / teams.length) * total - (now[team] || 0);
+      if (gap > bestGap + 1e-9) { best = team; bestGap = gap; }
+    });
+    now[best] = (now[best] || 0) + 1;
+    out[best] = (out[best] || 0) + 1;
+  }
+  return out;
+}
+
 function hcReduce(list, level, n) {
   let left = Math.max(0, Math.round(n) || 0);
   const start = left;
@@ -3652,7 +3683,11 @@ function computeHcPlan() {
   const out = {};
   const staff = {};
   const roster = hcRosterPeople();
-  for (const d of HC_DEPTS) staff[d.key] = roster.filter(p => p.dept === d.key).map(p => ({ ...p }));
+  const startTeams = {};
+  for (const d of HC_DEPTS) {
+    staff[d.key] = roster.filter(p => p.dept === d.key).map(p => ({ ...p }));
+    startTeams[d.key] = hcTeamHeads(staff[d.key]);
+  }
 
   for (const p of BUD_P) {
     const moIdx = BUD_P.indexOf(p);
@@ -3687,10 +3722,13 @@ function computeHcPlan() {
       hiresTotal: 0,
       bopTotal: 0,
       headsTotal: 0,
+      teams: {},
     };
 
     for (const d of HC_DEPTS) {
       const list = staff[d.key];
+      const teamBop = hcTeamHeads(list);
+      const teamHires = {};
       const levelHires = {};
       let hireTot = 0;
       const bopHeads = list.reduce((s, person) => s + (person.heads || 1), 0);
@@ -3704,14 +3742,19 @@ function computeHcPlan() {
           if (!heads) return;
           const salary = Number(r.salary) || 0;
           const bonusPct = Number(r.bonusPct) || 0;
-          list.push({
-            id: r.id,
-            level: r.level || WF_GROUPS.NO_LEVEL,
-            salary,
-            bonusAnnual: salary * bonusPct / 100,
-            merit: false,
-            start: r.start,
-            heads,
+          const split = hcHireTeams(d.key, list, startTeams[d.key], heads);
+          Object.keys(split).forEach(team => {
+            teamHires[team] = (teamHires[team] || 0) + split[team];
+            list.push({
+              id: r.id,
+              level: r.level || WF_GROUPS.NO_LEVEL,
+              salary,
+              bonusAnnual: salary * bonusPct / 100,
+              merit: false,
+              start: r.start,
+              team,
+              heads: split[team],
+            });
           });
           levelHires[r.level || WF_GROUPS.NO_LEVEL] = (levelHires[r.level || WF_GROUPS.NO_LEVEL] || 0) + heads;
           hireTot += heads;
@@ -3778,6 +3821,13 @@ function computeHcPlan() {
       const k401 = (wages + bonusAccrual) * (rates.k401Rate || 0);
       const employeeBenefits = payrollTax + benefits + k401;
       const payroll = wages + employeeBenefits + bonusAccrual;
+
+      const teamEnd = hcTeamHeads(list);
+      row.teams[d.key] = {};
+      new Set([...Object.keys(teamBop), ...Object.keys(teamHires), ...Object.keys(teamEnd)]).forEach(team => {
+        const bop = teamBop[team] || 0, hires = teamHires[team] || 0, end = teamEnd[team] || 0;
+        row.teams[d.key][team] = { bop, hires, exits: bop + hires - end, ending: end };
+      });
 
       row.hires[d.key] = hireTot;
       row.hiresByLevel[d.key] = levelHires;
@@ -3876,6 +3926,32 @@ async function loadCommissionInputs() {
   } catch (e) {
     COMMISSION_INPUTS_STATE = 'error';
     console.warn('[commissions] plan inputs failed', e);
+  }
+}
+
+/** GET /budget/versions/account-map: the department, account and vendor each planned line is saved on. */
+let BUDGET_ACCOUNTS = null;
+let BUDGET_ACCOUNTS_STATE = 'pending';
+
+async function loadBudgetAccountMap() {
+  const orgId = await resolveBudgetOrgId();
+  if (!orgId) { BUDGET_ACCOUNTS_STATE = 'signin'; return; }
+  let forecast = '';
+  try { forecast = sessionStorage.getItem('smpl.forecastCompare') || ''; } catch (e) { /* private mode */ }
+  try {
+    const res = await fetch('/api/v1/budget/versions/account-map?organization_id=' + encodeURIComponent(orgId)
+      + '&budget_year=' + BUDGET_YEAR + '&as_of=' + encodeURIComponent(CLOSE_MONTH)
+      + (forecast && forecast !== 'loaded' ? '&forecast_version_id=' + encodeURIComponent(forecast) : ''), { credentials: 'include' });
+    if (!res.ok) {
+      BUDGET_ACCOUNTS_STATE = 'error';
+      console.warn('[budget-engine] account list failed', res.status);
+      return;
+    }
+    BUDGET_ACCOUNTS = await res.json();
+    BUDGET_ACCOUNTS_STATE = 'ok';
+  } catch (e) {
+    BUDGET_ACCOUNTS_STATE = 'error';
+    console.warn('[budget-engine] account list failed', e);
   }
 }
 
@@ -13082,6 +13158,201 @@ function budgetVersionSnapshot() {
   };
 }
 
+/** Split `amount` over rows by the size of `weight`. One row takes it all. Empty when there is nothing to weigh by. */
+function budgetSpread(rows, amount, weight) {
+  if (rows.length === 1) return [{ row: rows[0], amount }];
+  const total = rows.reduce((s, r) => s + Math.abs(weight(r)), 0);
+  if (!total) return [];
+  return rows.filter(r => weight(r)).map(r => ({ row: r, amount: amount * Math.abs(weight(r)) / total }));
+}
+
+const BUDGET_PAY_TYPES = { wages: PL_GL_WAGES_TYPE, bonus: 'Bonus', severance: 'Severance' };
+
+/** One Department P&L line as the GL expense types it posts to: [{ type, amount, account }]. */
+function budgetLineParts(line, sec, amount, hcRow) {
+  const pay = /^hc_(wages|bonus|benefits|severance)(_share)?$/.exec(line.from);
+  if (pay && pay[1] === 'benefits') {
+    const share = pay[2] ? (sec.payShare || 0) : 1;
+    return [
+      { type: 'Payroll Taxes', amount: (hcRow.payrollTax[sec.hcKey] || 0) * share },
+      { type: 'Benefits', amount: (hcRow.benefits[sec.hcKey] || 0) * share },
+      { type: 'Retirement Match', amount: (hcRow.k401[sec.hcKey] || 0) * share },
+    ];
+  }
+  if (pay) return [{ type: BUDGET_PAY_TYPES[pay[1]], amount, pay: true }];
+  if (line.from === 'comm_nb' || line.from === 'comm_ren') return [{ type: 'Commissions', amount }];
+  if (line.from === 'gtm_channel') return [{ type: 'Marketing Programs', amount, account: line.channel }];
+  return [{ type: line.glType, amount }];
+}
+
+/**
+ * The accounts one amount posts to. A section with several departments splits pay by each department's share of
+ * run-rate wages, the same as the G&A sections on screen, and other types by that type's own run-rate. Within a
+ * department an expense type splits over its accounts by their run-rate. An account with no run-rate is used only
+ * when the type has none anywhere in the section.
+ */
+function budgetPostings(accounts, isLine, depts, part) {
+  const pay = /^(Salaries and Wages|Bonus|Severance|Payroll Taxes|Benefits|Retirement Match)$/.test(part.type);
+  const inSection = accounts.filter(a => a.line === isLine && depts.indexOf(a.department) >= 0);
+  const matches = inSection.filter(a => a.expense_type === part.type && (!part.account || a.account_name === part.account));
+  const sum = (rows) => rows.reduce((s, a) => s + a.amount, 0);
+  const teams = depts.map(dept => ({
+    dept,
+    weight: sum((pay ? inSection.filter(a => a.expense_type === PL_GL_WAGES_TYPE) : matches).filter(a => a.department === dept)),
+  })).filter(x => x.weight);
+  if (!teams.length && matches.length) teams.push({ dept: matches[0].department, weight: 1 });
+  const out = [];
+  budgetSpread(teams, part.amount, x => x.weight).forEach(({ row: team, amount }) => {
+    const own = matches.filter(a => a.department === team.dept);
+    // A department with no account of this type yet (severance, say) uses the account the company already posts it to.
+    const rows = own.length ? own : accounts.filter(a => a.line !== 'cogs' && a.expense_type === part.type
+      && (!part.account || a.account_name === part.account)).slice(0, 1).map(a => ({ ...a, department: team.dept, line: isLine }));
+    const split = budgetSpread(rows, amount, a => a.amount);
+    (split.length ? split : budgetSpread(rows.slice(0, 1), amount, () => 1)).forEach(x => out.push(x));
+  });
+  return out;
+}
+
+/** One cost of revenue account by vendor, on the vendors' share of the last three closed months. */
+function budgetVendorSplit(account, amount) {
+  const vendors = (BUDGET_ACCOUNTS.cogs_vendors || []).filter(v => v.department === account.department
+    && String(v.account_number) === String(account.account_number));
+  if (!vendors.length) return [{ row: account, amount }];
+  return vendors.map(v => ({ row: { ...account, vendor_id: v.vendor_id, vendor_name: v.vendor_name }, amount: amount * v.share }));
+}
+
+/**
+ * The budget by department, account and vendor, in the same columns as the GL file. Every amount is the engine's own
+ * plan line. The rows of a statement line add up to the statement to the cent. Empty when the accounts did not load.
+ */
+function budgetGlDetailRows(vid, org, asOf) {
+  if (!BUDGET_ACCOUNTS) return [];
+  const accounts = BUDGET_ACCOUNTS.accounts || [];
+  const cogsAccounts = accounts.filter(a => a.line === 'cogs' && a.amount);
+  const is = computeIsPlan();
+  const pl = computeDeptPl();
+  const hc = computeHcPlan();
+  const cents = v => Math.round(v * 100) / 100;
+  const category = { revenue: 'Revenue', cogs: 'COGS', da: 'D&A', interest: 'Interest', tax: 'Taxes' };
+  const out = [];
+  BUD_P.forEach(p => {
+    const r = is[p];
+    const month = { revenue: [], cogs: [], sm: [], rd: [], ga: [], da: [], interest: [], tax: [] };
+    const fixed = (line, department, number, name, group, type, amount) => month[line].push({
+      row: { department, account_number: number, account_name: name, account_group: group, expense_type: type }, amount,
+    });
+    fixed('revenue', 'Revenue', '4000', 'Subscription Revenue', 'Revenue', 'Revenue', r.sub);
+    fixed('revenue', 'Revenue', '4100', 'Implementation & Onboarding Revenue', 'Revenue', 'Implementation & Onboarding', r.impl);
+    fixed('revenue', 'Revenue', '4200', 'Recurring Services Revenue', 'Revenue', 'Recurring Services', r.recSvc);
+    fixed('da', 'G&A', '7000', 'Depreciation and Amortization', 'D&A', 'Depreciation and Amortization', r.da);
+    fixed('interest', 'Finance', '7100', 'Interest Expense', 'Interest', 'Interest Expense', r.interest);
+    fixed('tax', 'Finance', '7200', 'Tax Expense', 'Taxes', 'Tax Expense', r.tax);
+    budgetSpread(cogsAccounts, r.cogs, a => a.amount)
+      .forEach(x => budgetVendorSplit(x.row, x.amount).forEach(v => month.cogs.push(v)));
+    PL_DEPTS.forEach(d => d.sections.forEach(sec => sec.lines.forEach(line => {
+      const amount = pl[p].depts[d.key].sections[sec.key].lines[line.k] || 0;
+      budgetLineParts(line, sec, amount, hc[p]).filter(part => part.amount).forEach(part => {
+        budgetPostings(accounts, d.isLine, sec.glDepts, part).forEach(x => month[d.isLine].push(x));
+      });
+    })));
+    const statement = { revenue: r.revenue, cogs: r.cogs, sm: r.sm, rd: r.rd, ga: r.ga, da: r.da, interest: r.interest, tax: r.tax };
+    Object.keys(month).forEach(line => {
+      const rows = month[line].map(x => ({ row: x.row, amount: cents(x.amount) }));
+      // Only the cents lost to rounding move. A real gap stays, and the save stops on it.
+      const drift = cents(cents(statement[line]) - rows.reduce((s, x) => s + x.amount, 0));
+      if (rows.length && drift && Math.abs(drift) <= 0.01 * rows.length + 0.01) {
+        const big = rows.reduce((a, b) => (Math.abs(b.amount) > Math.abs(a.amount) ? b : a));
+        big.amount = cents(big.amount + drift);
+      }
+      rows.filter(x => x.amount).forEach(x => out.push({
+        budget_version_id: vid, organization_id: org, version: 'Budget', period: p, as_of_period: asOf,
+        line_type: line, statement: 'Income Statement', statement_category: category[line] || 'Operating Expense',
+        department: x.row.department, account_number: x.row.account_number, account_name: x.row.account_name,
+        account_group: x.row.account_group, expense_type: x.row.expense_type,
+        vendor_id: x.row.vendor_id || '', vendor_name: x.row.vendor_name || '',
+        amount: line === 'revenue' ? -x.amount : x.amount,
+      }));
+    });
+  });
+  return out;
+}
+
+/** Heads, hires and exits by department from the Headcount tab, with pay and stock comp from the same budget's accounts. */
+function budgetHeadcountRows(vid, org, asOf, detail) {
+  const plan = computeHcPlan();
+  const pay = {};
+  detail.forEach(r => {
+    if (r.line_type === 'cogs') return;
+    const kind = r.expense_type === PL_GL_SBC_TYPE ? 'sbc'
+      : (/^(Salaries and Wages|Bonus|Severance|Payroll Taxes|Benefits|Retirement Match)$/.test(r.expense_type) ? 'cash' : null);
+    if (!kind) return;
+    const slot = pay[r.period + '|' + r.department] || (pay[r.period + '|' + r.department] = { cash: 0, sbc: 0 });
+    slot[kind] += r.amount;
+  });
+  const rows = [];
+  BUD_P.forEach(p => HC_DEPTS.forEach(d => {
+    const teams = plan[p].teams[d.key];
+    Object.keys(teams).sort().forEach(team => {
+      const h = teams[team];
+      const cost = pay[p + '|' + team];
+      rows.push({
+        budget_version_id: vid, organization_id: org, version: 'Budget', scenario: 'Budget', period: p, as_of_period: asOf,
+        department: team, headcount_beginning: h.bop, new_hires: h.hires, attrition: h.exits, headcount_ending: h.ending,
+        monthly_cash_payroll_cost: cost ? Math.round(cost.cash * 100) / 100 : '',
+        monthly_gaap_payroll_cost: cost ? Math.round((cost.cash + cost.sbc) * 100) / 100 : '',
+        monthly_sbc: cost ? Math.round(cost.sbc * 100) / 100 : '',
+        plan_source: 'engine',
+      });
+    });
+  }));
+  return rows;
+}
+
+/** What would make this budget unusable next to actuals. Empty means it can be saved. */
+function budgetSaveProblems(tables) {
+  if (BUDGET_ACCOUNTS_STATE === 'signin') return [];
+  if (BUDGET_ACCOUNTS_STATE !== 'ok') return ['The account list did not load. Reload the page and save again.'];
+  const out = [];
+  const money = v => '$' + Math.round(Math.abs(v)).toLocaleString('en-US');
+  const month = p => MO[Number(p.slice(5, 7)) - 1] + ' ' + p.slice(0, 4);
+  const byPeriod = name => Object.fromEntries((tables[name] || []).map(r => [r.period, r]));
+  const income = byPeriod('budget_income_statement'), cash = byPeriod('budget_cash_flow_statement'), sheet = byPeriod('budget_balance_sheet');
+  const detail = tables.budget_gl_detail || [];
+  const lines = [['revenue', 'revenue', 'Revenue'], ['cogs', 'cost_of_revenue', 'Cost of revenue'], ['sm', 'sales_and_marketing', 'Sales & Marketing'],
+    ['rd', 'research_and_development', 'Research & Development'], ['ga', 'general_and_administrative', 'General & Administrative'],
+    ['da', 'depreciation_and_amortization', 'Depreciation'], ['interest', 'interest_expense', 'Interest'], ['tax', 'tax_expense', 'Tax']];
+  const plan = computeHcPlan();
+  const gtm = computeGtmPlan();
+  if (BUD_P.some(p => gtm[p].mqls == null)) out.push('Marketing program spend is not planned, so it would save as $0. ' + (gtmDataFlags()[0] || ''));
+  const names = { cogsPct: 'Cost of revenue', da: 'Depreciation', interest: 'Interest', taxPct: 'Tax' };
+  isPlanDrivers().missing.forEach(k => out.push(names[k] + ' is not loaded for ' + (BUDGET_YEAR - 1) + ', so it would save as $0.'));
+  BUD_P.forEach(p => {
+    const rows = detail.filter(r => r.period === p);
+    lines.forEach(([line, field, label]) => {
+      const sum = rows.filter(r => r.line_type === line).reduce((t, r) => t + r.amount, 0) * (line === 'revenue' ? -1 : 1);
+      const gap = sum - (Number(income[p][field]) || 0);
+      if (Math.abs(gap) > 1) out.push(month(p) + ' ' + label + ': accounts are ' + money(gap) + (gap > 0 ? ' above' : ' below') + ' the income statement.');
+    });
+    const net = -rows.reduce((t, r) => t + r.amount, 0) - Number(income[p].net_income);
+    if (Math.abs(net) > 1) out.push(month(p) + ' accounts and net income differ by ' + money(net) + '.');
+    const cashGap = (Number(sheet[p].cash) || 0) - (Number(cash[p].ending_cash) || 0);
+    if (Math.abs(cashGap) > 1) out.push(month(p) + ' balance sheet cash and cash flow ending cash differ by ' + money(cashGap) + '.');
+    const heads = (tables.budget_headcount_plan || []).filter(r => r.period === p).reduce((t, r) => t + r.headcount_ending, 0);
+    if (!heads) out.push(month(p) + ': no headcount.');
+    else if (heads !== plan[p].headsTotal) out.push(month(p) + ': headcount by department is ' + heads + ' and the plan is ' + plan[p].headsTotal + '.');
+  });
+  return out;
+}
+
+/** True when the tables can leave the engine. Otherwise says what does not add up. */
+function budgetTablesReady(tables, nothingDone) {
+  const problems = budgetSaveProblems(tables);
+  if (!problems.length) return true;
+  alert(nothingDone + ' This budget does not add up yet:\n\n' + problems.slice(0, 12).join('\n')
+    + (problems.length > 12 ? '\n…and ' + (problems.length - 12) + ' more.' : ''));
+  return false;
+}
+
 function buildBudgetTableRows(vid, orgId) {
   const org = orgId || null;
   const asOf = CLOSE_MONTH;
@@ -13105,9 +13376,11 @@ function buildBudgetTableRows(vid, orgId) {
     const r = is[p];
     return {
       budget_version_id: vid, organization_id: org, version: 'Budget', period: p, as_of_period: asOf,
-      revenue: r.revenue, cost_of_revenue: r.cogs, gross_profit: r.gp,
+      revenue: r.revenue, subscription_revenue: r.sub, recurring_services_revenue: r.recSvc, implementation_revenue: r.impl,
+      cost_of_revenue: r.cogs, gross_profit: r.gp,
       sales_and_marketing: r.sm, research_and_development: r.rd, general_and_administrative: r.ga,
-      ebitda: r.ebitda, depreciation_and_amortization: r.da, interest_expense: r.interest, net_income: r.ni,
+      ebitda: r.ebitda, depreciation_and_amortization: r.da, interest_expense: r.interest,
+      tax_expense: r.tax, net_income: r.ni,
     };
   });
   const cashflow = BUD_P.map(p => {
@@ -13159,22 +13432,8 @@ function buildBudgetTableRows(vid, orgId) {
       note: 'Budget goal. These amounts are the growth target. Pipeline, leads and program spend are what that target requires. There is no deal list.',
     };
   });
-  const wf = typeof budgetWorkforce === 'function' ? budgetWorkforce() : {};
-  const wfMonths = wf.months || [];
-  const wfHeads = wf.heads || {};
-  const headcount = [];
-  BUD_P.forEach(p => {
-    const idx = wfMonths.indexOf(p);
-    if (idx < 0) return;
-    Object.keys(wfHeads).forEach(dept => {
-      const series = wfHeads[dept] || [];
-      if (series[idx] == null) return;
-      headcount.push({
-        budget_version_id: vid, organization_id: org, version: 'Budget', period: p, as_of_period: asOf,
-        department: dept, headcount: series[idx], plan_source: 'engine',
-      });
-    });
-  });
+  const detail = budgetGlDetailRows(vid, org, asOf);
+  const headcount = budgetHeadcountRows(vid, org, asOf, detail);
   const marketing = [];
   BUD_P.forEach(p => {
     const g = gtm[p];
@@ -13203,6 +13462,7 @@ function buildBudgetTableRows(vid, orgId) {
     budget_marketing_pipeline: marketing,
     budget_headcount_plan: headcount,
   };
+  if (detail.length) tables.budget_gl_detail = detail;
   return Object.assign(tables, buildBudgetCommissionRows(vid, org, asOf));
 }
 
@@ -13420,6 +13680,8 @@ window.saveBudgetVersion = async function(status, opts) {
   }
   const snap = budgetVersionSnapshot();
   const vid = openDraft ? openDraft.id : ('B' + Date.now());
+  const tables = buildBudgetTableRows(vid);
+  if (!budgetTablesReady(tables, 'Nothing was saved.')) return;
   const priorFinals = budgetVersions.filter(isSameYearFinal);
   let entry = null;
   if (!openDraft) {
@@ -13434,7 +13696,6 @@ window.saveBudgetVersion = async function(status, opts) {
     persistBudgetVersions();
   }
 
-  const tables = buildBudgetTableRows(vid);
   let warehouseNote = '';
   try {
     const wh = await pushBudgetVersionToWarehouse(status, name, tables, openDraft ? openDraft.id : undefined);
@@ -13535,6 +13796,7 @@ window.promoteBudgetVersion = async function(id) {
     alert('Approve this budget version before promoting it.');
     return;
   }
+  if (!v.serverId && !budgetTablesReady(buildBudgetTableRows(id), 'Nothing was loaded.')) return;
   const priorStatus = v.status;
   v.status = 'final';
   persistBudgetVersions();
@@ -13719,7 +13981,8 @@ window.deleteBudgetVersion = function(id) {
 window.downloadBudgetVersionCSVs = function(id) {
   const v = budgetVersions.find(x => x.id === id);
   if (!v) return;
-  downloadBudgetCSVs(buildBudgetTableRows(id), id, v.name);
+  const tables = buildBudgetTableRows(id);
+  if (budgetTablesReady(tables, 'Nothing was downloaded.')) downloadBudgetCSVs(tables, id, v.name);
 };
 
 function renderPromote() {
@@ -13932,7 +14195,7 @@ async function init() {
   } else {
     setWarehouseStatus('Demo data (offline)', 'warn');
   }
-  await loadCommissionInputs();
+  await Promise.all([loadCommissionInputs(), loadBudgetAccountMap()]);
 
   reseedPlanFromHistory('init-after-hydrate');
   seedHcDefaults();

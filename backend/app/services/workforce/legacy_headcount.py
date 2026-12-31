@@ -352,17 +352,17 @@ def _load_physical_headcount_rows(
 
     start = month_start(start_period)
     end = month_start(end_period)
-    org_id = str(organization_id)
+    params: dict[str, Any] = {"organization_id": str(organization_id)}
+    where = ["CAST(organization_id AS text) = :organization_id"]
     try:
-        result = session.execute(
-            text(
-                f'''
-                SELECT * FROM "{table_name}"
-                WHERE CAST(organization_id AS text) = :organization_id
-                '''
-            ),
-            {"organization_id": org_id},
-        )
+        if version == "Budget":
+            # Every loaded budget keeps its rows. Reporting reads the one in use, or the one selected.
+            from app.services.dashboard.query_utils import _budget_version_predicates, _table_columns
+
+            clauses, extra = _budget_version_predicates(session, _table_columns(session, table_name), organization_id)
+            where.extend(clauses)
+            params.update(extra)
+        result = session.execute(text(f'SELECT * FROM "{table_name}" WHERE {" AND ".join(where)}'), params)
     except SQLAlchemyError as exc:
         _recover_db_session(session)
         logger.warning("physical headcount load failed for %s: %s", table_name, exc)

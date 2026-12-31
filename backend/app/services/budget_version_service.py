@@ -16,6 +16,7 @@ from app.models.organization import Organization
 from app.services.auth.service import AuthService
 from app.services.budget_promotion_checks import budget_promotion_failures
 from app.services.demo_csv.loader import PROMOTABLE_BUDGET_TABLES, promote_budget_tables
+from app.services.forecast_version_gl import write_version_gl_detail
 from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger
 from app.services.organizations import get_organization_or_404
 from app.services.reporting.org_reporting_settings import resolve_org_reporting_window
@@ -214,7 +215,8 @@ def promote_budget_version(
         cash_flow_table="budget_cash_flow_statement",
     )
     if posted:
-        loaded["gl_actuals"] = posted
+        detailed = write_version_gl_detail(db, organization_id, copy_name, tables_payload, scenario="budget")
+        loaded["gl_actuals"] = posted + detailed
 
     # Keep this copy beside every version already in reporting. Do not change the book in use.
     version.status = "final"
@@ -260,7 +262,7 @@ def approve_budget_version(
         budget_version_id=version.id,
         as_of_period=version.as_of_period,
     )
-    post_engine_ledger(
+    posted = post_engine_ledger(
         db,
         organization_id,
         f"Budget:{version.id}",
@@ -269,6 +271,8 @@ def approve_budget_version(
         balance_table="budget_balance_sheet",
         cash_flow_table="budget_cash_flow_statement",
     )
+    if posted:
+        write_version_gl_detail(db, organization_id, f"Budget:{version.id}", tables_payload, scenario="budget")
     version.approved_at = datetime.now(timezone.utc)
     db.add(version)
     db.commit()

@@ -335,6 +335,19 @@ const registry = sandbox.parseForecastCsv(unpacked[registryName])[0];
 check("registry keeps the version name and the close",
   registry.version_name === "August close" && registry.as_of_period === "2026-08");
 
+const vendorBox = { window: { SMPL_FORECAST_GL_BOOK: { cogs_vendors: [
+  { department: "Engineering", account_number: "5000", vendor_id: "V1", vendor_name: "AWS", share: 0.75 },
+  { department: "Engineering", account_number: "5000", vendor_id: "V2", vendor_name: "Datadog", share: 0.25 },
+] } } };
+vm.createContext(vendorBox);
+vm.runInContext(`${extract(html, "fcVendorSplit")}\nthis.fcVendorSplit = fcVendorSplit;`, vendorBox);
+const hosting = vendorBox.fcVendorSplit({ line: "cogs", department: "Engineering", account_number: "5000", amount: 400 });
+check("cost of revenue is saved by vendor and still adds to the account",
+  hosting.length === 2 && hosting[0].vendor_name === "AWS" && hosting[0].amount === 300 && hosting[1].amount === 100);
+check("an account with no vendor stays one row",
+  vendorBox.fcVendorSplit({ line: "cogs", department: "Support", account_number: "5010", amount: 50 }).length === 1 &&
+  vendorBox.fcVendorSplit({ line: "rd", department: "Engineering", account_number: "5000", amount: 50 }).length === 1);
+
 let failed = 0;
 for (const [label, ok] of checks) {
   console.log(ok ? "  ok   " : "  FAIL ", label);
