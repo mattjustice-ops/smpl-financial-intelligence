@@ -178,12 +178,12 @@ def test_payroll_check_compares_roster_cost_with_gl_by_team() -> None:
     assert check["register_loaded"] is False and rows["Sales"]["register"] is None
 
 
-def test_register_ties_to_the_gl_payroll_it_posted_by_team() -> None:
-    def posted(*args: str) -> dict:
-        return {**_gl(*args), "source_system": "Payroll"}
+def test_register_ties_to_gl_payroll_before_commissions_whatever_posted_it() -> None:
+    def posted(*args: str, system: str = "CSV") -> dict:
+        return {**_gl(*args), "source_system": system}
 
     gl = [
-        posted("2026-01", "Sales", "Salaries and Wages", "10000"),
+        posted("2026-01", "Sales", "Salaries and Wages", "10000", system="Payroll"),
         posted("2026-01", "Sales", "Payroll Taxes", "800"),
         {**_gl("2026-01", "Sales", "Payroll Taxes", "90"), "source_system": "Commission build"},
         {**_gl("2026-01", "Sales", "Commissions", "1200"), "source_system": "Commission build"},
@@ -191,15 +191,15 @@ def test_register_ties_to_the_gl_payroll_it_posted_by_team() -> None:
         posted("2026-06", "Engineering", "Benefits", "2000"),
     ]
     register = [
-        {"period": "2026-01-31", "department": "Sales", "total_payroll_cost": "10800"},
+        {"period": "2026-01-31", "department": "Sales", "total_payroll_cost": "10890"},
         {"period": "2026-06-30", "department": "Engineering", "total_payroll_cost": "21500"},
         {"period": "2026-09-30", "department": "Engineering", "total_payroll_cost": "99999"},
     ]
     check = _payload(payroll=build_gl_payroll(gl), register=register)["payroll_check"]
     rows = {r["team"]: r for r in check["rows"]}
     assert check["register_loaded"] is True
-    assert rows["Sales"]["gl"] == 12090.0 and rows["Sales"]["gl_from_register"] == 10800.0
-    assert rows["Sales"]["register"] == 10800.0 and rows["Sales"]["register_variance"] == 0.0
+    assert rows["Sales"]["gl"] == 12090.0 and rows["Sales"]["gl_before_commissions"] == 10890.0
+    assert rows["Sales"]["register"] == 10890.0 and rows["Sales"]["register_variance"] == 0.0
     assert rows["Engineering"]["register"] == 21500.0, "open months are outside the check"
     assert rows["Engineering"]["register_variance"] == -500.0
 
