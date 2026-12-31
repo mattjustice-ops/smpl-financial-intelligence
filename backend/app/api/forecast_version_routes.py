@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.schemas.forecast_version import ForecastDraftCreate, ForecastPromoteResponse, ForecastVersionOut
-from app.services.forecast_export_book import load_forecast_export_book
+from app.services.forecast_export_book import load_forecast_export_book, load_newest_pipeline, pipeline_views
 from app.services.forecast_version_gl import forecast_gl_book
 from app.services.forecast_version_service import (
     approve_forecast_version,
@@ -80,6 +80,18 @@ def create_or_update_forecast_draft(
     return ForecastVersionOut.model_validate(version)
 
 
+@forecast_versions_router.get("/newest-pipeline")
+def get_newest_pipeline(
+    organization_id: uuid.UUID,
+    as_of: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """The opportunities an open forecast works from: the newest import, for months after the close."""
+    if not re.fullmatch(r"\d{4}-\d{2}", as_of or ""):
+        raise HTTPException(status_code=400, detail="as_of must be YYYY-MM")
+    return {"as_of": as_of, **load_newest_pipeline(db, organization_id, as_of)}
+
+
 @forecast_versions_router.get("/{version_id}/export")
 def export_version(
     organization_id: uuid.UUID,
@@ -88,6 +100,7 @@ def export_version(
 ) -> dict:
     """The tables stored on a saved version, so they can be downloaded or loaded again."""
     version = get_forecast_version(db, organization_id, version_id)
+    tables = stored_forecast_tables(version)
     return {
         "id": str(version.id),
         "version_name": version.version_name,
@@ -96,7 +109,8 @@ def export_version(
         "horizon": version.horizon,
         "levers": version.levers,
         "req_active": version.req_active,
-        "tables": stored_forecast_tables(version),
+        "tables": tables,
+        "pipeline": pipeline_views(tables, version.as_of_period or ""),
     }
 
 

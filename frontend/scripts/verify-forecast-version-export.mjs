@@ -117,7 +117,7 @@ check("save loads the export book before it writes the version",
   html.includes("book = await loadForecastExportBook(orgId, asOf)"));
 check("an open draft saves its own file and does not drop its statements",
   html.includes("function fcDraftSaveTables(") &&
-  html.includes("tables = fcDraftSaveTables(ownTables, engineTables)") &&
+  html.includes("tables = fcDraftSaveTables(ownTables, engineTables, book)") &&
   !html.includes("_fcScreenVersion.statements = false"));
 const applySrc = extract(html, "applyForecastExportBook");
 const carryMatch = html.match(/const FC_EXPORT_CARRY = (\[[^\]]+\]);/);
@@ -166,10 +166,11 @@ const kept = sandbox.fcDraftSaveTables(
     forecast_marketing_pipeline: [{ marketing_channel: "Content Syndication", mqls: 160 }],
     forecast_gl_detail: [{ department: "Marketing", gl_account: "Paid Search", forecast_amount: 120000 }],
   },
+  { forecast_opportunities: [{ id: "newest" }], forecast_other: [{ x: 1 }] },
 );
-check("a draft save keeps that draft's opportunities and writes that draft's headcount, GTM MQLs, and GL detail",
+check("a draft save carries the newest opportunity import and writes that draft's headcount, GTM MQLs, and GL detail",
   kept.forecast_income_statement[0].revenue === 22 &&
-  kept.forecast_opportunities[0].id === "draft-a" &&
+  kept.forecast_opportunities[0].id === "newest" && kept.forecast_other == null &&
   kept.forecast_headcount_plan_upload[0].name === "this-draft" &&
   kept.forecast_open_requisitions[0].id === "this-draft-req" &&
   kept.forecast_marketing_pipeline[0].mqls === 160 &&

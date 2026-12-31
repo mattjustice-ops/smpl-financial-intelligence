@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.services.demo_csv.loader import RETIRED_CASH_TABLES
+from app.services.demo_csv.loader import PIPELINE_IMPORT_TABLES, RETIRED_CASH_TABLES
 from app.services.forecast_version_service import resolve_reporting_forecast_version_id
 
 _NAME = re.compile(r"^forecast_[a-z0-9_]+$")
@@ -104,6 +104,14 @@ def one_version_rows(rows: list[dict[str, Any]], version_id: str | None) -> list
         return rows
     own = [row for row in rows if version_id and _stamp(row) == version_id]
     return own or [row for row in rows if not _stamp(row)]
+
+
+def newest_import_rows(rows: list[dict[str, Any]], version_id: str | None) -> list[dict[str, Any]]:
+    """The pipeline an open forecast works from: the newest import. The forecast in use only when nothing is imported."""
+    if not rows or "forecast_version_id" not in rows[0]:
+        return rows
+    live = [r for r in rows if not _stamp(r) and str(r.get("version") or "").strip().lower() in ("", "forecast")]
+    return live or one_version_rows(rows, version_id)
 
 
 def _day(value: Any) -> str:
@@ -206,7 +214,37 @@ def load_forecast_export_book(
             if when is not None and not row_is_open(item.get(when), as_of):
                 continue
             out.append(item)
-        out = with_snapshot_dates(one_version_rows(out, version_id), out) if deals else one_version_rows(out, version_id)
+        pick = newest_import_rows if name in PIPELINE_IMPORT_TABLES else one_version_rows
+        out = with_snapshot_dates(pick(out, version_id), out) if deals else pick(out, version_id)
         if out:
             book[str(name)] = out
     return book
+
+
+def pipeline_views(tables: dict[str, Any], as_of: str) -> dict[str, Any]:
+    """The deals and the pipeline book by open month, from one forecast's own rows."""
+    from app.services.reporting.pipeline_deals import pipeline_book_from_rows, pipeline_from_rows
+
+    return {
+        "opp_pipeline": pipeline_from_rows([], tables.get("forecast_opportunities") or [], as_of=as_of),
+        "pipeline_book": pipeline_book_from_rows([], tables.get("forecast_pipeline_waterfall") or [], as_of=as_of),
+    }
+
+
+def load_newest_pipeline(db: Session, organization_id: uuid.UUID, as_of: str) -> dict[str, Any]:
+    """The newest pipeline import for months after ``as_of``, and the day it was taken. Empty when none is loaded."""
+    from app.services.dashboard.query_utils import table_exists
+
+    tables: dict[str, list[dict[str, Any]]] = {}
+    for name in PIPELINE_IMPORT_TABLES:
+        if not table_exists(db, name):
+            continue
+        rows = db.execute(
+            text(f'select * from "{name}" where organization_id = :org'), {"org": str(organization_id)}
+        ).mappings().all()
+        items = [{k: _cell(v) for k, v in row.items()} for row in rows]
+        when = period_column(set(items[0])) if items else None
+        tables[name] = [r for r in newest_import_rows(items, None) if when and row_is_open(r.get(when), as_of)]
+    dated = with_snapshot_dates(tables.get("forecast_opportunities") or [], tables.get("forecast_opportunities") or [])
+    days = [r["snapshot_date"] for r in dated if r["snapshot_date"]]
+    return {"snapshot_date": max(days) if days else None, **pipeline_views(tables, as_of)}
