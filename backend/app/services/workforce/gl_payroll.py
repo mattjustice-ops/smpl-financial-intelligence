@@ -195,8 +195,11 @@ def payroll_checks(
     roster_cost: dict[tuple[date, str], Decimal],
     payroll: GlPayrollSet,
     periods: list[date],
+    unpriced: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Roster cost vs GL payroll by team over months with GL payroll, plus months with heads but no GL payroll."""
+    """Roster cost vs GL payroll by team over months with GL payroll, plus months with heads but no GL payroll.
+
+    ``unpriced`` is people with no salary loaded, by team. Those teams and the total are not compared."""
     checks: list[dict[str, Any]] = []
     gl_months = sorted(p for p in payroll.periods() if p in set(periods))
     headed_months = sorted({r["period"] for r in rows if r.get("total_headcount_fte", 0) > 0})
@@ -224,7 +227,21 @@ def payroll_checks(
     span = f"{gl_months[0]:%Y-%m} to {gl_months[-1]:%Y-%m}"
     totals = (ALL_TEAMS, sum(roster_by_team.values(), Decimal("0")), sum(gl_by_team.values(), Decimal("0")))
     teams = [(t, roster_by_team.get(t, Decimal("0")), gl_by_team.get(t, Decimal("0"))) for t in sorted(set(gl_by_team) | set(roster_by_team))]
-    for team, roster, gl in [totals, *teams]:
+    unpriced = unpriced or {}
+    if unpriced:
+        checks.append(
+            {
+                "period": gl_months[0],
+                "validation_name": "roster_salary_missing",
+                "status": "warning",
+                "message": "No annual salary on the payroll register for "
+                + ", ".join(f"{n} in {team}" for team, n in sorted(unpriced.items()))
+                + f" ({span}). Roster cost is not compared for those teams.",
+            }
+        )
+    for team, roster, gl in teams if unpriced else [totals, *teams]:
+        if team in unpriced:
+            continue
         roster, gl = q_money(roster), q_money(gl)
         variance = q_money(roster - gl)
         checks.append(

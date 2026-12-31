@@ -1407,6 +1407,7 @@ PROMOTABLE_FORECAST_TABLES: tuple[str, ...] = (
     "forecast_headcount_plan_upload",
     "forecast_pipeline_waterfall",
     "forecast_open_requisitions",
+    "forecast_employees",
 )
 
 # The version's accounts live on its own ledger copy (gl_actuals, Forecast:<id>). The

@@ -1,6 +1,6 @@
 """Open-month forecast rows at the grain already loaded in the warehouse.
 
-A new forecast version recalculates statements, cash, headcount, open reqs,
+A new forecast version recalculates statements, cash, headcount, people, open reqs,
 the marketing pipeline MQLs on the GTM screen, and the department and account GL.
 Every other forecast table is exported as it stands, for months after the close.
 Months the loaded book does not cover stay empty. Nothing is copied forward.
@@ -33,6 +33,7 @@ ENGINE_OWNED = frozenset(
         "forecast_bookings_summary",
         "forecast_headcount_plan_upload",
         "forecast_open_requisitions",
+        "forecast_employees",
         "forecast_marketing_pipeline",
         "forecast_gl_detail",
     }

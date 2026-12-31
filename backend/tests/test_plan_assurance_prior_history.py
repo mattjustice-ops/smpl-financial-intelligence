@@ -132,7 +132,7 @@ def test_build_prior_history_without_closed_arr_reads_nothing_else(monkeypatch):
 
 
 def _roster(monkeypatch, employees):
-    monkeypatch.setattr(sales_team_inputs, "_rows", lambda db, table, org: employees if table == "forecast_employees" else None)
+    monkeypatch.setattr(sales_team_inputs, "_employees", lambda db, org, close: (employees, "actual_payroll_register"))
     monkeypatch.setattr(sales_team_inputs, "_quota_types", lambda db, org, missing: {"AE": "Bookings ARR"})
 
 

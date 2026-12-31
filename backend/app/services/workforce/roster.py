@@ -1,8 +1,9 @@
 """
 Employee roster for workforce plans.
 
-Reads the loaded ``{version}_employees`` table (Employees CSV); falls back to the
-``workforce_employees`` upload table only when no loaded roster exists for the version.
+Forecast is the payroll register at the close plus the hires still to come (see ``people``). Budget is the
+budget's own people. A company with no payroll register that names people reads its loaded
+``{version}_employees`` table, then the ``workforce_employees`` upload table.
 The roster supplies head counts, quota and the roster cost used in the GL payroll check;
 payroll dollars come from the GL (see ``gl_payroll``).
 """
@@ -53,7 +54,7 @@ class RosterEmployee:
     quota_capacity_arr: Decimal | None
     productivity_ramp_pct: Decimal | None
     months_to_full_productivity: int | None
-    annual_cash_cost: Decimal
+    annual_cash_cost: Decimal | None  # None: the person has no salary loaded, so there is no cost to show
     name: str = ""
     sub_department: str = ""
     source: str = ""
@@ -183,8 +184,16 @@ def _loaded_rows(session: Session, organization_id: uuid.UUID, version: str) -> 
         return []
 
 
-def load_roster(session: Session, organization_id: uuid.UUID, version: str) -> tuple[list[RosterEmployee], str]:
-    """Roster rows and the table they came from."""
+def load_roster(
+    session: Session, organization_id: uuid.UUID, version: str, as_of: str | None = None
+) -> tuple[list[RosterEmployee], str]:
+    """Roster rows and the table they came from. ``as_of`` is the close a Forecast starts from; blank is the latest."""
+    if version == "Forecast":
+        from app.services.workforce.people import PEOPLE_SOURCE, forecast_people
+
+        people = forecast_people(session, organization_id, as_of)
+        if people is not None:
+            return people, PEOPLE_SOURCE
     rows = _loaded_rows(session, organization_id, version)
     if rows:
         return [employee_from_loaded_row(r) for r in rows], ROSTER_TABLES[version]
@@ -198,6 +207,11 @@ def load_roster(session: Session, organization_id: uuid.UUID, version: str) -> t
 
 
 def roster_present(session: Session, organization_id: uuid.UUID, version: str) -> bool:
+    if version == "Forecast":
+        from app.services.workforce.people import register_rows
+
+        if register_rows(session, organization_id):
+            return True
     return bool(_loaded_rows(session, organization_id, version))
 
 
@@ -213,12 +227,26 @@ def on_roster(employee: RosterEmployee, period: date) -> bool:
     return True
 
 
+def teams_without_pay(employees: list[RosterEmployee], periods: list[date]) -> dict[str, int]:
+    """People on staff in ``periods`` with no salary loaded, by team."""
+    out: dict[str, int] = {}
+    for employee in employees:
+        if employee.annual_cash_cost is None and any(on_roster(employee, period) for period in periods):
+            out[employee.department] = out.get(employee.department, 0) + 1
+    return out
+
+
 def roster_cost_by_department(
     employees: list[RosterEmployee], periods: list[date]
 ) -> dict[tuple[date, str], Decimal]:
-    """Monthly roster cash cost (fully loaded cash cost / 12) by period and team."""
+    """Monthly roster cash cost (fully loaded cash cost / 12) by period and team.
+
+    A team with someone on staff who has no salary is left out: its cost is not known, and it is not $0."""
     out: dict[tuple[date, str], Decimal] = {}
+    unpriced = teams_without_pay(employees, periods)
     for employee in employees:
+        if employee.department in unpriced or employee.annual_cash_cost is None:
+            continue
         monthly = employee.annual_cash_cost / 12
         for period in periods:
             if on_roster(employee, period):

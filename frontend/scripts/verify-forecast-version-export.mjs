@@ -145,6 +145,17 @@ check("save keeps the engine statements, the GTM marketing pipeline, and the loa
   packed.save.forecast_marketing_pipeline[0].marketing_channel === "Content Syndication" &&
   packed.save.forecast_opportunities[0].id === "a" &&
   packed.save.forecast_other == null);
+const peopleBox = { MO12: ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"], getCloseMonth: () => "2026-09" };
+vm.createContext(peopleBox);
+vm.runInContext(extract(html, "fcPeopleProblems") + "\nthis.run = fcPeopleProblems;", peopleBox);
+const person = (id, extra) => ({ employee_id: id, department: "Sales", hire_date: "2025-01-01", termination_date: "", base_salary: 100000, ...extra });
+const seats = [["2026-10", 2], ["2026-11", 1]].map(([period, headcount_ending]) => ({ period, department: "Sales", headcount_ending }));
+const listed = [person("A"), person("B", { termination_date: "2026-11-30" })];
+check("a forecast saves its people, equal to headcount by department",
+  html.includes("forecast_employees:forecastEmployeeRows(vid, orgId, asOf)") && peopleBox.run(listed, seats).length === 0 &&
+  peopleBox.run(listed.slice(0, 1), seats).some(m => m.startsWith("Oct 2026 Sales: headcount is 2")));
+check("a save stops when someone has no annual salary",
+  peopleBox.run([listed[0], { ...listed[1], base_salary: "" }], seats).some(m => m.startsWith("1 person has no annual salary: B")));
 check("the loaded marketing pipeline does not replace the GTM screen",
   html.includes("const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_pipeline_waterfall'];") &&
   !html.includes("'forecast_marketing_pipeline', 'forecast_pipeline_waterfall'"));
@@ -403,6 +414,7 @@ function fcWorkforce() { return {
 function computeFcHcPlan() { return plan; }
 function fcSalesEnsureReqs() { return sales; }
 function fcHcOtherEnsureReqs() { return other; }
+function fcHcReqOffer(group, level, row) { return { base: (row && row.salary) || 150000, bonus: 0 }; }
 var fcHcState = { freeze: freeze };
 ${["fcHcMapDept", "fcHcAllocateByMix", "fcHcTakeExits", "fcSalesRoleQuota", "fcHeadcountByDepartment", "fcQuotaByDepartment",
   "forecastStamp", "forecastRequisitionRows", "forecastHeadcountRows"].map(n => extract(html, n)).join("\n")}

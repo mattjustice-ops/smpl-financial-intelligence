@@ -512,7 +512,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <script src="/shared/smpl-pipeline.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
-<script src="/shared/smpl-workforce-groups.js?v=4"></script>
+<script src="/shared/smpl-workforce-groups.js?v=5"></script>
 <script src="/shared/smpl-commission-policy.js?v=4"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
@@ -11230,11 +11230,115 @@ function forecastHeadcountRows(vid, orgId, asOf, detail) {
   return rows;
 }
 
+/**
+ * Everyone in this forecast: the close payroll register, then one person per planned hire, with the month each leaves.
+ * It follows headcount by department, so the two always agree. A hire typed without a requisition takes the
+ * department's most common level. Exits follow the level mix and take current staff first, the same rule as the budget.
+ */
+function fcForecastPeople(heads) {
+  const WG = window.SMPLWorkforceGroups;
+  const base = {}, title = {}, staff = {}, people = [];
+  fcBaseReqs().forEach(r => { base[String(r.id)] = r; });
+  (fcWorkforce().roster || []).forEach(r => {
+    const x = {
+      emp: r, empId: String(r.id || ''), team: r.dept, role: r.role || '', level: r.lvl || WG.NO_LEVEL, region: r.region || '',
+      salary: r.base == null ? null : Number(r.base), bonusAnnual: Number(r.bonus) || 0, commission: Number(r.commission) || 0, quota: Number(r.quota) || 0, ramp: r.ramp,
+    };
+    (staff[r.dept] || (staff[r.dept] = [])).push(x);
+    people.push(x);
+    if (!(x.quota > 0)) return;
+    const key = r.dept + '|' + x.role;
+    const t = title[key] || (title[key] = { n: 0, commission: 0, ramp: null });
+    t.n += 1; t.commission += x.commission;
+    if (r.ramp != null) t.ramp = r.ramp;
+  });
+  const reqs = fcSalesEnsureReqs().map(r => Object.assign({}, r, { dept: r.group === 'cs' ? 'Customer Success' : 'Sales' })).concat(fcHcOtherEnsureReqs());
+  const plan = computeFcHcPlan();
+  const onList = {};
+  people.forEach(x => { onList[x.empId] = true; });
+  let n = 0;
+  Object.keys(heads).sort().forEach(p => Object.keys(heads[p]).sort().forEach(team => {
+    const row = heads[p][team], group = fcHcMapDept(team), list = staff[team] || (staff[team] = []);
+    let left = row.hires;
+    const add = (req, i) => {
+      const counts = {};
+      list.forEach(x => { counts[x.level] = (counts[x.level] || 0) + 1; });
+      const level = (req && req.level) || fcHcLargestLevel(Object.keys(counts).sort(WG.levelOrder), counts) || WG.NO_LEVEL;
+      const offer = fcHcReqOffer(group, level, req || { heads: 1 });
+      const own = req && base[String(req.id)];
+      const role = (req && req.role) || '';
+      const peers = title[team + '|' + role];
+      const quota = group === 'sales' || group === 'cs' ? (req && Number(req.quota) > 0 ? Number(req.quota) : (fcSalesRoleQuota(team, role) || 0)) : 0;
+      const known = own && own.emp && !i && !onList[own.emp];
+      if (!known) n += 1;
+      const x = {
+        emp: null, empId: known ? own.emp : 'FEMP-' + p.slice(2, 4) + String(n).padStart(3, '0'), req: req ? req.id : '', team, role, level, region: (req && req.region) || '',
+        salary: offer.base, bonusAnnual: offer.bonus, commission: quota && peers ? peers.commission / peers.n : 0, quota,
+        ramp: peers ? peers.ramp : null, start: own && own.start === p && own.start_on ? own.start_on : p + '-01',
+      };
+      onList[x.empId] = true;
+      list.push(x); people.push(x);
+      left -= 1;
+    };
+    reqs.filter(r => r.period === p && r.dept === team).forEach(r => {
+      const seats = Math.min(left, Math.max(0, Math.round(Number(r.heads) || 0)));
+      for (let i = 0; i < seats; i++) add(r, i);
+    });
+    while (left > 0) add(null, 0);
+    if (row.exits > 0) {
+      const counts = {};
+      list.forEach(x => { counts[x.level] = (counts[x.level] || 0) + 1; });
+      const take = fcHcAllocateByMix(row.exits, counts);
+      const cut = plan[p].rifExits[group] || 0, quit = plan[p].attrition[group] || 0;
+      Object.keys(take).forEach(level => {
+        let k = take[level];
+        [true, false].forEach(current => {
+          for (let i = list.length - 1; i >= 0 && k > 0; i--) {
+            if (list[i].level !== level || !!list[i].emp !== current) continue;
+            list[i].end = p;
+            list[i].endKind = cut && !quit ? 'Reduction' : 'Attrition';
+            list.splice(i, 1);
+            k -= 1;
+          }
+        });
+      });
+    }
+  }));
+  return people;
+}
+
+/** The people list saved with this forecast. The board and the next budget start from it. */
+function forecastEmployeeRows(vid, orgId, asOf) {
+  const rates = fcHcRates();
+  const stamp = { forecast_version_id: vid, organization_id: orgId, version: 'Forecast', scenario: 'Forecast', as_of_period: asOf };
+  return fcForecastPeople(fcHeadcountByDepartment()).map(x => window.SMPLWorkforceGroups.employeeRow(stamp, x, {
+    rates, commission: x.commission, quota: x.quota,
+    source: x.emp ? 'Payroll register ' + asOf : 'Planned hire' + (x.req ? ' (' + x.req + ')' : ''),
+  }));
+}
+
+/** The people list has to equal headcount by department every month, and everyone on it needs a salary. */
+function fcPeopleProblems(people, staff) {
+  const out = [];
+  const month = p => MO12[parseInt(p.slice(5), 10) - 1] + ' ' + p.slice(0, 4);
+  (staff || []).forEach(r => {
+    const listed = people.filter(x => x.department === r.department && String(x.hire_date || '').slice(0, 7) <= r.period
+      && !(x.termination_date && x.termination_date.slice(0, 7) <= r.period)).length;
+    if (listed !== r.headcount_ending) out.push(month(r.period) + ' ' + r.department + ': headcount is ' + r.headcount_ending + ' and the people list has ' + listed + '.');
+  });
+  const unpaid = people.filter(x => x.base_salary === '' || !(Number(x.base_salary) > 0));
+  if (unpaid.length) {
+    out.push(unpaid.length + (unpaid.length === 1 ? ' person has' : ' people have') + ' no annual salary: ' + unpaid.slice(0, 5).map(x => x.employee_id).join(', ')
+      + (unpaid.length > 5 ? ' and ' + (unpaid.length - 5) + ' more' : '') + '. Load the ' + month(getCloseMonth()) + ' payroll register and open requisitions with annual_salary filled in.');
+  }
+  return out;
+}
+
 /** Sales reqs as edited, plus the other groups' loaded reqs. */
 function forecastRequisitionRows(vid, orgId, asOf) {
   const close = getCloseMonth();
   const rows = [];
-  const push = (id, period, dept, role, level, region) => {
+  const push = (id, period, dept, role, level, region, row) => {
     if (!period || period <= close) return;
     rows.push(Object.assign(forecastStamp(vid, orgId, asOf, period), {
       req_id: id,
@@ -11243,15 +11347,16 @@ function forecastRequisitionRows(vid, orgId, asOf) {
       level: level || '',
       region: region || '',
       planned_start_date: period + '-01',
+      salary_annual_override: fcHcReqOffer(fcHcMapDept(dept), level || '', row).base || '',
       status: 'open',
       approved_status: 'open',
     }));
   };
   fcSalesEnsureReqs().forEach(r => {
-    push(r.id, r.period, r.group === 'cs' ? 'Customer Success' : 'Sales', r.role, r.level, r.region);
+    push(r.id, r.period, r.group === 'cs' ? 'Customer Success' : 'Sales', r.role, r.level, r.region, r);
   });
   fcHcOtherEnsureReqs().forEach(r => {
-    push(r.id, r.period, r.dept, r.role, r.level, r.region);
+    push(r.id, r.period, r.dept, r.role, r.level, r.region, r);
   });
   return rows;
 }
@@ -11386,6 +11491,7 @@ function buildForecastTableRows(res, lv, vid, orgId, asOf){
     forecast_marketing_pipeline:forecastMarketingPipelineRows(vid, orgId, asOf),
     forecast_headcount_plan_upload:forecastHeadcountRows(vid, orgId, asOf, detail),
     forecast_open_requisitions:forecastRequisitionRows(vid, orgId, asOf),
+    forecast_employees:forecastEmployeeRows(vid, orgId, asOf),
     forecast_gl_detail:detail,
     forecast_opportunities:forecastOpportunityRows(vid, orgId, asOf),
     forecast_pipeline_waterfall:forecastPipelineRows(vid, orgId, asOf),
@@ -11728,6 +11834,7 @@ function fcForecastSaveProblems(tables) {
       if (!heads) out.push(month(p) + ': no headcount.');
       else if (heads !== plan[p].headsTotal) out.push(month(p) + ': headcount by department is ' + heads + ' and the plan is ' + plan[p].headsTotal + '.');
     });
+    if (tables.forecast_employees) out.push(...fcPeopleProblems(tables.forecast_employees, staff));
   }
   return out;
 }
@@ -11797,7 +11904,7 @@ async function loadForecastExportBook(orgId, asOf) {
 /** Statements, headcount, requisitions, and marketing pipeline follow this draft. Opportunities and the pipeline waterfall are the newest import. */
 function fcDraftSaveTables(own, engine, book) {
   const tables = Object.assign({}, own || {});
-  ['forecast_mrr_waterfall', 'forecast_income_statement', 'forecast_cash_flow_statement', 'forecast_balance_sheet', 'forecast_bookings_summary', 'forecast_headcount_plan_upload', 'forecast_open_requisitions', 'forecast_marketing_pipeline', 'forecast_gl_detail'].forEach(function(key) {
+  ['forecast_mrr_waterfall', 'forecast_income_statement', 'forecast_cash_flow_statement', 'forecast_balance_sheet', 'forecast_bookings_summary', 'forecast_headcount_plan_upload', 'forecast_open_requisitions', 'forecast_employees', 'forecast_marketing_pipeline', 'forecast_gl_detail'].forEach(function(key) {
     if (engine && engine[key] && engine[key].length) tables[key] = engine[key];
   });
   FC_EXPORT_CARRY.forEach(key => { if (book && book[key] && book[key].length) tables[key] = book[key]; });

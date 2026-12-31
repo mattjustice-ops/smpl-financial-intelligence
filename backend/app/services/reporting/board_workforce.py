@@ -2,10 +2,10 @@
 Board Workforce tab payload.
 
 Closed months with a person-level payroll register count that register. A stub
-row is not a person. Months after the close stay on the forecast roster, which
-has to start from the last closed register. Payroll dollars come from the GL
-only, quota capacity from the headcount plan, open reqs from the requisitions
-file and ramp curves from the hiring ramp assumptions. Two checks sit beside GL
+row is not a person. Months after the close are the same people plus the hires
+still to come: the forecast in use, or the month's open requisitions file. Payroll
+dollars come from the GL only, quota capacity from the headcount plan and ramp
+curves from the hiring ramp assumptions. Two checks sit beside GL
 payroll: the payroll register must tie to the GL payroll it posted (commissions and the payroll
 tax on them post from the commission build); roster cost is current pay for every month on
 staff, a run-rate reasonableness check.
@@ -40,7 +40,8 @@ from app.services.workforce.gl_payroll import GL_PAYROLL_SOURCE, GlPayroll, GlPa
 from app.services.workforce.labor_bridge import build_labor_bridges
 from app.services.workforce.legacy_headcount import LegacyHeadcountSnapshot, load_legacy_headcount_rows
 from app.services.workforce.payroll_policies import REGISTER_TABLES, load_payroll_policies
-from app.services.workforce.roster import RosterEmployee, load_roster, on_roster
+from app.services.workforce.people import OPEN_REQ_TABLE, register_rows, saved_rows, snapshot_reqs
+from app.services.workforce.roster import RosterEmployee, load_roster, on_roster, teams_without_pay
 
 BOARD_WF_DEPARTMENTS: tuple[str, ...] = (
     "Sales",
@@ -182,10 +183,17 @@ def _req_start_on(row: dict[str, Any]) -> str | None:
 
 
 def _req_salary(row: dict[str, Any]) -> float | None:
-    raw = row.get("salary_annual_override")
-    if raw is None or str(raw).strip() == "":
-        return None
-    return _money(raw)
+    """The salary a saved forecast wrote, or the one on the open requisitions file."""
+    for name in ("salary_annual_override", "annual_salary"):
+        raw = row.get(name)
+        if raw is not None and str(raw).strip() != "":
+            return round(float(str(raw).replace(",", "").replace("$", "")), 2)
+    return None
+
+
+def _req_bonus_pct(row: dict[str, Any]) -> float | None:
+    raw = str(row.get("bonus_target_pct") or "").strip()
+    return round(float(raw) * 100, 4) if raw else None
 
 
 def _req_region(row: dict[str, Any], roster: list[RosterEmployee] | None, start: str | None) -> str:
@@ -225,8 +233,27 @@ def _req_approved(row: dict[str, Any]) -> bool:
     return str(row.get("approved_status") or "").strip().lower() in APPROVED_REQ_STATUSES
 
 
+def _table_rows(db: Session, table: str, organization_id: uuid.UUID) -> list[dict[str, Any]]:
+    try:
+        return fetch_table_rows(db, table, organization_id) if table_exists(db, table) else []
+    except SQLAlchemyError:
+        db.rollback()
+        return []
+
+
+def _register_close(db: Session, organization_id: uuid.UUID, as_of_period: str) -> str | None:
+    months = {str(r.get("period"))[:7] for r in register_rows(db, organization_id, as_of_period)}
+    return max(months) if months else None
+
+
 def base_forecast_reqs(db: Session, organization_id: uuid.UUID, as_of_period: str) -> list[dict[str, Any]]:
-    """Open requisitions on the base forecast file. A loaded version's rows are that version's edits, not the base."""
+    """Open requisitions a new forecast starts from: the close month's file. A saved version's rows are its own edits.
+
+    A company with no payroll register reads the requisitions on its base forecast file.
+    """
+    close = _register_close(db, organization_id, as_of_period)
+    if close:
+        return _open_reqs(snapshot_reqs(_table_rows(db, OPEN_REQ_TABLE, organization_id), close), as_of_period)
     table = REQ_TABLES["Forecast"]
     if not table_exists(db, table):
         return []
@@ -265,6 +292,8 @@ def _open_reqs(
                 "start": start,
                 "start_on": _req_start_on(row),
                 "salary": _req_salary(row),
+                "bonusPct": _req_bonus_pct(row),
+                "emp": str(row.get("employee_id") or ""),
             }
         )
     return sorted(out, key=lambda r: (r["start"], r["id"]))
@@ -288,14 +317,20 @@ def _roster_rows(roster: list[RosterEmployee], close: date) -> list[dict[str, An
         rows.append(
             {
                 "id": e.employee_id,
+                "name": e.name,
                 "dept": e.department,
+                "sub": e.sub_department,
                 "role": e.role,
                 "lvl": e.level or "",
                 "region": e.region or "",
                 "status": e.employment_status,
-                "base": _money(e.salary_annual or 0),
-                "variable": _money((e.bonus_annual or 0) + (e.commission_annual or 0)),
-                "sbc": _money(e.equity_sbc_annual or 0),
+                "hire": e.hire_date.isoformat() if e.hire_date else None,
+                "base": _money(e.salary_annual),
+                "bonus": _money(e.bonus_annual),
+                "commission": _money(e.commission_annual),
+                "variable": None
+                if e.bonus_annual is None and e.commission_annual is None
+                else _money((e.bonus_annual or 0) + (e.commission_annual or 0)),
                 "cost": _money(e.annual_cash_cost),
                 "quota": _money(e.quota_capacity_arr or 0),
                 "ramp": e.months_to_full_productivity,
@@ -306,7 +341,7 @@ def _roster_rows(roster: list[RosterEmployee], close: date) -> list[dict[str, An
 
 
 def _req_of(source: str) -> str:
-    """The requisition a planned hire fills, as the employee file names it."""
+    """The requisition a hire fills or filled, as the people list names it."""
     found = re.search(r"\b(?:FREQ|BREQ|REQ)-\d+\b", source or "")
     return found.group(0) if found else ""
 
@@ -325,7 +360,6 @@ def _year_end_rows(roster: list[RosterEmployee], year_end: date) -> list[dict[st
             "base": _money(e.salary_annual),
             "bonus": _money(e.bonus_annual),
             "commission": _money(e.commission_annual),
-            "sbc": _money(e.equity_sbc_annual),
             "quota": _money(e.quota_capacity_arr),
             "ramp": e.months_to_full_productivity,
             "hire": e.hire_date.isoformat() if e.hire_date else None,
@@ -378,7 +412,10 @@ def _payroll_check(
     for (period, team), value in payroll.from_register.items():
         if period in gl_months:
             gl_posted[team] += value
+    unpriced = teams_without_pay(roster, gl_months)
     for e in roster:
+        if e.annual_cash_cost is None:
+            continue
         monthly = e.annual_cash_cost / 12
         for m in gl_months:
             if on_roster(e, m):
@@ -389,7 +426,8 @@ def _payroll_check(
     for t in _ordered(teams):
         g, c = gl.get(t, Decimal(0)), cost.get(t, Decimal(0))
         p = gl_posted.get(t, Decimal(0))
-        row = {"team": t, "roster": _money(c), "gl": _money(g), "variance": _money(c - g),
+        known = t not in unpriced  # someone on staff has no salary: no roster cost, not a low one
+        row = {"team": t, "roster": _money(c) if known else None, "gl": _money(g), "variance": _money(c - g) if known else None,
                "gl_from_register": _money(p), "register": None, "register_variance": None}
         if reg is not None:
             r = reg.get(t, Decimal(0))
@@ -397,7 +435,7 @@ def _payroll_check(
             row["register_variance"] = _money(r - p)
         rows.append(row)
     span = f"{gl_months[0]:%Y-%m} to {gl_months[-1]:%Y-%m}" if gl_months else None
-    return {"span": span, "rows": rows, "register_loaded": reg is not None}
+    return {"span": span, "rows": rows, "register_loaded": reg is not None, "no_salary": sum(unpriced.values())}
 
 
 def _apply_register_actuals(
@@ -602,6 +640,17 @@ def workforce_board_payload(
     }
 
 
+def _forecast_reqs(db: Session, organization_id: uuid.UUID, close: str) -> list[dict[str, Any]]:
+    """The forecast's own requisitions when one is in use, otherwise the close month's open requisitions file."""
+    held = _register_close(db, organization_id, close)
+    if held is None:
+        return _load_reqs(db, organization_id, "Forecast")
+    own = saved_rows(db, organization_id, REQ_TABLES["Forecast"])
+    if own or saved_rows(db, organization_id):
+        return own
+    return snapshot_reqs(_table_rows(db, OPEN_REQ_TABLE, organization_id), held)
+
+
 def _load_reqs(db: Session, organization_id: uuid.UUID, version: str) -> list[dict[str, Any]]:
     table = REQ_TABLES.get(version)
     try:
@@ -708,7 +757,7 @@ def build_workforce_payload(db: Session, organization_id: uuid.UUID, *, as_of_pe
     year = int(as_of_period[:4])
     start, end = date(year, 1, 1), date(year, 12, 1)
     close = to_period(as_of_period)
-    roster, roster_source = load_roster(db, organization_id, "Forecast")
+    roster, roster_source = load_roster(db, organization_id, "Forecast", close)
     budget_roster, _ = load_roster(db, organization_id, "Budget")
     # Closed months: Actual headcount plan. Open months: Forecast. Never paint Forecast capacity onto close.
     actual_plan = load_legacy_headcount_rows(
@@ -731,7 +780,7 @@ def build_workforce_payload(db: Session, organization_id: uuid.UUID, *, as_of_pe
         payroll=gl_payroll(db, organization_id, "Forecast"),
         actual_payroll=gl_payroll(db, organization_id, "Actual"),
         budget_payroll=gl_payroll(db, organization_id, "Budget"),
-        reqs=_load_reqs(db, organization_id, "Forecast"),
+        reqs=_forecast_reqs(db, organization_id, close),
         ramp=_load_ramp(db, organization_id),
         roster_source=roster_source,
         payroll_policies=load_payroll_policies(db, organization_id, as_of_period=as_of_period),
