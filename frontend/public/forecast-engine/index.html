@@ -1076,6 +1076,13 @@ function fcCloseAccruedCommissions(){
   var book=window.SMPL_FORECAST_GL_BOOK, rows=((book&&book.close_balances)||[]).filter(fcIsAccruedCommission);
   return rows.length?{account:String(rows[0].account_number), balance:-rows.reduce(function(s,r){ return s+(Number(r.amount)||0); },0)}:null;
 }
+/** Contracts up for renewal in a month: {gross, expected}. Expected is by renewal probability, with the renewal lever. Null when not loaded. */
+function fcRenewingArr(p){
+  var inp=fcCommissionInputs(), r=inp&&inp.renewals&&inp.renewals[p];
+  if(!r) return null;
+  var adj=Number((typeof getLevers==='function'?getLevers():{}).ren_adj)||0;
+  return {gross:Number(r.arr), expected:Number(r.weighted)*(1+adj)};
+}
 /**
  * Forecast commissions: this forecast's ARR through the comp plan, on the roll-forward the Budget Engine uses. The opening
  * is the close GL. Customer Success is the ARR renewing that month. When the plan does not cover a deal type or leaves a
@@ -1094,7 +1101,6 @@ function fcForecastCommissionRoll(){
   if(!ready) return out;
   var stop=function(why){ out.ready=false; out.months={}; out.missing=[why].concat(missing); return out; };
   var schedule=inp.plan_schedule, renewals=inp.renewals||{}, ret=fcCommissionReturns();
-  var renAdj=Number((typeof getLevers==='function'?getLevers():{}).ren_adj)||0;
   var periods=(typeof FC_P!=='undefined'&&FC_P.length)?FC_P:[], base={};
   for(var i=0;i<periods.length;i++){
     var p=periods[i], arr=fcCommissionArr(p);
@@ -1102,7 +1108,7 @@ function fcForecastCommissionRoll(){
     if(ret.reactShare&&arr.arr_react==null) return stop('reactivation ARR is not loaded for '+p);
     if(SMPLCommissionPolicy.terms(schedule,'renewal',p).plan&&!renewals[p]) return stop('renewing ARR is not loaded for '+p);
     base[p]={nb:Number(arr.arr_nb), exp:Number(arr.arr_exp), react:Number(arr.arr_react)||0,
-      ren:renewals[p]?Number(renewals[p].weighted)*(1+renAdj):0};
+      ren:renewals[p]?fcRenewingArr(p).expected:0};
   }
   var accrued=fcCloseAccruedCommissions(), taxRate=fcHcRates().taxRate;
   var roll=SMPLCommissionPolicy.roll({schedule:schedule, periods:periods, base:base, returns:ret, taxRate:taxRate,
@@ -11346,11 +11352,15 @@ function buildForecastTableRows(res, lv, vid, orgId, asOf){
     return v?Object.assign({forecast_version_id:vid,organization_id:orgId,version:'Forecast',period:p,as_of_period:asOf},v):null;
   }).filter(Boolean);
   const arrMoves=a=>({new_business_arr:n(a.arr_nb),expansion_arr:n(a.arr_exp),reactivation_arr:n(a.arr_react),
-    contraction_arr:n(a.arr_cont),churn_arr:n(a.arr_churn),gross_renewal_arr:n(a.gross_ren),renewal_arr:n(a.arr_ren),
+    contraction_arr:n(a.arr_cont),churn_arr:n(a.arr_churn),
     net_new_arr:n(a.arr_nn),ending_arr:n(a.arr_eop)});
+  // The ARR waterfall's renewal ARR is what stays: beginning less contraction and churn, as in actuals.
+  const retained=a=>([a.arr_bop,a.arr_cont,a.arr_churn].some(v=>n(v)==null)?null:Math.round((a.arr_bop-a.arr_cont-a.arr_churn)*100)/100);
+  // The bookings summary's is the contracts renewing that month, the same ARR renewal commissions use.
+  const renewing=p=>{const x=fcRenewingArr(p),c=v=>Math.round(v*100)/100;return{gross_renewal_arr:x?c(x.gross):null,renewal_arr:x?c(x.expected):null};};
   return{
     forecast_mrr_waterfall:rowsFor(r=>r.arr&&Object.assign({beginning_arr:n(r.arr.arr_bop)},arrMoves(r.arr),
-      {gross_retention_rate:n(r.arr.grr),net_dollar_retention_rate:n(r.arr.nrr)})),
+      {renewal_arr:retained(r.arr),gross_retention_rate:n(r.arr.grr),net_dollar_retention_rate:n(r.arr.nrr)})),
     forecast_income_statement:rowsFor(r=>{const i=r.is;return i&&{revenue:n(i.revenue),
       subscription_revenue:n(fcRowSub(i)),recurring_services_revenue:n(fcRowRecSvc(i)),implementation_revenue:n(fcRowImpl(i)),
       cost_of_revenue:n(i.cogs),
@@ -11372,7 +11382,7 @@ function buildForecastTableRows(res, lv, vid, orgId, asOf){
       total_assets:n(b.total_assets),accounts_payable:n(b.ap),
       deferred_revenue:n(b.dr),debt:n(b.debt),other_liabilities:n(b.other_liab),total_liabilities:n(b.total_liab),
       equity:n(b.equity),total_liabilities_and_equity:n(b.total_le)};}),
-    forecast_bookings_summary:rowsFor(r=>r.arr&&arrMoves(r.arr)),
+    forecast_bookings_summary:rowsFor(r=>r.arr&&Object.assign(arrMoves(r.arr),renewing(r.p))),
     forecast_marketing_pipeline:forecastMarketingPipelineRows(vid, orgId, asOf),
     forecast_headcount_plan_upload:forecastHeadcountRows(vid, orgId, asOf, detail),
     forecast_open_requisitions:forecastRequisitionRows(vid, orgId, asOf),
@@ -11720,6 +11730,15 @@ function fcForecastSaveProblems(tables) {
     });
   }
   return out;
+}
+
+/** Every opportunity names its customer by ID. The gap line has no customer yet, so it is the one exception. */
+function fcOpportunityProblems(rows) {
+  const blank = (rows || []).filter(r => !fcIsEstimateLine(r) && !String(r.customer_id == null ? '' : r.customer_id).trim());
+  if (!blank.length) return [];
+  const names = blank.slice(0, 5).map(r => (r.customer_name || r.opportunity_name || 'no name') + ' (' + (r.opportunity_id || 'no opportunity ID') + ')');
+  return [blank.length + (blank.length === 1 ? ' opportunity has' : ' opportunities have') + ' no customer ID: ' + names.join(', ')
+    + (blank.length > 5 ? ' and ' + (blank.length - 5) + ' more' : '') + '. Add it in the opportunity file and import it again.'];
 }
 
 /** Loaded detail the engine does not recalculate. These two are also saved, so promote does not replace them with a thinner summary. Marketing pipeline MQLs are the GTM screen on this version. */
@@ -12975,7 +12994,8 @@ if(getCloseMonth()) updLabels();
       });
     } finally { fcUsePipeline(); }
     const res=built.res, engineTables=built.tables;
-    const problems=fcForecastSaveProblems(engineTables);
+    const loadedOpps=book&&book.forecast_opportunities;
+    const problems=fcForecastSaveProblems(engineTables).concat(fcOpportunityProblems(loadedOpps&&loadedOpps.length?loadedOpps:engineTables.forecast_opportunities));
     if (problems.length) {
       alert('Nothing was saved. This forecast does not add up yet:\n\n' + problems.slice(0, 12).join('\n') + (problems.length > 12 ? '\n…and ' + (problems.length - 12) + ' more.' : ''));
       return;

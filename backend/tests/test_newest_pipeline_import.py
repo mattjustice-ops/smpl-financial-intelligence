@@ -105,3 +105,9 @@ def test_a_saved_forecast_shows_its_own_opportunities_without_the_estimate_line(
     ]
     view = pipeline_views({"forecast_opportunities": rows}, "2026-09")
     assert view["opp_pipeline"]["2026-10"]["Churn"]["weighted"] == 5.0
+
+
+def test_a_deal_keeps_its_customer_id() -> None:
+    rows = [{"opportunity_id": "A", "customer_id": "CUST-7", "period": "2026-10", "opportunity_type": "Churn", "amount_arr": 10, "weighted_arr": 5}]
+    view = pipeline_views({"forecast_opportunities": rows}, "2026-09")
+    assert view["opp_pipeline"]["2026-10"]["Churn"]["deals"][0]["customer_id"] == "CUST-7"

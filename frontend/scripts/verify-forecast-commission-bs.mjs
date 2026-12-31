@@ -125,7 +125,7 @@ const engine = {
 };
 vm.createContext(engine);
 vm.runInContext("var window = globalThis;" + readFileSync(path.join(root, "public/shared/smpl-commission-policy.js"), "utf8"), engine);
-vm.runInContext(["fcPlSplitKey", "fcCommissionReturns", "fcForecastCommissionRoll", "fcIsAccruedCommission", "fcCloseAccruedCommissions", "fcLedgerCapitalizedTax", "fcLedgerCommissionAccrued", "fcCommissionAccruedDelta", "fcCommissionPlanHtml", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta", "fcApplyCommissionCFS", "fcGlNorm", "fcClassifyBsLine", "fcCommissionTax", "fcLedgerCommissionPaid", "fcCommissionTaxDelta"].map(n => extract(html, n)).join("\n") + "\nvar FC_CAPITALIZED_TAX = " + html.match(/var FC_CAPITALIZED_TAX=('[^']+')/)[1] + ";", engine);
+vm.runInContext(["fcPlSplitKey", "fcCommissionReturns", "fcRenewingArr", "fcForecastCommissionRoll", "fcIsAccruedCommission", "fcCloseAccruedCommissions", "fcLedgerCapitalizedTax", "fcLedgerCommissionAccrued", "fcCommissionAccruedDelta", "fcCommissionPlanHtml", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta", "fcApplyCommissionCFS", "fcGlNorm", "fcClassifyBsLine", "fcCommissionTax", "fcLedgerCommissionPaid", "fcCommissionTaxDelta"].map(n => extract(html, n)).join("\n") + "\nvar FC_CAPITALIZED_TAX = " + html.match(/var FC_CAPITALIZED_TAX=('[^']+')/)[1] + ";", engine);
 const rerun = (change) => { engine.inputs = { ...inputs, ...change }; engine._fcCommissionRoll = null; return engine.fcForecastCommissionRoll(); };
 let roll = rerun({});
 check("Sales is past deals plus this forecast's deals at the plan rate",
