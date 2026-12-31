@@ -119,11 +119,11 @@ const engine = {
   _fcCommissionRoll: null, inputs, levers: { ren_adj: 0 }, FC_P: ["2026-10", "2026-11"],
   fcCommissionInputs: () => engine.inputs, fcCloseDeferredCommissions: () => 50000, getLevers: () => engine.levers,
   fcCommissionArr: () => engine.arr, fM: v => "$" + v, arr: { arr_nb: 600000, arr_exp: 100000, arr_react: 200000, arr_bop: 90000000 },
-  fcHcMapDept: (d) => (d === "Customer Success" ? "cs" : "sales"), fcForecastGlBookReady: () => true, fcForecastGlBook: (p) => book[p],
+  fcHcMapDept: (d) => (d === "Customer Success" ? "cs" : "sales"), fcForecastGlBookReady: () => true, fcForecastGlBook: (p) => book[p], isForecastPeriod: (p) => p > "2026-09",
 };
 vm.createContext(engine);
 vm.runInContext("var window = globalThis;" + readFileSync(path.join(root, "public/shared/smpl-commission-policy.js"), "utf8"), engine);
-vm.runInContext(["fcPlSplitKey", "fcCommissionPlan", "fcCommissionReturns", "fcForecastCommissionRoll", "fcCommissionPlanHtml", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta"].map(n => extract(html, n)).join("\n"), engine);
+vm.runInContext(["fcPlSplitKey", "fcCommissionPlan", "fcCommissionReturns", "fcForecastCommissionRoll", "fcCommissionPlanHtml", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta", "fcApplyCommissionCFS"].map(n => extract(html, n)).join("\n"), engine);
 const rerun = (change) => { engine.inputs = { ...inputs, ...change }; engine._fcCommissionRoll = null; return engine.fcForecastCommissionRoll(); };
 let roll = rerun({});
 check("Sales is past deals plus this forecast's deals at the plan rate",
@@ -141,6 +141,15 @@ check("the commission accounts carry the plan and no other account moves",
 check("a team with no commission account in the ledger still gets its amount",
   near(engine.fcWithPlanCommissions("2026-11", book["2026-11"])["sm|Customer Success|Sales Commissions"], 5200));
 check("the statements move by the same amount as the accounts", near(engine.fcCommissionExpenseDelta("2026-10"), 2100 + 2600 - 3100));
+// Run the cash flow itself: a field missing from the commission months reads as no cash, not as an error.
+const flow = engine.fcApplyCommissionCFS("2026-10", { beg_cash: 1000000, ni: 500, chg_dc: -300, cfo: 200, net_change: 200, end_cash: 1000200 });
+const dNi = -(2100 + 2600 - 3100), dDc = (first.beginning - first.ending) + 300;
+check("the cash flow carries the change in deferred commissions and cash still foots",
+  Object.values(flow).every(v => typeof v !== "number" || Number.isFinite(v)) && near(flow.chg_dc, first.beginning - first.ending)
+  && near(flow.ni, 500 + dNi) && near(flow.cfo, 200 + dNi + dDc) && near(flow.end_cash, 1000200 + dNi + dDc) && near(flow.end_cash - flow.beg_cash, flow.net_change));
+const readers = ["fcApplyCommissionCFS", "fcApplyCommissionBS", "fcApplyCommissionIS", "fcCommissionExpenseDelta", "fcWithPlanCommissions", "fcCommissionStmtRow"];
+const read = readers.flatMap(n => [...extract(html, n).matchAll(/\bmonth\.([A-Za-z]+)/g)].map(m => m[1]));
+check("every commission month field the statements read exists", read.length > 10 && read.every(k => Number.isFinite(first[k])));
 roll = rerun({ plan_schedule: [...inputs.plan_schedule, plan("new_business", 0.12, { effective_from: "2026-11" })] });
 check("new terms apply from their start month",
   near(roll.months["2026-10"].capitalized, 66000) && near(roll.months["2026-11"].capitalized, 78000));
