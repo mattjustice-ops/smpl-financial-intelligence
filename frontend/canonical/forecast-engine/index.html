@@ -506,7 +506,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
-<script src="/shared/smpl-outlook.js?v=48"></script>
+<script src="/shared/smpl-outlook.js?v=49"></script>
 <script src="/shared/source-trace.js?v=6"></script>
 <script src="/shared/smpl-provenance.js?v=7"></script>
 <script src="/shared/smpl-pipeline.js?v=6"></script>
@@ -958,11 +958,20 @@ function fcRevenueBridge(){
 
 /**
  * Lever starting positions from the loaded data: cost ratios from the loaded forecast months,
- * DSO / DPO from the close-month balance sheet, capex % from the loaded forecast cash flow.
+ * DSO / DPO from the close-month balance sheet, capex % from the 12 months of GL through the close.
  * A lever whose inputs are not loaded stays null (disabled).
  */
 var _fcLeverSeed=null;
 function fcLeverSeed(){ return _fcLeverSeed||{}; }
+function fcTrailingCapex(){
+  var api=window.SMPLOutlook;
+  return api&&api.trailingCapex?api.trailingCapex(getCloseMonth()):{pct:null,missing:[]};
+}
+function fcCapexHint(){
+  var t=fcTrailingCapex();
+  if(t.pct!=null) return t.from+' to '+t.to+' GL CapEx ÷ revenue ('+fM(t.capex)+' ÷ '+fM(t.revenue)+')';
+  return 'CapEx or revenue is not loaded for '+(t.missing.join(', ')||'the last 12 months')+'. The loaded forecast\u2019s CapEx stands.';
+}
 function fcComputeLeverSeed(){
   var fcIs=FC_P.map(getOutlookIS).filter(Boolean);
   var sum=function(rows,k){ return rows.reduce(function(s,r){ return s+(Number(r[k])||0); },0); };
@@ -972,13 +981,11 @@ function fcComputeLeverSeed(){
   var cIs=getOutlookIS(close), cBs=getOutlookBS(close);
   var cRev=cIs?Number(cIs.revenue)||0:0;
   var cCost=cIs?(Number(cIs.cogs)||0)+(cIs.total_opex!=null?Number(cIs.total_opex):(Number(cIs.sm)||0)+(Number(cIs.rd)||0)+(Number(cIs.ga)||0)):0;
-  var fcCfs=FC_P.map(getOutlookCFS).filter(function(c){ return c&&c.capex!=null; });
-  var capex=fcCfs.reduce(function(s,c){ return s+Math.abs(Number(c.capex)||0); },0);
   return {
     cogs:pct('cogs'), sm:pct('sm'), rd:pct('rd'), ga:pct('ga'),
     dso:cBs&&cBs.ar!=null&&cRev>0?Math.round(cBs.ar/cRev*30):null,
     dpo:cBs&&cBs.ap!=null&&cCost>0?Math.round(cBs.ap/cCost*30):null,
-    capexPct:fcCfs.length&&rev>0?Math.round(capex/rev*1000)/10:null,
+    capexPct:fcTrailingCapex().pct,
   };
 }
 /** Re-seed levers from the loaded data (page load and each live load); clears lever moves. */
@@ -2226,12 +2233,12 @@ function buildWcSidebarHtml() {
     <div class="lever">
       <div class="lever-row"><span class="lever-lbl">CapEx % of rev</span><span class="lever-val" id="v-capexPct">${fcPctLabel(fcWcState.capexPct)}</span></div>
       <input type="range" ${fcLeverRange('capexPct', 0, 5)} value="${fcWcState.capexPct != null ? fcWcState.capexPct : 0}" step="0.1" id="l-capexPct" oninput="updateFcWc('capexPct',this.value)">
-      <div class="lever-hint">${fcLeverHint('capexPct', 'Starts at the loaded forecast capex ÷ revenue')}</div>
+      <div class="lever-hint">${fcCapexHint()}</div>
     </div>`;
 }
 
 /**
- * Open-month receivable / payable levels and capex vs the loaded forecast, from plan changes and the
+ * Open-month capex is the month's revenue at the capex lever. Receivable / payable levels vs the loaded forecast, from plan changes and the
  * DSO / DPO / capex levers. Without a loaded DSO, added revenue is collected the next month (Net 30);
  * without a loaded DPO, added costs are paid in the month.
  */
@@ -2240,11 +2247,12 @@ function fcWcLeverDelta(p, ov) {
   const w = getOutlookIS(p) || {};
   const wRev = Number(w.revenue) || 0, dRev = ov ? ov.dRev : 0;
   const wOpex = w.total_opex != null ? Number(w.total_opex) : (Number(w.sm) || 0) + (Number(w.rd) || 0) + (Number(w.ga) || 0);
+  const ledger = getOutlookCFS(p);
   const wCost = (Number(w.cogs) || 0) + wOpex, dCost = ov ? ov.dCogs + ov.dOpex : 0;
   return {
     ar: s.dso != null ? ((wRev + dRev) * lv.dso - wRev * s.dso) / 30 : dRev,
     ap: s.dpo != null ? ((wCost + dCost) * lv.dpo - wCost * s.dpo) / 30 : 0,
-    capex: s.capexPct != null ? -((wRev + dRev) * lv.capexPct - wRev * s.capexPct / 100) : 0,
+    capex: s.capexPct != null && ledger ? -(wRev + dRev) * lv.capexPct - (Number(ledger.capex) || 0) : 0,
   };
 }
 

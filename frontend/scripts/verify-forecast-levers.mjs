@@ -138,7 +138,7 @@ vm.runInContext(
   engineCode +
     `\n;Object.assign(this, {
   compute, getLevers, getResults, getDisplayCFS, getDisplayIS, getDisplayBS, invalidateCfsChain, markScenarioDirty, buildCFSChain,
-  HORIZON, FC_P, ALL_P, SRC, hz, reqActive, getEl, getCloseMonth,
+  fcComputeLeverSeed, fcCapexHint, HORIZON, FC_P, ALL_P, SRC, hz, reqActive, getEl, getCloseMonth,
   fcArrState, fcCostState, fcWcState, fcHcState, ensureFcHcState, seedFcHcFromData, computeFcHcPlan, fcPlHcDelta, fcHcReqPlanGaps,
   fcSeedLevers, getOutlookCFS, fcRevenueBridge, fcRowSub, fcRowImpl,
   fcImplRevenue, fcImplLogos, fcImplFeeEdits, fcImplSegments
@@ -325,6 +325,31 @@ const sepImplDelta = fcImplRevenue(sep) - sepImplBefore;
 const sepRevDelta = getDisplayIS(sep).revenue - sepRevBefore;
 
 fcImplFeeEdits["Mid-Market"] = {};
+// CapEx: the 12 closed months of GL CapEx over revenue, applied to each open month's own revenue.
+applyScenario(resetLeversAndHires);
+const trailing = sandbox.SMPLOutlook.trailingCapex(close);
+const capexIs = (pct) => FC_P.every((p) => Math.abs(getDisplayCFS(p).capex + getDisplayIS(p).revenue * pct / 100) < 1);
+const capexAtStart = trailing.pct > 0 && trailing.missing.length === 0 && sandbox.fcWcState.capexPct === trailing.pct && capexIs(trailing.pct);
+applyScenario(() => { fcArrState.nb = 150; });
+const capexFollowsRevenue = capexIs(trailing.pct);
+applyScenario(() => { resetLeversAndHires(); sandbox.fcWcState.capexPct = 3; });
+const capexFollowsLever = capexIs(3) && FC_P.every(bsFoots);
+applyScenario(resetLeversAndHires);
+const months12 = Array.from({ length: 12 }, (_, i) => (i < 3 ? "2025-1" + i : "2026-0" + (i - 2)));
+const own = { SMPL_HISTORY: sandbox.SMPL_HISTORY, SMPL_TS_DATA: sandbox.SMPL_TS_DATA, SMPL_OUTLOOK_PAYLOAD: sandbox.SMPL_OUTLOOK_PAYLOAD };
+const block = (over) => ({
+  cfs: Object.fromEntries(months12.map((p) => [p, { capex: -20 }]).concat(over || [])),
+  is: Object.fromEntries(months12.map((p) => [p, { revenue: 1000 }])),
+});
+const read = (actual, forecast) => {
+  const ts = { Actual: actual, Forecast: forecast || {}, Budget: {} };
+  Object.assign(sandbox, { SMPL_HISTORY: null, SMPL_TS_DATA: ts, SMPL_OUTLOOK_PAYLOAD: { TS_DATA: ts } });
+  return sandbox.SMPLOutlook.trailingCapex("2026-09");
+};
+const twelve = read(block());
+const gap = read(block([["2026-02", { capex: null }]]), block());
+const gapHint = sandbox.fcCapexHint && gap.missing.join() === "2026-02" && gap.pct === null;
+Object.assign(sandbox, own);
 const checks = [
   ["The loaded forecast's revenue bridge is not changed", defaultBridge],
   ["Less churn raises subscription revenue every month", follows(arrChange("churn", 80), true)],
@@ -334,6 +359,11 @@ const checks = [
   ["Forecast subscription follows the ARR bridge", bridgeIdentity && openSubTies && closedBridgeBlank],
   ["Closed months keep the loaded cash", closedCashHeld],
   ["Forecast balance sheet still foots", FC_P.every(bsFoots)],
+  ["CapEx starts at the last 12 closed months of GL CapEx ÷ revenue", capexAtStart],
+  ["CapEx follows forecast revenue", capexFollowsRevenue],
+  ["CapEx follows its lever and the balance sheet foots", capexFollowsLever],
+  ["12 months ending September run October to September", twelve.from === "2025-10" && twelve.capex === 240 && twelve.revenue === 12000 && twelve.pct === 2],
+  ["A missing actual month is named, and a forecast row does not fill it", gapHint],
   ["NB 150% changes Dec ARR", nb.arr !== base.arr],
   ["NB 150% changes Dec cash", nb.cash !== base.cash],
   ["HC +8 Jul R&D hires changes Jul R&D line", rd.rd !== base.rd],

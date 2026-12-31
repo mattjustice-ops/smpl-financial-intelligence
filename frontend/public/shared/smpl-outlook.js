@@ -463,6 +463,29 @@
     return getCombinedTsRow(period, stmt, closeMonth);
   }
 
+  /**
+   * CapEx as a percent of revenue over the 12 months through the close, from the GL statements. The Forecast and
+   * Budget engines both start here. The percent is rounded to the tenth the pages show, so shown x revenue = CapEx.
+   * Actual rows only. A month with no CapEx or revenue loaded is named and there is no percent.
+   */
+  function trailingCapex(closeMonth) {
+    var out = { pct: null, capex: 0, revenue: 0, from: null, to: closeMonth || null, missing: [] };
+    if (!/^\d{4}-\d{2}$/.test(String(closeMonth || ""))) return out;
+    var history = global.SMPL_HISTORY || {}, actual = (getOutlookTsData() || {}).Actual || {};
+    var row = function (stmt, p) { return (history[stmt] && history[stmt][p]) || (actual[stmt] && actual[stmt][p]) || {}; };
+    var end = Number(closeMonth.slice(0, 4)) * 12 + Number(closeMonth.slice(5, 7)) - 1;
+    for (var i = end - 11; i <= end; i++) {
+      var p = Math.floor(i / 12) + "-" + String(i % 12 + 1).padStart(2, "0");
+      if (!out.from) out.from = p;
+      var cfs = row("cfs", p), is = row("is", p);
+      if (cfs.capex == null || is.revenue == null) { out.missing.push(p); continue; }
+      out.capex -= Number(cfs.capex);
+      out.revenue += Number(is.revenue);
+    }
+    if (!out.missing.length && out.revenue > 0) out.pct = Math.max(0, Math.round(out.capex / out.revenue * 1000) / 10);
+    return out;
+  }
+
   function mapCfsForForecast(row) {
     if (!row) return null;
     return {
@@ -1440,6 +1463,7 @@
     getWarehouseGlExpenseTypes: getWarehouseGlExpenseTypes,
     getWarehouseGlPrograms: getWarehouseGlPrograms,
     getLoadedStatementRow: getLoadedStatementRow,
+    trailingCapex: trailingCapex,
     getWarehouseCFS: getWarehouseCFS,
     getWarehouseBS: getWarehouseBS,
     getDecemberSnapshot: getDecemberSnapshot,
