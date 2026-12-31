@@ -78,6 +78,7 @@ def _deal(raw: dict[str, Any], *, closed: bool) -> dict[str, Any]:
     weighted = arr * prob if stored in (None, "") else _num(stored)
     return {
         "id": raw.get("opportunity_id"),
+        "customer_id": str(raw.get("customer_id") or "").strip(),
         "customer": raw.get("customer_name") or raw.get("customer_id") or "",
         "stage": raw.get("stage") or "",
         "segment": raw.get("segment") or "",

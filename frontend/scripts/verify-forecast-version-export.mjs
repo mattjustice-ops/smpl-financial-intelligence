@@ -148,6 +148,23 @@ check("save keeps the engine statements, the GTM marketing pipeline, and the loa
 check("the loaded marketing pipeline does not replace the GTM screen",
   html.includes("const FC_EXPORT_CARRY = ['forecast_opportunities', 'forecast_pipeline_waterfall'];") &&
   !html.includes("'forecast_marketing_pipeline', 'forecast_pipeline_waterfall'"));
+{
+  const run = { fcCommissionInputs: () => ({ renewals: { "2026-10": { arr: 100, weighted: 95 } } }), getLevers: () => ({ ren_adj: 0.1 }) };
+  vm.createContext(run);
+  vm.runInContext(["fcIsEstimateLine", "fcOpportunityProblems", "fcRenewingArr"].map(n => extract(html, n)).join("\n")
+    + "\nconst FC_ESTIMATE_PREFIX = 'EST-'; Object.assign(this, { fcOpportunityProblems, fcRenewingArr });", run);
+  const gap = { opportunity_id: "EST-2026-10-NB", customer_id: null };
+  check("only the gap line may have no customer ID",
+    run.fcOpportunityProblems([{ opportunity_id: "A", customer_id: "C1" }, gap]).length === 0 &&
+    run.fcOpportunityProblems([{ opportunity_id: "B", customer_id: " ", customer_name: "Acme" }, gap])[0].startsWith("1 opportunity has no customer ID: Acme (B)"));
+  check("a save checks the opportunities it is about to write",
+    html.includes("fcOpportunityProblems(loadedOpps&&loadedOpps.length?loadedOpps:engineTables.forecast_opportunities)"));
+  const r = run.fcRenewingArr("2026-10");
+  check("renewing ARR is the renewal schedule, and expected uses the renewal lever",
+    r.gross === 100 && Math.abs(r.expected - 104.5) < 1e-9 && run.fcRenewingArr("2026-11") === null);
+  check("the ARR waterfall's renewal ARR is beginning less contraction and churn",
+    html.includes("a.arr_bop-a.arr_cont-a.arr_churn") && html.includes("{renewal_arr:retained(r.arr),"));
+}
 const draftSave = extract(html, "fcDraftSaveTables");
 vm.runInContext(`${draftSave}\nthis.fcDraftSaveTables = fcDraftSaveTables;`, sandbox);
 const kept = sandbox.fcDraftSaveTables(
@@ -234,7 +251,7 @@ check("account rows carry the expense type",
   html.includes("expense_type: more.expense_type || ''") &&
   html.includes("account_number: row.account_number, expense_type: row.expense_type,"));
 check("a save that does not add up stops",
-  html.includes("const problems=fcForecastSaveProblems(engineTables);") &&
+  html.includes("const problems=fcForecastSaveProblems(engineTables).concat(") &&
   html.indexOf("fcForecastSaveProblems(engineTables)") < html.lastIndexOf("/api/v1/forecast/versions/draft?"));
 
 const monthDetail = [

@@ -13433,7 +13433,7 @@ function buildBudgetTableRows(vid, orgId) {
     const a = arr[p];
     return {
       budget_version_id: vid, organization_id: org, version: 'Budget', period: p, as_of_period: asOf,
-      beginning_arr: a.bop, renewal_arr: 0, new_business_arr: a.nb, expansion_arr: a.exp,
+      beginning_arr: a.bop, renewal_arr: Math.round((a.bop - a.cont - a.churn) * 100) / 100, new_business_arr: a.nb, expansion_arr: a.exp,
       reactivation_arr: a.react, contraction_arr: a.cont, churn_arr: a.churn,
       net_new_arr: a.nn, ending_arr: a.eop,
       gross_retention_rate: a.grr != null ? a.grr : null, net_dollar_retention_rate: a.nrr != null ? a.nrr : null,
