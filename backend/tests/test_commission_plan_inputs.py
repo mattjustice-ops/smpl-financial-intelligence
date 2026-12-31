@@ -1,4 +1,4 @@
-"""Commission inputs for the planning engines: opening runoff, rates and read-only policy."""
+"""Commission inputs for the planning engines: opening runoff, plan rates and read-only policy."""
 
 from __future__ import annotations
 
@@ -98,8 +98,19 @@ def _db(rollforward_balance: str = "640.00"):
                    "'100.00', 'PLAN-RENEWAL', '5000')"), {"o": ORG})
     s.execute(text("insert into actual_renewal_commissions values (:o, 'Actual', '2026-07', '', '', '6000', "
                    "'120.00', 'PLAN-RENEWAL', '6000')"), {"o": ORG})
+    # GL: 300 on the books at 2026-05, amortizing 10 a month. June, July and August capitalize 300, 60 and 150.
+    s.execute(text("create table gl_actuals (organization_id text, version text, period text, account_number text, "
+                   "amount numeric)"))
+    for period, change, amort in GL:
+        for account, amount in (("1250", change), ("6200", amort)):
+            s.execute(text("insert into gl_actuals values (:o, 'Actual', :p, :a, :v)"),
+                      {"o": ORG, "p": period, "a": account, "v": amount})
     s.info["rollforward_balance"] = rollforward_balance
     return s
+
+
+GL = (("2026-05", "300.00", "10.00"), ("2026-06", "285.00", "15.00"), ("2026-07", "44.00", "16.00"),
+      ("2026-08", "131.50", "18.50"))
 
 
 OPP_COLS = ("organization_id text, version text, period text, opportunity_id text, customer_id text, "
@@ -123,63 +134,120 @@ OPPS = (
 
 @pytest.fixture
 def no_answers(monkeypatch):
+    import app.services.readiness.commission_plan_inputs as inputs
     import app.services.readiness.evidence as evidence
     import app.services.readiness.service as service
 
     monkeypatch.setattr(service, "get_answers", lambda db, org: None)
     monkeypatch.setattr(evidence, "build_commission_facts", lambda db, org: {"as_of": "2026-06"})
+    monkeypatch.setattr(inputs, "_gl_deferred_commissions", lambda db, org, as_of: 760.50)
 
 
-def test_plan_inputs_open_from_payouts_and_plans(no_answers) -> None:
+def _inputs(db, as_of="2026-08", **kw):
     from app.services.readiness.commission_plan_inputs import build_plan_inputs
 
-    org = SimpleNamespace(id=uuid.UUID(ORG))
-    # Cohorts 150 (May) + 300 (Jun) + 60 (Jul) + 150 (Aug) = 660; amortized through Aug:
-    # 150 x 4/60 + 300 x 3/60 + 60 x 2/60 + 150 x 1/60 = 10 + 15 + 2 + 2.5 = 29.50 -> balance 630.50.
-    # March reactivation payout 18.00 is also capitalized on the new-business plan.
-    out = build_plan_inputs(_db("630.50"), org, "2026-08")
+    return build_plan_inputs(db, SimpleNamespace(id=uuid.UUID(ORG)), as_of, **kw)
+
+
+def _forecast(monkeypatch, ending):
+    import app.services.readiness.commission_plan_inputs as inputs
+
+    monkeypatch.setattr(inputs, "_forecast_deferred_commissions",
+                        lambda db, org, version: {p: Decimal(v) for p, v in ending.items()})
+
+
+def test_the_opening_is_the_gl_and_no_rate_comes_from_payouts(no_answers) -> None:
+    out = _inputs(_db())
     opening = out["opening"]
-    assert opening["balance"] == pytest.approx(646.70)
-    assert opening["source_tables"] == ["actual_commission_payouts", "actual_renewal_commissions"]
-    assert opening["first_cohort"] == "2026-03"
-    assert opening["amortization_months"] == [60]
-    assert opening["complete"] is True
-    assert sum(r["amortization"] for r in opening["runoff"]) == pytest.approx(646.70)
-    assert out["rates"]["new_business"]["source"] == "payouts"
-    assert out["rates"]["expansion"]["rate"] == pytest.approx(0.06)
-    assert out["rates"]["renewal"]["rate"] == pytest.approx(0.02)
-    assert out["rates"]["renewal"]["base_by_period"] == {"2026-06": 5000.0, "2026-07": 6000.0}
-    assert out["payroll_tax_rate"] is None
+    # 300 + 285 + 44 + 131.50 = 760.50. August amortized 18.50: 5 + 1 + 2.50 on June to August, 10 on what came before.
+    assert opening["balance"] == pytest.approx(760.50)
+    assert opening["runoff"][0] == {"period": "2026-09", "amortization": pytest.approx(18.50)}
+    assert sum(r["amortization"] for r in opening["runoff"]) == pytest.approx(760.50)
+    assert (opening["source_tables"], opening["closed_through"]) == (["gl_actuals"], "2026-08")
+    assert "rates" not in out and "trailing" not in out
+    assert {r["plan_id"]: r["base_commission_rate"] for r in out["plan_schedule"]} == {
+        "PLAN-AE-NEW": 0.15, "PLAN-AM-EXP": 0.06, "PLAN-RENEWAL": 0.02}
     assert out["policy"]["answered"] is False
-    assert out["policy"]["gate_resolved"] is False
     assert out["missing"] == []
-    assert out["checks"] == []
+    assert [(c["id"], c["status"]) for c in out["checks"]] == [("opening_balance_vs_gl", "pass")]
 
 
-def test_a_commission_schedule_is_not_a_source(no_answers) -> None:
+def test_a_payout_file_or_a_commission_schedule_changes_nothing(no_answers) -> None:
     from sqlalchemy import text
 
-    from app.services.readiness.commission_plan_inputs import build_plan_inputs
-
-    db = _db("630.50")
+    before = _inputs(_db())
+    db = _db()
     db.execute(text("create table actual_commission_schedule (organization_id text, period text, "
                     "capitalized_amount text)"))
     db.execute(text("insert into actual_commission_schedule values (:o, '2026-08', '9999')"), {"o": ORG})
-    out = build_plan_inputs(db, SimpleNamespace(id=uuid.UUID(ORG)), "2026-08")
-    assert "actual_commission_schedule" not in out["opening"]["source_tables"]
-    assert out["opening"]["balance"] == pytest.approx(646.70)
+    db.execute(text("update actual_commission_payouts set commission_amount = '9999', plan_id = 'HIST-POOL' "
+                    "where opportunity_id <> 'O-R1'"))
+    db.execute(text("delete from actual_commission_payouts where period = '2026-04'"))
+    after = _inputs(db)
+    assert after["opening"] == before["opening"]
+    assert after["plan_schedule"] == before["plan_schedule"]
+    assert after["missing"] == before["missing"]
+    assert not any("payout" in m or "HIST-POOL" in m for m in after["missing"])
 
 
-def test_missing_payout_months_are_reported(no_answers) -> None:
+def test_months_after_the_close_come_from_the_forecast_in_use(no_answers, monkeypatch) -> None:
+    # September: 18.50 runs off and 120 is capitalized, less its first 2.00. October: 18.50 + 2.00 run off, nothing new.
+    _forecast(monkeypatch, {"2026-09": "860.00", "2026-10": "839.50"})
+    out = _inputs(_db(), "2026-10")
+    opening = out["opening"]
+    assert out["missing"] == []
+    assert (opening["as_of"], opening["closed_through"], opening["balance"]) == ("2026-10", "2026-08", 839.50)
+    assert opening["runoff"][0] == {"period": "2026-11", "amortization": pytest.approx(20.50)}
+    assert sum(r["amortization"] for r in opening["runoff"]) == pytest.approx(839.50)
+    assert opening["current_portion"] + opening["noncurrent_portion"] == pytest.approx(839.50)
+
+
+def test_a_forecast_month_with_no_balance_is_named_and_nothing_fills_it(no_answers, monkeypatch) -> None:
+    _forecast(monkeypatch, {"2026-09": "860.00"})
+    out = _inputs(_db(), "2026-10")
+    assert out["opening"]["balance"] is None and out["opening"]["runoff"] is None
+    assert out["missing"] == ["The forecast in use has no deferred commissions for 2026-10"]
+    # A balance that falls faster than past deals amortize is not a schedule.
+    _forecast(monkeypatch, {"2026-09": "700.00", "2026-10": "690.00"})
+    out = _inputs(_db(), "2026-10")
+    assert out["opening"]["balance"] is None
+    assert out["missing"] == ["2026-09: the forecast's deferred commissions fall by more than their amortization"]
+
+
+def test_no_commission_activity_in_the_gl_is_named(no_answers) -> None:
     from sqlalchemy import text
 
-    from app.services.readiness.commission_plan_inputs import build_plan_inputs
+    db = _db()
+    db.execute(text("delete from gl_actuals"))
+    out = _inputs(db)
+    assert out["opening"]["balance"] is None
+    assert out["missing"] == ["The GL has no commission activity, so deferred commissions have no opening balance"]
 
-    db = _db("630.50")
-    db.execute(text("delete from actual_commission_payouts where period = '2026-04'"))
-    out = build_plan_inputs(db, SimpleNamespace(id=uuid.UUID(ORG)), "2026-08")
-    assert out["opening"]["complete"] is False
-    assert any("commission payouts have no rows for 2026-04" in m for m in out["missing"])
+
+def test_renewal_base_is_the_twelve_months_through_the_opening(no_answers) -> None:
+    from sqlalchemy import text
+
+    db = _db()
+    db.execute(text("create table forecast_renewal_pipeline (organization_id text, renewal_period text, "
+                    "renewal_arr text, renewal_probability text)"))
+    for period, arr in (("2025-08", "999"), ("2025-09", "1000"), ("2026-08", "2000"), ("2026-09", "3000")):
+        db.execute(text("insert into forecast_renewal_pipeline values (:o, :p, :a, '0.9')"),
+                   {"o": ORG, "p": period, "a": arr})
+    out = _inputs(db)
+    assert out["renewal_base"] == {"2025-09": 900.0, "2026-08": 1800.0}
+    assert [p for p in ("2026-08", "2026-09") if p in out["renewals"]] == ["2026-09"]
+
+
+def test_the_payout_file_checks_are_not_shown_to_the_engines(monkeypatch) -> None:
+    import app.services.readiness.engine as engine
+    import app.services.readiness.evidence as evidence
+    import app.services.readiness.service as service
+
+    monkeypatch.setattr(service, "get_answers", lambda db, org: None)
+    monkeypatch.setattr(evidence, "build_commission_facts", lambda db, org: {})
+    monkeypatch.setattr(engine, "commission_policy_checks", lambda answers, facts: [
+        {"id": i, "status": "conflict"} for i in ("commission_payouts_tie_to_gl", "commission_payout_detail", "other")])
+    assert [c["id"] for c in _inputs(_db())["policy"]["checks"]] == ["other"]
 
 
 def test_return_history_measures_arr_above_the_prior_level(no_answers) -> None:
@@ -480,75 +548,6 @@ def test_plan_inputs_read_the_term_from_the_booking_opportunity(monkeypatch) -> 
     checks = {c["id"]: c["status"] for c in out["clawbacks"]["checks"]}
     assert checks["clawback_amount_vs_policy"] == "pass"  # 2,400 × (24 − 3) / 24
     assert not any("no contract term" in m for m in out["missing"])
-
-
-REMOVAL_PLANS = {"PLAN-AE-NEW": {"plan_id": "PLAN-AE-NEW", "capitalize": True, "amortization_months": 60,
-                                 "payout_lag_months": 0}}
-# CUST-0765 in the demo data: paid 15,814.47 in 2024-06, stopped paying, clawed back in 2024-09 after 3 months
-# of amortization.
-REMOVED = {"customer_id": "CUST-0765", "plan_id": "PLAN-AE-NEW", "period": "2024-09", "booked_period": "2024-06",
-           "commission_paid": "15814.47", "amortized_before_removal": "790.72", "unamortized_removed": "15023.75"}
-
-
-def test_a_half_up_cent_comes_off_the_schedule() -> None:
-    from app.services.readiness.commission_plan_inputs import clawback_removals
-
-    # 8,957.31 × 10/60 = 1,492.885. The books round half-up to 1,492.89 and store the rest.
-    row = dict(REMOVED, customer_id="CUST-0776", period="2025-12", booked_period="2025-02",
-               commission_paid="8957.31", amortized_before_removal="1492.89", unamortized_removed="7464.42")
-    missing: list[str] = []
-    removals = clawback_removals([row], REMOVAL_PLANS, missing)
-    assert missing == []
-    assert removals["2025-12"] == [(Decimal("-7464.42"), 50)]
-
-
-def test_a_clawed_back_commission_comes_off_the_schedule_from_its_removal_month() -> None:
-    from app.services.readiness.commission_plan_inputs import clawback_removals
-
-    missing: list[str] = []
-    removals = clawback_removals([REMOVED], REMOVAL_PLANS, missing)
-    assert missing == []
-    assert removals == {"2024-09": [(Decimal("-15023.75"), 57)]}
-    cohorts = {"2024-06": [(Decimal("15814.47"), 60)], **removals}
-    assert cumulative_amortization(cohorts, "2024-08") == Decimal("790.72")
-    layer = opening_layer(cohorts, "2026-12")
-    assert layer["balance"] == pytest.approx(0.0, abs=0.01)
-    assert layer["current_portion"] == pytest.approx(0.0, abs=0.01)
-
-
-def test_removals_that_disagree_with_the_books_or_cannot_be_placed_are_reported_not_applied() -> None:
-    from app.services.readiness.commission_plan_inputs import clawback_removals
-
-    missing: list[str] = []
-    off = dict(REMOVED, unamortized_removed="15000.00")
-    no_booking = dict(REMOVED, customer_id="CUST-X", booked_period="")
-    expensed = dict(REMOVED, customer_id="CUST-E", plan_id="PLAN-EXP")
-    plans = {**REMOVAL_PLANS, "PLAN-EXP": {"plan_id": "PLAN-EXP", "capitalize": False}}
-    assert clawback_removals([off, no_booking, expensed], plans, missing) == {}
-    assert len(missing) == 2
-    assert "CUST-0765: unamortized_removed 15,000.00 vs 15,023.75" in missing[0]
-    assert missing[1].startswith("actual_commission_clawbacks CUST-X: needs")
-
-
-def test_plan_inputs_take_clawed_back_commissions_off_the_opening_balance(no_answers) -> None:
-    from sqlalchemy import text
-
-    from app.services.readiness.commission_plan_inputs import build_plan_inputs
-
-    # The May cohort (150.00) is clawed back in July after 2 months: 145.00 unamortized comes off.
-    db = _db("490.50")
-    db.execute(text("create table actual_commission_clawbacks (organization_id text, period text, customer_id text, "
-                    "plan_id text, booked_period text, commission_paid text, months_paid_before_stop text, "
-                    "treatment text, clawback_amount text, amortized_before_removal text, unamortized_removed text)"))
-    db.execute(text("insert into actual_commission_clawbacks values (:o, '2026-07', 'A', 'PLAN-AE-NEW', '2026-05', "
-                    "'150.00', '1', 'Clawed back', '150.00', '5.00', '145.00')"), {"o": ORG})
-    out = build_plan_inputs(db, SimpleNamespace(id=uuid.UUID(ORG)), "2026-08")
-    opening = out["opening"]
-    # 646.70 less the May cohort remaining after clawback.
-    assert opening["balance"] == pytest.approx(506.70)
-    assert opening["clawback_removals"] == 1
-    assert opening["amortization_months"] == [60]
-    assert sum(r["amortization"] for r in opening["runoff"]) == pytest.approx(506.70)
 
 
 def _plan_db(tables: dict[str, list[tuple]]):

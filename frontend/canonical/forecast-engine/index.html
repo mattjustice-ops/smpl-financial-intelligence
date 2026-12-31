@@ -8480,7 +8480,7 @@ function renderBS(area){
         <div class="slide-sub">${(function(){
           var roll=fcForecastCommissionRoll();
           if(roll&&roll.ready) return 'Closed months are the GL. Forecast months are the comp plan below: past deals keep running off, new deals are spread over the plan, and renewals are expensed that month. These amounts are the commission lines in the GL and the income statement.';
-          var miss=(roll&&roll.missing&&roll.missing.length)?roll.missing[0]:'commission payouts or plan rates are not loaded';
+          var miss=(roll&&roll.missing&&roll.missing.length)?roll.missing[0]:'the GL commission balance or the comp plan is not loaded';
           return 'Forecast deferred commissions stay blank. '+miss+'.';
         })()}</div>
         ${fcCommissionStaleHtml()}${fcCommissionPlanHtml()}
