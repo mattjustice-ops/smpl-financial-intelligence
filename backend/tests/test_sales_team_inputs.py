@@ -134,5 +134,5 @@ def test_nothing_loaded_is_reported_not_assumed() -> None:
     assert out["employees"] == [] and out["heads"] == [] and out["ramp"] == {"version": None, "curves": {}}
     assert out["attainment"]["expected"] is None
     assert out["attrition"] is None
-    for table in ("forecast_employees", "actual_sales_quotas", "workforce_hiring_ramp_assumptions", "7.25"):
+    for table in ("payroll register and open requisitions", "actual_sales_quotas", "workforce_hiring_ramp_assumptions", "7.25"):
         assert any(table in m for m in out["missing"]), table

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import calendar
 from collections import defaultdict
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -308,6 +309,11 @@ def _volume_bridge(
         if emp_id not in after:
             departures[_dept(employee)] -= person_month_cost(employee)
             departure_heads[_dept(employee)] += 1
+    moved = [after[i] for i in after if i not in before] + [before[i] for i in before if i not in after]
+    unpriced = sum(1 for employee in moved if employee.salary_annual is None)
+    if unpriced:
+        who = "person who joined or left has" if unpriced == 1 else "people who joined or left have"
+        return _unavailable(bridge_id, title, f"{unpriced} {who} no salary on the payroll register.")
     empty: dict[str, Decimal] = {}
     empty_heads: dict[str, int] = {}
     departments = _department_rows(opening, closing, hires, hire_heads, departures, departure_heads, empty, empty_heads, empty)
@@ -394,7 +400,7 @@ def _ytd_bridge(close: date, roster: list[RosterEmployee], payroll: GlPayrollSet
     A person is priced for each month they were on the roster in that window.
     Someone in both windows for a different number of months is that month difference.
     Mix and raises stay in GL reconciling. Omitted when any month in either window
-    has no compensation.
+    has no compensation, or when someone who joined or left has no salary.
     """
     current_months = _window(close.year, close.month)
     prior_months = _window(close.year - 1, close.month)
@@ -420,6 +426,8 @@ def _ytd_bridge(close: date, roster: list[RosterEmployee], payroll: GlPayrollSet
         then = sum(1 for month in prior_months if on_roster(employee, month))
         if now == 0 and then == 0:
             continue
+        if now != then and employee.salary_annual is None:
+            return None
         cost = person_month_cost(employee)
         department = _dept(employee)
         if then == 0:
@@ -489,6 +497,8 @@ def _budget_bridge(
         return None
     actual = _people(roster, close)
     budget = _people(budget_roster, close)
+    if any(employee.salary_annual is None for employee in actual.values()):
+        return None
     hires: dict[str, Decimal] = defaultdict(lambda: Decimal(0))
     hire_heads: dict[str, int] = defaultdict(int)
     departures: dict[str, Decimal] = defaultdict(lambda: Decimal(0))
@@ -508,7 +518,9 @@ def _budget_bridge(
             hires[_dept(employee)] += person_month_cost(employee)
             hire_heads[_dept(employee)] += 1
         else:
-            delta = person_month_cost(employee) - person_month_cost(planned, close)
+            # The same benefits load on both sides: a load difference is not a pay rate and stays in GL reconciling.
+            same_load = replace(planned, benefits_load_pct=employee.benefits_load_pct)
+            delta = person_month_cost(employee) - person_month_cost(same_load, close)
             if _q(delta) != 0:
                 rate[_dept(employee)] += delta
                 rate_heads[_dept(employee)] += 1

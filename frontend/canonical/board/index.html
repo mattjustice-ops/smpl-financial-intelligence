@@ -4325,7 +4325,7 @@ function wfPayroll(el, w) {
   const mixTot = wfSum(mix.map(m=>m.val));
   const rows = w.check.rows || [];
   const reg = !!w.check.register_loaded;
-  const tot = {roster:wfSum(rows.map(r=>r.roster)), gl:wfSum(rows.map(r=>r.gl)), glx:wfSum(rows.map(r=>r.gl_from_register)), reg:wfSum(rows.map(r=>r.register))};
+  const tot = {roster:rows.some(r=>r.roster==null)?null:wfSum(rows.map(r=>r.roster)), gl:wfSum(rows.map(r=>r.gl)), glx:wfSum(rows.map(r=>r.gl_from_register)), reg:wfSum(rows.map(r=>r.register))};
   const headsAt = t => w.heads[t] && ci>=0 ? w.heads[t][ci] : null;
   const glAt = t => w.teams[t] && ci>=0 ? w.teams[t][ci] : null;
   el.innerHTML = `
@@ -4344,14 +4344,14 @@ function wfPayroll(el, w) {
   </div>
   <div class="full-card" style="margin-top:12px">
     <div class="card-title" style="margin-bottom:4px">Payroll register and roster cost vs GL payroll${w.check.span?` — ${w.check.span}`:''}</div>
-    <div class="card-sub" style="margin-bottom:8px">Reports use GL payroll. The payroll register should tie to the GL payroll it posted; commissions and the payroll tax on commission payouts post from the commission build${reg?'':'. No payroll register is loaded, so that tie-out is not run'}. Roster cost is each employee's current annual cash cost ÷ 12 for every month on staff, a run-rate check: it runs above GL when raises land mid-period or hires start mid-month. Teams that appear on one side only are named differently in the GL and the roster.</div>
+    <div class="card-sub" style="margin-bottom:8px">Reports use GL payroll. The payroll register should tie to the GL payroll it posted; commissions and the payroll tax on commission payouts post from the commission build${reg?'':'. No payroll register is loaded, so that tie-out is not run'}. Roster cost is each employee's current annual cash cost ÷ 12 for every month on staff, a run-rate check: it runs above GL when raises land mid-period or hires start mid-month. Teams that appear on one side only are named differently in the GL and the roster.${w.check.no_salary?` ${w.check.no_salary} ${w.check.no_salary===1?'person':'people'} on staff in these months ${w.check.no_salary===1?'has':'have'} no salary on the payroll register, so those teams show no roster cost.`:''}</div>
     ${rows.length?`<table class="roster-tbl">
       <thead><tr><th style="text-align:left">Team</th><th>HC (${w.closeIdx > 0 && w.payroll[w.closeIdx] == null ? w.labels[w.closeIdx - 1] + ', held' : CLOSE_MO})</th><th>GL payroll (${CLOSE_MO})</th><th>GL payroll YTD</th>${reg?'<th>Register YTD</th><th>Register − GL posted from register</th>':''}<th>Roster cost YTD</th><th>Roster − GL</th></tr></thead>
       <tbody>${rows.map((r,i)=>`<tr><td style="font-weight:500"><span class="ls" style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${wfColor(r.team,i)};margin-right:5px;vertical-align:middle"></span>${r.team}</td>
           <td>${headsAt(r.team) ?? '—'}</td><td>${wfFmt(glAt(r.team))}</td><td>${wfFmt(r.gl)}</td>
           ${reg?`<td>${wfFmt(r.register)}</td><td style="color:${Math.abs(r.register_variance)>1?'var(--red)':'var(--text3)'}">${wfFmt(r.register_variance)}</td>`:''}<td>${wfFmt(r.roster)}</td>
           <td style="color:${Math.abs(r.variance)>1?'var(--amber)':'var(--text3)'}">${wfFmt(r.variance)}</td></tr>`).join('')}
-        <tr style="font-weight:500;border-top:1px solid var(--border2)"><td>All teams</td><td>${w.s.close_hc ?? '—'}</td><td>${wfFmt(ci>=0?w.payroll[ci]:null)}</td><td>${wfFmt(tot.gl)}</td>${reg?`<td>${wfFmt(tot.reg)}</td><td>${wfFmt(tot.reg-tot.glx)}</td>`:''}<td>${wfFmt(tot.roster)}</td><td>${wfFmt(tot.roster-tot.gl)}</td></tr>
+        <tr style="font-weight:500;border-top:1px solid var(--border2)"><td>All teams</td><td>${w.s.close_hc ?? '—'}</td><td>${wfFmt(ci>=0?w.payroll[ci]:null)}</td><td>${wfFmt(tot.gl)}</td>${reg?`<td>${wfFmt(tot.reg)}</td><td>${wfFmt(tot.reg-tot.glx)}</td>`:''}<td>${wfFmt(tot.roster)}</td><td>${wfFmt(tot.roster==null?null:tot.roster-tot.gl)}</td></tr>
       </tbody>
     </table>`:'<div class="card-sub">No employee roster loaded, so there is no roster cost to compare.</div>'}
   </div>`;
@@ -4412,12 +4412,12 @@ function wfReqs(el, w) {
 }
 
 function wfRoster(el, w) {
-  if(!w.roster.length){ el.innerHTML = wfEmpty('No employee roster loaded. Load the Employees file.'); return; }
+  if(!w.roster.length){ el.innerHTML = wfEmpty('No people loaded. Load the payroll register for the close month.'); return; }
   const planned = w.roster.filter(e=>String(e.status).toLowerCase()==='planned').length;
   let lastDept='';
   el.innerHTML = `
   <div class="full-card">
-    <div class="card-title" style="margin-bottom:8px">Employee roster — ${w.roster.length} people at ${w.closeIdx > 0 && w.payroll[w.closeIdx] == null ? w.labels[w.closeIdx - 1] : CLOSE_LABEL}${planned?` (${planned} planned hires started)`:''}${w.closeIdx > 0 && w.payroll[w.closeIdx] == null ? ` · ${CLOSE_MO} waits for the file` : ''} · Employees file</div>
+    <div class="card-title" style="margin-bottom:8px">Employee roster — ${w.roster.length} people at ${w.closeIdx > 0 && w.payroll[w.closeIdx] == null ? w.labels[w.closeIdx - 1] : CLOSE_LABEL}${planned?` (${planned} planned hires started)`:''}${w.closeIdx > 0 && w.payroll[w.closeIdx] == null ? ` · ${CLOSE_MO} waits for the file` : ''} · Payroll register</div>
     <div style="overflow-x:auto;max-height:420px;overflow-y:auto">
     <table class="roster-tbl">
       <thead style="position:sticky;top:0;background:var(--bg)"><tr>
@@ -4425,25 +4425,25 @@ function wfRoster(el, w) {
         <th style="text-align:left;width:20%">Role</th>
         <th style="text-align:left">Dept</th>
         <th>Level</th><th>Region</th><th>Status</th>
-        <th>Base Salary</th><th>Variable</th><th>SBC/yr</th>
+        <th>Base Salary</th><th>Variable</th>
         <th>Roster Cost/yr</th><th>Quota ARR</th><th>Ramp</th>
       </tr></thead>
       <tbody>${w.roster.map(e=>{
         let hdr='';
-        if(e.dept!==lastDept){lastDept=e.dept;hdr=`<tr class="dept-sep"><td colspan="12"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${wfColor(e.dept,w.depts.indexOf(e.dept))};margin-right:6px;vertical-align:middle"></span>${e.dept}</td></tr>`;}
+        if(e.dept!==lastDept){lastDept=e.dept;hdr=`<tr class="dept-sep"><td colspan="11"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${wfColor(e.dept,w.depts.indexOf(e.dept))};margin-right:6px;vertical-align:middle"></span>${e.dept}</td></tr>`;}
         return hdr+`<tr>
           <td>${e.id}</td><td>${e.role}</td><td style="color:var(--text2)">${e.dept}</td>
           <td style="font-family:inherit;text-align:left"><span class="badge badge-gray">${e.lvl||'—'}</span></td>
           <td style="font-family:inherit;text-align:left;color:var(--text2)">${e.region||'—'}</td>
           <td style="font-family:inherit;text-align:left;color:var(--text2)">${e.status||'—'}</td>
-          <td>${pFmt(e.base)}</td><td>${pFmt(e.variable)}</td><td>${pFmt(e.sbc)}</td>
+          <td>${pFmt(e.base)}</td><td>${pFmt(e.variable)}</td>
           <td>${pFmt(e.cost)}</td>
           <td style="color:${e.quota>0?'#1D9E75':'var(--text3)'};font-weight:${e.quota>0?'500':'400'}">${e.quota>0?'$'+(e.quota/1e6).toFixed(2)+'M':'—'}</td>
           <td>${e.ramp!=null?e.ramp+' mo':'—'}</td>
         </tr>`;
       }).join('')}</tbody>
     </table></div>
-    <div class="card-sub" style="margin-top:6px">Roster cost is the fully loaded cash cost in the Employees file. Payroll on this page and in the statements comes from the GL.</div>
+    <div class="card-sub" style="margin-top:6px">Roster cost is salary, bonus and commission targets from the payroll register, plus payroll tax, 401(k) and health at the loaded rates. Stock comp is by department in the GL. Payroll on this page and in the statements comes from the GL.</div>
   </div>`;
 }
 // end workforce block

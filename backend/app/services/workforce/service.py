@@ -15,7 +15,7 @@ from app.models.workforce import WorkforceOpenRequisition, WorkforcePeriodSummar
 from app.services.workforce.constants import APPROVED_REQ_STATUSES, WORKFORCE_DEPARTMENTS
 from app.services.workforce.engine import WorkforcePlanningEngine, month_start, period_range, q_fte, q_money
 from app.services.workforce.gl_payroll import GL_PAYROLL_SOURCE, apply_gl_payroll, gl_payroll, payroll_checks
-from app.services.workforce.roster import UPLOAD_ROSTER_TABLE, roster_cost_by_department
+from app.services.workforce.roster import UPLOAD_ROSTER_TABLE, roster_cost_by_department, teams_without_pay
 from app.services.workforce.legacy_headcount import (
     legacy_headcount_present,
     load_legacy_headcount_rows,
@@ -179,7 +179,13 @@ def build_workforce_plan(
         )
     validations.extend(
         WorkforceValidationRow(scenario=version, **row)
-        for row in payroll_checks(merged_period_rows, roster_cost_by_department(engine.employees, periods), payroll, periods)
+        for row in payroll_checks(
+            merged_period_rows,
+            roster_cost_by_department(engine.employees, periods),
+            payroll,
+            periods,
+            teams_without_pay(engine.employees, sorted(p for p in payroll.periods() if p in set(periods))),
+        )
     )
 
     departments = sorted({d for d in WORKFORCE_DEPARTMENTS} | {r.department for r in period_summary})

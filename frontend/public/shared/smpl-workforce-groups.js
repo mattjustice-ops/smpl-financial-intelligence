@@ -169,7 +169,36 @@
     });
   }
 
+  /**
+   * One person, the same columns for a budget and a forecast. `x.emp` is someone already on staff; without it the
+   * person is a planned hire. Benefits load is payroll tax, 401(k) and the year's health premium over their pay.
+   * Stock comp is planned by department from the GL, so a person has none of their own.
+   */
+  function employeeRow(stamp, x, o) {
+    var e = x.emp;
+    var health = (o.rates.health || []).reduce(function (s, v) { return s + (v || 0); }, 0);
+    var commission = o.commission || 0;
+    var pay = (x.salary || 0) + (x.bonusAnnual || 0);
+    var load = pay > 0 ? (o.rates.taxRate || 0) + (o.rates.k401Rate || 0) + health / pay : 0;
+    var quota = o.quota || 0;
+    var known = x.salary != null;
+    var end = x.end ? x.end + '-' + String(new Date(Number(x.end.slice(0, 4)), Number(x.end.slice(5, 7)), 0).getDate()).padStart(2, '0') : '';
+    return Object.assign({}, stamp, {
+      employee_id: x.empId, employee_name: e ? e.name || '' : '', department: x.team, sub_department: e ? e.sub || '' : '',
+      role: x.role, level: x.level, region: x.region, employment_status: e ? 'Active' : 'Planned',
+      hire_date: e ? e.hire || '' : x.start, termination_date: end, termination_type: x.endKind || '',
+      base_salary: known ? cents(x.salary) : '', variable_comp: cents((x.bonusAnnual || 0) + commission), commission_target: cents(commission),
+      merit_increase_pct: x.merit && o.raise ? o.rates.meritRate : '', merit_effective_date: x.merit ? o.raise || '' : '',
+      benefits_load_pct: Math.round(load * 1e6) / 1e6,
+      fully_loaded_cash_cost: known ? cents((pay + commission) * (1 + load)) : '',
+      quota_carrying: quota > 0 ? 'Yes' : 'No', annual_quota_arr: cents(quota),
+      productivity_ramp_months: x.ramp != null ? x.ramp : (e && e.ramp != null ? e.ramp : ''),
+      source: o.source,
+    });
+  }
+
   var api = {
+    employeeRow: employeeRow,
     GROUPS: GROUPS,
     NO_LEVEL: NO_LEVEL,
     groupOf: groupOf,

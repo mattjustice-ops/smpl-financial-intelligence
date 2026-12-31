@@ -26,7 +26,7 @@ Upload uses **header matching**, not a `workforce_` filename prefix. These names
 
 `scenario` column (or `Actual_` / `Forecast_` / `Budget_` filename prefix) sets the planning version.
 
-The engine reads the loaded roster tables `actual_employees` / `budget_employees` / `forecast_employees` first (`roster.py`); `workforce_employees` is used only when no loaded roster exists for the version. With the loaded roster, `Planned` rows are the planned hires (they are the open requisitions), so requisitions, bands and ramps from the `workforce_*` upload tables are not added.
+Forecast people are the payroll register plus the open requisitions (`people.py`). The other versions read the loaded roster tables `actual_employees` / `budget_employees` first (`roster.py`), and a company with no register uses `forecast_employees`; `workforce_employees` is used only when no loaded roster exists for the version. With the loaded roster, `Planned` rows are the planned hires (they are the open requisitions), so requisitions, bands and ramps from the `workforce_*` upload tables are not added.
 
 All tables include `version` (`Actual`, `Budget`, `Forecast`) and `organization_id`.
 

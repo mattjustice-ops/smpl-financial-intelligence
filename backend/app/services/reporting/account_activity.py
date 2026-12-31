@@ -215,6 +215,8 @@ _PAYOUT_TABLES = ("commission_payouts", "renewal_commissions")
 
 def load_commission_inputs(db: Session, organization_id: uuid.UUID) -> dict[str, dict[str, list[dict[str, Any]]]]:
     """Payout rows and the roster, by scenario. A missing table is an empty list."""
+    from app.services.workforce.people import forecast_people_rows
+
     loaded: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for scenario in ("Actual", "Budget", "Forecast"):
         prefix = scenario.lower()
@@ -224,7 +226,9 @@ def load_commission_inputs(db: Session, organization_id: uuid.UUID) -> dict[str,
             if table_exists(db, table):
                 payouts.extend(fetch_table_rows(db, table, organization_id))
         roster_table = f"{prefix}_employees"
-        roster = fetch_table_rows(db, roster_table, organization_id) if table_exists(db, roster_table) else []
+        roster = forecast_people_rows(db, organization_id) if scenario == "Forecast" else None
+        if roster is None:
+            roster = fetch_table_rows(db, roster_table, organization_id) if table_exists(db, roster_table) else []
         loaded[scenario] = {"payouts": payouts, "roster": roster}
     return loaded
 

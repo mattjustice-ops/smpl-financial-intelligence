@@ -1,7 +1,7 @@
-"""Sales team the Budget Engine opens from: the Forecast HRIS at the fiscal-year end, read from loaded data only.
+"""Sales team the Budget Engine opens from: the forecast's people at the fiscal-year end, read from loaded data only.
 
-- Team: Sales and Customer Success employees on staff at ``fy_end`` in ``forecast_employees`` (hired in or
-  before that month and not terminated by it), with territory (HRIS region), role, annual quota, ramp
+- Team: Sales and Customer Success people on staff at ``fy_end``: the payroll register at the close plus the
+  forecast's hires, less its exits (``workforce.people``), with territory, role, annual quota, ramp
   months, hire month, base salary and commission target, and heads by department, role and territory.
 - Quota type of each role from the loaded quota files (``actual_sales_quotas``, ``budget_sales_quotas``).
 - Ramp: curves by ramp length from ``workforce_hiring_ramp_assumptions`` (department and role ``*``,
@@ -26,10 +26,21 @@ from sqlalchemy.orm import Session
 
 from app.services.readiness.commission_plan_inputs import _flag, _months, _num, _rows
 
+PEOPLE = "The people list (payroll register and open requisitions)"
 TEAM_DEPARTMENTS = ("Sales", "Customer Success")
 RAMP_VERSIONS = ("Budget", "Forecast")
 NON_QUOTA = "non-quota"
 RAMP_TOLERANCE = Decimal("0.0001")
+
+
+def _employees(db: Session, org_id: uuid.UUID, close: str | None) -> tuple[list[dict[str, Any]], str]:
+    """The forecast's people and where they came from. A company with no payroll register reads its employee file."""
+    from app.services.workforce.people import PEOPLE_SOURCE, forecast_people_rows
+
+    people = forecast_people_rows(db, org_id, close)
+    if people is not None:
+        return people, PEOPLE_SOURCE
+    return _rows(db, "forecast_employees", org_id) or [], "forecast_employees"
 
 
 def _tenure(hire: str, period: str) -> int:
@@ -139,7 +150,7 @@ def _rep_group(e: dict[str, Any], quota_types: dict[str, str]) -> str | None:
 
 
 def _attrition(employees: list[dict[str, Any]], quota_types: dict[str, str], close: str | None,
-               missing: list[str]) -> dict[str, Any] | None:
+               missing: list[str], source: str) -> dict[str, Any] | None:
     if not employees:
         return None
     if not close:
@@ -165,7 +176,7 @@ def _attrition(employees: list[dict[str, Any]], quota_types: dict[str, str], clo
 
     return {
         "window": [window[0], window[-1]],
-        "source": "forecast_employees",
+        "source": source,
         "nb": rate(exits["nb"], heads["nb"]),
         "cs": rate(exits["cs"], heads["cs"]),
         "combined": rate(exits["nb"] + exits["cs"], [a + b for a, b in zip(heads["nb"], heads["cs"])]),
@@ -179,7 +190,7 @@ def closer_attrition_by_quarter(db: Session, org_id: uuid.UUID, first: str, clos
     staff. Empty when the roster or quota files are not loaded.
     """
     out: dict[str, list[Any]] = {"periods": [], "pp": []}
-    employees = _rows(db, "forecast_employees", org_id) or []
+    employees, _source = _employees(db, org_id, close)
     quota_types = _quota_types(db, org_id, [])
     spans = []
     for e in employees:
@@ -211,9 +222,9 @@ def sales_team(db: Session, org_id: uuid.UUID, answers: dict[str, str], fy_end: 
     missing: list[str] = []
     checks: list[dict[str, Any]] = []
 
-    employees = _rows(db, "forecast_employees", org_id)
+    employees, source = _employees(db, org_id, close)
     if not employees:
-        missing.append("forecast_employees is not loaded: the sales team at the forecast year end is unknown")
+        missing.append(f"{PEOPLE} is not loaded: the sales team at the forecast year end is unknown")
     quota_types = _quota_types(db, org_id, missing)
     ramp_rows = _rows(db, "workforce_hiring_ramp_assumptions", org_id)
     if not ramp_rows:
@@ -270,9 +281,9 @@ def sales_team(db: Session, org_id: uuid.UUID, answers: dict[str, str], fy_end: 
         elif ramp_rows and ramp_months not in curves:
             gaps[f"no {ramp_months}-month ramp curve"].append(who)
     if employees and not team:
-        missing.append(f"forecast_employees has no Sales or Customer Success employees on staff at {fy_end}")
+        missing.append(f"{PEOPLE} has no Sales or Customer Success employees on staff at {fy_end}")
     for gap, who in sorted(gaps.items()):
-        missing.append(f"forecast_employees at {fy_end}: {gap}: " + ", ".join(who[:5]) + (f" and {len(who) - 5} more" if len(who) > 5 else ""))
+        missing.append(f"{PEOPLE} at {fy_end}: {gap}: " + ", ".join(who[:5]) + (f" and {len(who) - 5} more" if len(who) > 5 else ""))
 
     heads: dict[tuple[str, str, str], dict[str, Any]] = {}
     for r in team:
@@ -296,7 +307,7 @@ def sales_team(db: Session, org_id: uuid.UUID, answers: dict[str, str], fy_end: 
 
     return {
         "as_of": fy_end,
-        "source": "forecast_employees",
+        "source": source,
         "employees": team,
         "heads": [heads[k] for k in sorted(heads)],
         "quota_types": dict(sorted(quota_types.items())),
@@ -306,7 +317,7 @@ def sales_team(db: Session, org_id: uuid.UUID, answers: dict[str, str], fy_end: 
             "measured": measured.get("closer_attainment"),
             "measured_months": measured.get("months"),
         },
-        "attrition": _attrition(employees or [], quota_types, close, missing),
+        "attrition": _attrition(employees or [], quota_types, close, missing, source),
         "checks": checks,
         "missing": missing,
     }
