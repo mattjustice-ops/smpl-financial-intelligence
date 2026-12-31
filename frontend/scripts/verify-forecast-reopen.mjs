@@ -92,10 +92,10 @@ vm.runInContext(["tieIsNiToCfs", "fcApplyCommissionIS", "getDisplayIS"].map(extr
   fcApplyPlanOverlayIS: (x) => x,
   fcApplyFinancingIS: (x) => x,
   getOutlookIS: () => ({ sm: 100000, total_opex: 100000, ebitda: 900000, pretax: 900000, tax: 200000, net_income: 700000 }),
-  getDisplayCFS: () => ({ ni: 692000 }),
+  getDisplayCFS: () => ({ ni: 691200 }),
 }));
 const is = sandbox.getDisplayIS("2026-10");
-check("net income carries the commission change once", is.net_income === 692000 && is.sm === 108000);
+check("net income carries the commission change and its payroll tax once", is.net_income === 691200 && is.sm === 108800);
 check("the commission change does not move tax", is.tax === 200000);
 
 // SQLs and opportunities created are saved with the version, from the base forecast file.
