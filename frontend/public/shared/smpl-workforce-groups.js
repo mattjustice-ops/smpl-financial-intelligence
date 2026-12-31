@@ -132,14 +132,13 @@
   }
 
   /**
-   * Planned pay and stock comp by month and department, from a version's own account rows. The forecast splits
-   * Support and Customer Success pay between cost of revenue and operating expense, so it passes `costOfRevenue`.
-   * The budget's operating expense already holds everyone's full pay.
+   * Planned pay and stock comp by month and department, from a version's own account rows. Support and
+   * Customer Success pay is split between cost of revenue and operating expense, and both count.
    */
-  function payByDepartment(detail, costOfRevenue) {
+  function payByDepartment(detail) {
     var pay = {};
     (detail || []).forEach(function (r) {
-      if (r.line_type === 'cogs' ? !costOfRevenue : r.line_type === 'bs') return;
+      if (r.line_type === 'bs') return;
       var kind = r.expense_type === 'Stock-Based Compensation' ? 'sbc'
         : (/^(Salaries and Wages|Bonus|Severance|Payroll Taxes|Benefits|Retirement Match|Labor)$/.test(r.expense_type) ? 'cash' : null);
       if (!kind) return;

@@ -1,6 +1,6 @@
 /**
  * Budget Engine P&L and cash drivers come from the loaded GL and statements: department lines from GL expense
- * types, stock comp from the GL, cost of revenue / D&A / interest / tax / capex / prepaids from the prior year,
+ * types, stock comp from the GL, pay counted once from Headcount, non-pay cost of revenue / D&A / interest / tax / capex / prepaids from the prior year,
  * and no typed dollar amounts or rates standing in for them.
  *
  * Usage: node scripts/verify-budget-gl-plan.mjs
@@ -27,9 +27,9 @@ const be = fs.readFileSync(path.join(root, 'public/budget-engine/index.html'), '
 
 console.log('budget engine has no typed spend or rates');
 check('no typed flatMonthly amounts', !/flatMonthly:\s*[\d.]/.test(be));
-check('no typed G&A pay shares', !/payShare:\s*[\d.]/.test(be));
+check('pay is not split by a department share of G&A', !/\bpayShare\b/.test(be));
 check('no percent-of-pay lines', !/\bpctPay\b/.test(be) && !/\bplRates\b/.test(be));
-for (const k of ['cogsPctRev', 'capexPctRev', 'prepaidMonthlyDelta', 'taxRatePct']) {
+for (const k of ['cogsOtherPctRev', 'capexPctRev', 'prepaidMonthlyDelta', 'taxRatePct']) {
   check(`STATE.${k} defaults to data (null)`, new RegExp(`\\n  ${k}: null,`).test(be));
 }
 for (const k of ['sbcPctRev', 'arPctRev', 'apPctOpex', 'planArPct', 'planApPct']) {
@@ -75,11 +75,53 @@ console.log('deferred commissions tie within a cent');
     && !/Math\.abs\((tie\.diff|curTie)\) [<>]=? 0\.01/.test(be));
 }
 
+console.log('pay is counted once');
+{
+  const fn = name => {
+    const start = be.indexOf(`function ${name}(`);
+    let depth = 0;
+    for (let i = be.indexOf('{', be.indexOf(')', start)); i < be.length; i++) {
+      if (be[i] === '{') depth += 1;
+      else if (be[i] === '}' && --depth === 0) return be.slice(start, i + 1);
+    }
+    throw new Error(`${name} not found`);
+  };
+  const rows = {
+    'cogs|Support|Labor': 60, 'cogs|Support|Stock-Based Compensation': 5, 'cogs|Engineering|Cloud Hosting': 200,
+    'cogs|Cloud Ops|Labor': 10, 'ga|Support|Salaries and Wages': 30, 'ga|Support|Payroll Taxes': 10,
+  };
+  const ctx = {
+    WF_GROUPS: { GROUPS: [{ key: 'ga', depts: ['Finance', 'Support'] }], groupOf: x => (x === 'Finance' || x === 'Support' ? 'ga' : null) },
+    PL_GL_SBC_TYPE: 'Stock-Based Compensation', HC_BOP_LOCK: { ga: 10 }, BUDGET_YEAR: 2027, CLOSE_MONTH: '2026-09',
+    plGlRunRate: () => ({ byDept: { Support: { 'Salaries and Wages': 30, 'Payroll Taxes': 10, Software: 99 } },
+      cogsByDept: { Support: { Labor: 60, 'Stock-Based Compensation': 5 }, Engineering: { 'Cloud Hosting': 200 } } }),
+    yearPeriods: () => ['2026-01', '2026-02'],
+    loadedStmtSum: (m, s, field) => ({ cogs: 550, revenue: 1000 }[field]),
+    window: { SMPLOutlook: { getWarehouseGlExpenseTypes: () => rows } },
+  };
+  const types = /const PL_GL_PAY_TYPES = .*?;/.exec(be)[0];
+  const names = ['plCogsIsPeople', 'plCogsPayShare', 'plDeptPay', 'plSbcForHeads', 'plCogsPeople', 'priorYearCogsOtherPct'];
+  vm.runInNewContext(`${types}\n${names.map(fn).join('\n')}\nObject.assign(this, { ${names.join(', ')} });`, ctx);
+  const hcRow = { ending: { ga: 12 }, deptPay: {
+    Support: { wages: 80, bonus: 5, payrollTax: 6, benefits: 7, k401: 2, severance: 9 },
+    Finance: { wages: 50, bonus: 0, payrollTax: 0, benefits: 0, k401: 0, severance: 0 },
+  } };
+  const s = ctx.plDeptPay(hcRow, 'Support');
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  check('the cost of revenue share is the GL split', near(ctx.plCogsPayShare('Support'), 0.6) && ctx.plCogsPayShare('Finance') === 0);
+  check('both sides add up to Headcount pay', near(s.cogs, 60) && near(s.wages, 32)
+    && near(s.cogs + s.wages + s.bonus + s.payrollTax + s.benefits + s.k401 + s.severance, 109));
+  check('a department with no cost of revenue pay stays in operating expense', near(ctx.plDeptPay(hcRow, 'Finance').wages, 50));
+  const people = ctx.plCogsPeople(hcRow);
+  check('cost of revenue stock comp moves with heads', near(people.laborTotal, 60) && near(people.sbcTotal, 6));
+  check('the rate on revenue leaves out planned people and keeps labor no plan group covers', near(ctx.priorYearCogsOtherPct(), 42));
+}
+
 console.log('budget engine reads the GL and statements');
 check('department lines come from GL expense types', /function plGlSectionLines\(/.test(be) && /getWarehouseGlExpenseTypes/.test(be));
-check('G&A split by run-rate GL wages', /function plGaSections\(/.test(be) && /PL_GL_WAGES_TYPE/.test(be));
-check('stock comp scales with planned heads', /from === 'gl_sbc'/.test(be) && /HC_BOP_LOCK\[sec\.hcKey\]/.test(be));
-check('cost of revenue rate from the prior year', /priorYearPctRev\('is', 'cogs'\)/.test(be));
+check('each G&A department carries its own pay', /function plGaSections\(/.test(be) && /plDeptPay\(hcRow, dept\)/.test(be));
+check('stock comp scales with planned heads', /from === 'gl_sbc'/.test(be) && /plSbcForHeads\(line\.runRate, hcRow, sec\.hcKey\)/.test(be));
+check('no rate on revenue plans cost of revenue pay', !/priorYearPctRev\('is', 'cogs'\)/.test(be) && /function priorYearCogsOtherPct\(/.test(be));
 check('capex rate from the last 12 closed months of GL', /: trailingCapex\(\)\.pct,/.test(be) && /api\.trailingCapex\(CLOSE_MONTH\)/.test(be) && !/priorYearPctRev\('cfs'/.test(be));
 check('D&A and interest at the prior-year run-rate', /priorYearIsRunRate\('da'\)/.test(be) && /priorYearIsRunRate\('interest'\)/.test(be));
 check('prepaids from loaded balance sheets', /getLoadedStatementRow\(p, 'bs'/.test(be));
