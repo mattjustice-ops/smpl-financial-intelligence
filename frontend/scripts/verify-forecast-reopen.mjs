@@ -40,7 +40,8 @@ const sandbox = {
   fcWorkforce: () => ({ reqs: [] }),
   fcSalesEnsureReqs: () => [{ id: "R-3" }],
   fcArrAtDefault: () => sandbox.atDefault,
-  fcForecastCommissionRoll: () => ({ months: { "2026-10": { expense: 8000, sales: 7000, cs: 1000 }, "2026-11": null } }),
+  fcForecastCommissionRoll: () => ({ months: { "2026-10": { expense: 8000, sales: 7000, cs: 1000, paid: 10000 }, "2026-11": null } }),
+  fcHcRates: () => ({ taxRate: 0.08, loaded: { taxRate: 0.08 } }),
   window: {
     SMPLOutlook: {
       getWarehouseGlOpex: () => ({ "rd|Engineering|Cloud": 131000 }),
@@ -81,7 +82,7 @@ const active = sandbox.fcReqActiveFrom({ "R-3": false });
 check("a requisition the version did not record is on, and its saved switch is kept",
   active["R-1"] === true && active["R-2"] === true && active["R-3"] === false);
 
-check("a ledger with no commissions takes the whole comp plan amount", sandbox.fcCommissionExpenseDelta("2026-10") === 8000);
+check("a ledger with no commissions takes the whole comp plan amount and its payroll tax", sandbox.fcCommissionExpenseDelta("2026-10") === 8800);
 check("a month the comp plan does not cover adds nothing", sandbox.fcCommissionExpenseDelta("2026-11") === 0);
 
 // The commission change reaches net income once and does not move tax.
