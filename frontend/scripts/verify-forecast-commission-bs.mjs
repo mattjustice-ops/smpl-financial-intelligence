@@ -113,11 +113,12 @@ const book = { "2026-10": { "sm|Sales|Sales Commissions": 500, "sm|Customer Succ
 const engine = {
   _fcCommissionRoll: null, inputs, levers: { ren_adj: 0 }, FC_P: ["2026-10", "2026-11"],
   fcCommissionInputs: () => engine.inputs, fcCloseDeferredCommissions: () => 50000, getLevers: () => engine.levers,
-  fcCommissionArr: () => ({ arr_nb: 600000, arr_exp: 100000, arr_bop: 90000000 }),
+  fcCommissionArr: () => engine.arr, fM: v => "$" + v, arr: { arr_nb: 600000, arr_exp: 100000, arr_react: 200000, arr_bop: 90000000 },
   fcHcMapDept: (d) => (d === "Customer Success" ? "cs" : "sales"), fcForecastGlBookReady: () => true, fcForecastGlBook: (p) => book[p],
 };
 vm.createContext(engine);
-vm.runInContext(["fcPlSplitKey", "fcCommissionPlan", "fcForecastCommissionRoll", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta"].map(n => extract(html, n)).join("\n"), engine);
+vm.runInContext("var window = globalThis;" + readFileSync(path.join(root, "public/shared/smpl-commission-policy.js"), "utf8"), engine);
+vm.runInContext(["fcPlSplitKey", "fcCommissionPlan", "fcCommissionReturns", "fcForecastCommissionRoll", "fcCommissionPlanHtml", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta"].map(n => extract(html, n)).join("\n"), engine);
 const rerun = (change) => { engine.inputs = { ...inputs, ...change }; engine._fcCommissionRoll = null; return engine.fcForecastCommissionRoll(); };
 let roll = rerun({});
 check("Sales is past deals plus this forecast's deals at the plan rate",
@@ -142,7 +143,30 @@ roll = rerun({ renewals: { "2026-10": { weighted: 1000000 } } });
 check("missing renewing ARR is named, not estimated", !roll.ready && /renewing ARR is not loaded for 2026-11/.test(roll.missing[0]));
 check("the income statement and the P&L commission row open the commissions table",
   html.split("originTag('Commissions'").length === 3 && html.includes("scrollTo: 'comm-rf'") && html.includes("scrollTo:'comm-rf'"));
-check("the comp plan and its import day are on the table", html.includes("function fcCommissionPlanHtml(") && html.includes("<th>Imported</th>"));
+// The definitions are the budget's: the same onboarding answers, the same shares, one table.
+const answered = {
+  policy: { answers: { "7.14": "capitalized", "7.15": "60", "7.16": "60", "7.17": "expensed", "7.18": "month_of_booking", "7.19": "expensed", "7.20": "comp_tool" } },
+  returns: {
+    answers: { "7.21": "above_prior_arr", "7.22": "above_prior_arr", "7.23": "new_business_rate", "7.24": "above_prior_level" },
+    history: { source: "customer_arr_history", from: "2023-12", to: "2026-09", reactivation: { count: 45, with_departure: 45, above_baseline_share: 0.12 }, expansion: { above_prior_level_share: 0.95 } },
+  },
+  plan_schedule: inputs.plan_schedule.map(r => ({ ...r, loaded_at: "2026-10-16" })),
+};
+roll = rerun(answered);
+check("reactivation and expansion earn commission on the share onboarding says",
+  near(roll.months["2026-10"].capitalized, (600000 + 200000 * 0.12) * 0.1 + 100000 * 0.95 * 0.06)
+  && near(roll.months["2026-10"].reactArr, 24000) && near(roll.months["2026-10"].expArr, 95000) && near(roll.months["2026-10"].nbArr, 600000));
+const table = engine.fcCommissionPlanHtml();
+check("the balance sheet shows the budget's policy table",
+  ["7.14", "7.15 / 7.16", "7.17", "7.18", "7.19", "7.20", "7.21 / 7.22", "7.23", "7.24", "History behind the shares"].every(q => table.includes(q))
+  && table.includes("12.00% of reactivation ARR at the new business rate") && table.includes("95.00% of expansion ARR"));
+check("the comp plan rates and import day are on the table", table.includes("imported 2026-10-16") && table.includes("<td>10.00%</td>") && table.includes("<td>0.26%</td>"));
+engine.arr = { ...engine.arr, arr_react: null };
+roll = rerun(answered);
+check("missing reactivation ARR is named", !roll.ready && /reactivation ARR is not loaded for 2026-10/.test(roll.missing[0]));
+const budget = readFileSync(path.join(root, "public/budget-engine/index.html"), "utf8");
+check("both engines read the one definition file",
+  [html, budget].every(s => s.includes("/shared/smpl-commission-policy.js") && s.includes("SMPLCommissionPolicy.returnsPolicy(") && s.includes("SMPLCommissionPolicy.tableHtml(") && !/function returnsPolicy\(/.test(s)));
 check("the comp plan loads before the forecast is drawn and before a save",
   html.includes("Promise.all([loadForecastGlBook(), loadForecastCommissionInputs()])") && html.includes("The comp plan did not load, so nothing was saved."));
 

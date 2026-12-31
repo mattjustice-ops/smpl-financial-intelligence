@@ -496,6 +496,7 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
 <script src="/shared/smpl-workforce-groups.js?v=2"></script>
+<script src="/shared/smpl-commission-policy.js?v=1"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script>
 (function(){
@@ -4107,92 +4108,14 @@ function commissionPolicy() {
     warnings.push(`Commissions earned in ${BUDGET_YEAR - 1} and paid in ${BUDGET_YEAR} are not in the plan: the Dec close has no accrued commissions line.`);
   }
   pol.taxCapitalized = a['7.19'] ? a['7.19'] === 'capitalized' : !!(newPlan && newPlan.capitalize_payroll_taxes);
-  pol.returns = returnsPolicy(inp, warnings, notes);
+  pol.returns = SMPLCommissionPolicy.returnsPolicy(inp, warnings, notes);
   (inp.missing || []).forEach(m => warnings.push('Not loaded: ' + m + '.'));
   return pol;
 }
 
-const RETURN_BASIS_LABEL = {
-  above_prior_arr: 'only on ARR above the customer’s ARR before leaving',
-  full_amount: 'on all returned ARR',
-  not_paid: 'not paid',
-};
-
-/**
- * Share of planned reactivation and expansion ARR that earns commission, and at which rate (7.21–7.24).
- * The plan has one reactivation line, so customers back after cancelling (7.21) and after a pause (7.22)
- * must be paid alike for it to be computed. "Above prior level" shares are measured from the loaded customer ARR history (CRM
- * opportunities when it isn't loaded); when they
- * can't be measured the commission is left out of the plan and named, never assumed.
- */
-function returnsPolicy(inp, warnings, notes) {
-  const r = inp.returns || {};
-  const a = r.answers || {};
-  const hist = r.history || {};
-  const react = hist.reactivation || {};
-  const fromHistory = hist.source === 'customer_arr_history';
-  const span = !hist.from ? 'the loaded opportunities'
-    : fromHistory ? `the customer ARR history ${hist.from}–${hist.to}` : `${hist.from}–${hist.to} opportunities`;
-  const departure = fromHistory ? 'churn or pause' : 'churn';
-  const pct1 = v => (v * 100).toFixed(1) + '%';
-  const words = v => String(v).replace(/_/g, ' ');
-  const out = {
-    basis: null, reactShare: null, reactRate: null, reactReason: null,
-    expBasis: a['7.24'] || null, expShare: 1, expReason: null,
-  };
-  (r.checks || []).filter(c => c.status === 'conflict').forEach(c => {
-    warnings.push(`Policy check conflict (${c.questions}): ${c.finding}.`);
-  });
-
-  const w = a['7.21'], s = a['7.22'];
-  if (w && s && w !== s) {
-    out.reactReason = `customers back after cancelling (7.21: ${words(w)}) and after a pause (7.22: ${words(s)}) are paid differently, and the plan has one reactivation line with no cancel/pause split`;
-  } else if (w || s) {
-    out.basis = w && s ? w : null;
-    if (!out.basis) out.reactReason = `${w ? '7.22 (back after a pause)' : '7.21 (back after cancelling)'} is unanswered, and the plan can’t split reactivation between customers back after cancelling and after a pause`;
-  } else {
-    out.reactReason = '7.21–7.22 are unanswered';
-  }
-
-  if (out.basis === 'not_paid') out.reactShare = 0;
-  else if (out.basis === 'full_amount') out.reactShare = 1;
-  else if (out.basis === 'above_prior_arr') {
-    if (react.above_baseline_share != null) {
-      out.reactShare = react.above_baseline_share;
-      notes.push(`Reactivation earns commission on ${pct1(out.reactShare)} of returned ARR: the share above customers’ ARR before leaving in ${span} (${react.with_departure} of ${react.count} returns have a recorded ${departure}).`);
-    } else {
-      out.reactReason = `no returned customer in ${span} has a recorded ${departure} to measure ARR above their prior level (${react.count || 0} returns, none with a prior departure)`;
-    }
-  }
-  if (out.reactShare > 0) {
-    const ra = a['7.23'];
-    out.reactRate = ra === 'expansion_rate' ? 'expansion' : ra === 'new_business_rate' ? 'new_business' : null;
-    if (!out.reactRate) {
-      out.reactShare = null;
-      out.reactReason = '7.23 (rate on customers back after cancelling or a pause) is unanswered';
-    }
-  }
-  if (out.expBasis === 'above_prior_level') {
-    const sh = hist.expansion && hist.expansion.above_prior_level_share;
-    if (sh != null) {
-      out.expShare = sh;
-      notes.push(`Expansion earns commission on ${pct1(sh)} of expansion ARR: the share above customers’ level before their contractions in ${span}. Contractions before ${hist.from} are not loaded, so this share is an upper bound.`);
-    } else {
-      out.expShare = null;
-      out.expReason = `no expansion bookings in ${span} to measure the share above customers’ prior level`;
-    }
-  } else if (!out.expBasis) {
-    notes.push('7.24 unanswered: expansion earns commission on all expansion ARR.');
-  }
-  return out;
-}
-
-/** The comp plan in force for one deal type and month: the latest start date on or before it. No start date covers every month. */
+/** The comp plan in force for one deal type and month (shared with the Forecast Engine). */
 function commissionPlanAt(kind, p) {
-  const rows = ((COMMISSION_INPUTS && COMMISSION_INPUTS.plan_schedule) || [])
-    .filter(r => r.opportunity_type === kind && (!r.effective_from || r.effective_from <= p));
-  rows.sort((a, b) => String(b.effective_from || '').localeCompare(String(a.effective_from || '')));
-  return rows[0] || null;
+  return SMPLCommissionPolicy.planAt(COMMISSION_INPUTS && COMMISSION_INPUTS.plan_schedule, kind, p);
 }
 
 /** That plan's rate, or null when no plan covers the month. */
@@ -7671,38 +7594,6 @@ function renderBS() {
   return html;
 }
 
-/** Read-only rows for 7.21–7.24 and what the plan does with them. */
-function returnPolicyRows(pol, shown, pct) {
-  const ret = pol.returns;
-  if (!ret) return '';
-  const ans = (COMMISSION_INPUTS && COMMISSION_INPUTS.returns && COMMISSION_INPUTS.returns.answers) || {};
-  const hist = (COMMISSION_INPUTS && COMMISSION_INPUTS.returns && COMMISSION_INPUTS.returns.history) || {};
-  const react = hist.reactivation || {};
-  const exp = hist.expansion || {};
-  const reactPlan = ret.reactShare == null ? `not in the plan — ${ret.reactReason}`
-    : ret.reactShare === 0 ? 'none'
-      : `${pct(ret.reactShare)} of reactivation ARR at the ${String(ret.reactRate).replace(/_/g, ' ')} rate`;
-  const expPlan = ret.expShare == null ? `not in the plan — ${ret.expReason}` : `${pct(ret.expShare)} of expansion ARR`;
-  const basis = v => (v && RETURN_BASIS_LABEL[v] ? RETURN_BASIS_LABEL[v] : null);
-  return `
-    <tr><td>7.21 / 7.22 Back after cancelling / after a pause</td><td>${shown(ans['7.21'])} / ${shown(ans['7.22'])}</td><td>Plan: ${basis(ret.basis) ? basis(ret.basis) + '; ' : ''}${reactPlan}</td></tr>
-    <tr><td>7.23 Rate on customers back after cancelling or a pause</td><td>${shown(ans['7.23'])}</td><td>Plan: ${ret.reactRate ? String(ret.reactRate).replace(/_/g, ' ') + ' rate' : '—'}</td></tr>
-    <tr><td>7.24 Expansion after a contraction</td><td>${shown(ans['7.24'])}</td><td>Plan: ${expPlan}</td></tr>
-    <tr><td>History behind the shares</td><td colspan="2">${historyBehindShares(hist, react, exp)}</td></tr>`;
-}
-
-function historyBehindShares(hist, react, exp) {
-  const expansion = `expansion ${fmtM(exp.arr || 0)}, of which ${fmtM(exp.above_prior_level_arr || 0)} above customers’ prior level`;
-  if (hist.source === 'customer_arr_history') {
-    const ac = react.after_cancelling || {}, ap = react.after_pause || {};
-    return `Customer ARR history ${hist.from}–${hist.to}: ${react.count || 0} returns (${fmtM(react.arr || 0)}) — `
-      + `${ac.count || 0} after cancelling (${fmtM(ac.arr || 0)}) and ${ap.count || 0} after a pause (${fmtM(ap.arr || 0)}), `
-      + `${fmtM(react.above_baseline_arr || 0)} above the ARR customers left with; `
-      + `${react.back_as_new_business || 0} customers back after the restart window booked as new business; ${expansion}.`;
-  }
-  return `${hist.from ? `Opportunities ${hist.from}–${hist.to}` : 'No opportunities loaded'}: ${react.count || 0} returns (${fmtM(react.arr || 0)}), ${react.with_departure || 0} with a recorded churn; ${expansion}.`;
-}
-
 /** Deferred commissions roll-forward, payouts and the read-only policy behind them. */
 function renderCommissionRollforward(comm) {
   const pol = comm.policy;
@@ -7711,18 +7602,6 @@ function renderCommissionRollforward(comm) {
   const m = comm.months;
   const fy = k => BUD_P.reduce((s, p) => s + (m[p][k] || 0), 0);
   const pct = v => (v == null ? '—' : (v * 100).toFixed(2) + '%');
-  /** One rate for the year, or each rate with the month it starts. */
-  const planRate = kind => {
-    const steps = [];
-    BUD_P.forEach(p => {
-      const r = commissionRateAt(kind, p);
-      if (!steps.length || steps[steps.length - 1].r !== r) steps.push({ p, r });
-    });
-    return steps.map((s, i) => pct(s.r) + (steps.length > 1 ? (i ? ' from ' + s.p : ' to start') : '')).join(', ');
-  };
-  const planDay = ((inp && inp.plan_schedule) || []).map(r => r.loaded_at || '').sort().pop() || '';
-  const ans = (inp && inp.policy && inp.policy.answers) || {};
-  const shown = v => (v == null ? '<span style="color:var(--text3)">unanswered</span>' : String(v).replace(/_/g, ' '));
   const months = n => (n ? n + ' months' : '—');
   const treatment = (cap, n) => (cap ? `capitalized, ${months(n)} straight-line from the month incurred` : 'expensed when earned');
   const timing = pol.timing ? COMMISSION_TIMING_LABEL[pol.timing] : (pol.lagMonths ? `${pol.lagMonths} month(s) after booking` : 'in the month of booking');
@@ -7760,20 +7639,18 @@ function renderCommissionRollforward(comm) {
   }
   if (pol.notes.length) html += `<div class="ctx-banner">${pol.notes.join(' ')}</div>`;
 
-  html += `<div class="tbl-clip"><div class="tbl-round"><table class="bud-tbl in-clip" style="max-width:980px"><tbody>
-    <tr class="sec"><td colspan="3">Policy (read-only — change it in onboarding, not here)</td></tr>
-    <tr><td>7.14 New &amp; expansion commissions</td><td>${shown(ans['7.14'])}</td><td>Plan: new business ${pol.noNewExp ? 'none' : treatment(pol.capNew, pol.monthsNew)}; expansion ${pol.noNewExp ? 'none' : treatment(pol.capExp, pol.monthsExp)}</td></tr>
-    <tr><td>7.15 / 7.16 Amortization months</td><td>${shown(ans['7.15'])} / ${shown(ans['7.16'])}</td><td>Opening balance runs off as past deals amortize (${inp && inp.opening ? (inp.opening.amortization_months || []).join(', ') || '—' : '—'} months; first cohort ${inp && inp.opening && inp.opening.first_cohort ? inp.opening.first_cohort : '—'})</td></tr>
-    <tr><td>7.17 Renewal commissions</td><td>${shown(ans['7.17'])}</td><td>Plan: ${pol.renewalPaid ? 'expensed when earned' : 'none'}</td></tr>
-    <tr><td>7.18 When paid</td><td>${shown(ans['7.18'])}</td><td>Plan: paid ${timing}</td></tr>
-    <tr><td>7.19 Payroll tax on commissions</td><td>${shown(ans['7.19'])}</td><td>Plan: ${pol.taxCapitalized ? 'capitalized with the commission' : 'expensed when paid'} at ${pct(comm.taxRate)} of payouts (${inp && inp.payroll_tax_rate != null ? 'loaded roll-forward, trailing 12 months' : (STATE.payrollTaxPct != null ? 'Headcount-tab payroll tax override' : (hcPayrollRates().taxRate != null ? 'employer payroll tax policy' : 'not loaded'))})</td></tr>
-    <tr><td>7.20 Payout system of record</td><td>${shown(ans['7.20'])}</td><td></td></tr>
-    ${returnPolicyRows(pol, shown, pct)}
-    <tr class="sec"><td colspan="3">Rates (the loaded comp plan${planDay ? ', imported ' + planDay : ''}; the same plan the forecast uses)</td></tr>
-    <tr><td>New business</td><td>${planRate('new_business')}</td><td>× planned new business ARR${ret && ret.reactRate === 'new_business' ? ' + commissionable reactivation ARR' : ''}</td></tr>
-    <tr><td>Expansion</td><td>${planRate('expansion')}</td><td>× planned expansion ARR${ret && ret.expShare != null && ret.expShare < 1 ? ' × ' + pct(ret.expShare) + ' above prior level' : ''}${ret && ret.reactRate === 'expansion' ? ' + commissionable reactivation ARR' : ''}</td></tr>
-    <tr><td>Renewal</td><td>${planRate('renewal')}</td><td>× renewing ARR = beginning ARR × ${comm.renShare ? pct(comm.renShare.share) : '—'} (renewal schedule ÷ beginning ARR${comm.renShare ? ', ' + comm.renShare.months[0] + ' to ' + comm.renShare.months[comm.renShare.months.length - 1] : ''})</td></tr>
-  </tbody></table></div></div>`;
+  const taxSource = inp && inp.payroll_tax_rate != null ? 'loaded roll-forward, trailing 12 months'
+    : STATE.payrollTaxPct != null ? 'Headcount-tab payroll tax override'
+      : hcPayrollRates().taxRate != null ? 'employer payroll tax policy' : 'not loaded';
+  html += `<div class="tbl-clip"><div class="tbl-round" style="max-width:980px">${SMPLCommissionPolicy.tableHtml({
+    cls: 'bud-tbl in-clip', word: 'Plan', inputs: inp, returns: ret, periods: BUD_P, money: fmtM,
+    treatNew: pol.noNewExp ? 'none' : treatment(pol.capNew, pol.monthsNew),
+    treatExp: pol.noNewExp ? 'none' : treatment(pol.capExp, pol.monthsExp),
+    renewal: pol.renewalPaid ? 'expensed when earned' : 'none',
+    timing,
+    tax: `${pol.taxCapitalized ? 'capitalized with the commission' : 'expensed when paid'} at ${pct(comm.taxRate)} of payouts (${taxSource})`,
+    renewalBase: `renewing ARR = beginning ARR × ${comm.renShare ? pct(comm.renShare.share) : '—'} (renewal schedule ÷ beginning ARR${comm.renShare ? ', ' + comm.renShare.months[0] + ' to ' + comm.renShare.months[comm.renShare.months.length - 1] : ''})`,
+  })}</div></div>`;
 
   const rfRows = [
     { type: 'sec', label: 'Commissions earned (planned bookings × rate)' },

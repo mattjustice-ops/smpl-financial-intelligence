@@ -32,10 +32,10 @@ function fn(name) {
   }
   throw new Error(`${name} does not close`);
 }
-const labels = be.indexOf('const RETURN_BASIS_LABEL = ');
-const code = [be.slice(labels, be.indexOf('\n};', labels) + 3),
-  ...['commissionPolicy', 'returnsPolicy', 'commissionPlanAt', 'commissionRateAt', 'renewalShareOfBop', 'tiesWithinACent',
-    'computeCommissionPlan', 'buildBudgetCommissionRows'].map(fn)].join('\n');
+const shared = fs.readFileSync(path.join(root, 'public/shared/smpl-commission-policy.js'), 'utf8');
+const code = ['const window = globalThis;', shared, 'const SMPLCommissionPolicy = window.SMPLCommissionPolicy;',
+  ...['commissionPolicy', 'commissionPlanAt', 'commissionRateAt', 'renewalShareOfBop', 'tiesWithinACent',
+    'computeCommissionPlan', 'buildBudgetCommissionRows'].map(fn)].join('\n').replace('const SMPLCommissionPolicy = window.SMPLCommissionPolicy;', '');
 
 const plan = (kind, rate, from = null, extra = {}) => ({
   plan_id: `PLAN-${kind}`, opportunity_type: kind, base_commission_rate: rate, effective_from: from,

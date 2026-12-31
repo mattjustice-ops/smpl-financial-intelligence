@@ -106,6 +106,10 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;b
 .hc-tbl th.fc-h .hc-tag{color:var(--amber)}
 .hc-tbl td.act-c{color:var(--text3)}
 .hc-tbl td.fc-c{color:var(--amber)!important;background:rgba(186,117,23,0.03)}
+.comm-policy{width:100%;max-width:980px;border-collapse:collapse;margin:8px 0 14px;font-size:11px;background:var(--bg3);border:0.5px solid var(--border2)}
+.comm-policy td{padding:6px 8px;border-bottom:0.5px solid var(--border);text-align:right;color:var(--text2);line-height:1.4;vertical-align:middle}
+.comm-policy td:first-child{text-align:left;color:var(--text)}
+.comm-policy tr.sec td{background:rgba(28,40,31,0.10);font-weight:700;color:var(--text)}
 .hc-tbl.sales-snap{table-layout:auto}
 .hc-tbl.sales-snap th,.hc-tbl.sales-snap td{width:auto;min-width:88px;max-width:none}
 .hc-tbl.sales-snap th:first-child,.hc-tbl.sales-snap td:first-child{width:300px;min-width:240px;max-width:380px}
@@ -509,6 +513,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
 <script src="/shared/smpl-workforce-groups.js?v=2"></script>
+<script src="/shared/smpl-commission-policy.js?v=1"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/financing-rounds.js?v=2"></script>
@@ -1049,18 +1054,20 @@ function fcCloseDeferredCommissions(){
 function fcCommissionArr(p){
   return fcArrSeriesNow()[p]||null;
 }
-/** The comp plan in force for one deal type and month: the latest start date on or before it. No start date covers every open month. */
+/** The comp plan in force for one deal type and month (shared with the Budget Engine). */
 function fcCommissionPlan(kind, p){
   var inp=fcCommissionInputs();
-  var rows=((inp&&inp.plan_schedule)||[]).filter(function(r){
-    return r.opportunity_type===kind && (!r.effective_from || r.effective_from<=p);
-  });
-  rows.sort(function(a,b){ return String(b.effective_from||'').localeCompare(String(a.effective_from||'')); });
-  return rows[0]||null;
+  return SMPLCommissionPolicy.planAt(inp&&inp.plan_schedule, kind, p);
+}
+/** Which reactivation and expansion ARR earns commission, from the same onboarding answers the budget reads. */
+function fcCommissionReturns(){
+  var inp=fcCommissionInputs();
+  return inp?SMPLCommissionPolicy.returnsPolicy(inp,[],[]):null;
 }
 /**
  * Forecast commissions from the loaded comp plan. Deferred commissions open on the close GL.
- * Sales is the runoff of past deals plus this forecast's deals spread over the plan's months.
+ * Sales is the runoff of past deals plus this forecast's deals spread over the plan's months. Reactivation and
+ * expansion earn commission only on the share onboarding 7.21–7.24 says, the same as the budget.
  * Customer Success is the renewal rate on the ARR renewing that month, expensed that month.
  */
 function fcForecastCommissionRoll(){
@@ -1077,7 +1084,7 @@ function fcForecastCommissionRoll(){
   var stop=function(why){ out.ready=false; out.months={}; out.missing=[why].concat(missing); return out; };
   var runoff={};
   (opening.runoff||[]).forEach(function(r){ runoff[r.period]=Number(r.amortization)||0; });
-  var renewals=inp.renewals||{};
+  var renewals=inp.renewals||{}, ret=fcCommissionReturns();
   var renAdj=Number((typeof getLevers==='function'?getLevers():{}).ren_adj)||0;
   var cohorts=[], dc=closeDc;
   var periods=(typeof FC_P!=='undefined'&&FC_P.length)?FC_P:[];
@@ -1085,7 +1092,11 @@ function fcForecastCommissionRoll(){
     var p=periods[idx], arr=fcCommissionArr(p);
     if(!arr||arr.arr_nb==null||arr.arr_exp==null) return stop('new business and expansion ARR are not loaded for '+p);
     var capitalized=0, expensedNew=0, paidNew=0;
-    var deals=[['new_business',Number(arr.arr_nb)],['expansion',Number(arr.arr_exp)]];
+    if(ret.reactShare&&arr.arr_react==null) return stop('reactivation ARR is not loaded for '+p);
+    var reactArr=ret.reactShare?Number(arr.arr_react)*ret.reactShare:0;
+    var expArr=ret.expShare!=null?Number(arr.arr_exp)*ret.expShare:0;
+    var deals=[['new_business',Number(arr.arr_nb)+(ret.reactRate==='new_business'?reactArr:0)],
+      ['expansion',expArr+(ret.reactRate==='expansion'?reactArr:0)]];
     for(var k=0;k<deals.length;k++){
       var plan=fcCommissionPlan(deals[k][0],p);
       if(!plan||plan.base_commission_rate==null) return stop('no '+deals[k][0].replace('_',' ')+' commission plan covers '+p);
@@ -1116,7 +1127,7 @@ function fcForecastCommissionRoll(){
       beginning:beg, ending:dc, current:current, noncurrent:dc-current,
       capitalized:capitalized, amort:amort, paid:paidNew+ren,
       past:past, fresh:fresh+expensedNew, sales:amort+expensedNew, cs:ren, expense:amort+expensedNew+ren,
-      nbArr:deals[0][1], expArr:deals[1][1], renArr:renArr, change:beg-dc
+      nbArr:Number(arr.arr_nb), reactArr:reactArr, expArr:expArr, renArr:renArr, change:beg-dc
     };
   }
   return out;
@@ -8366,7 +8377,7 @@ function fcCommissionStmtRow(p){
   const tie=paid!=null&&expensed!=null&&increase!=null?paid-(expensed+increase):null;
   return {beginning, ending, current, noncurrent, change, paid, expensed, tie, sales, cs,
     past:month?month.past:null, fresh:month?month.fresh:null,
-    nbArr:month?month.nbArr:null, expArr:month?month.expArr:null, renArr:month?month.renArr:null,
+    nbArr:month?month.nbArr:null, reactArr:month?month.reactArr:null, expArr:month?month.expArr:null, renArr:month?month.renArr:null,
     glSales:gl?gl.sales:null, glCs:gl?gl.cs:null,
     glGap:gl&&expensed!=null?Math.round((expensed-gl.sales-gl.cs)*100)/100:null};
 }
@@ -8395,21 +8406,23 @@ function fcCommissionStaleHtml(){
     +months.map(function(p){ return MO12[parseInt(p.slice(5),10)-1]; }).join(', ')
     +'. It was saved before this comp plan calculation, and a saved forecast does not change. Save a new forecast to carry these amounts.</div>';
 }
-/** The loaded comp plan behind the forecast months, with the day it was imported. */
+/** The commission policy and comp plan behind the forecast months: the table the Budget Engine shows. */
 function fcCommissionPlanHtml(){
   var inp=fcCommissionInputs(), rows=(inp&&inp.plan_schedule)||[];
   if(!rows.length) return '<div class="hc-banner" style="border-left-color:var(--amber)">No comp plan is loaded. Forecast commissions stay at the forecast GL amount.</div>';
-  var name={new_business:'New business',expansion:'Expansion',renewal:'Renewals'};
-  var team=function(r){ return r.opportunity_type==='renewal'?'Customer Success':'Sales'; };
-  var basis={new_business:'new business ARR',expansion:'expansion ARR',renewal:'ARR renewing that month'};
-  var day=function(d){ return d?String(d).slice(0,10):'not recorded'; };
-  return '<table class="hc-tbl" id="comm-plan" style="margin:6px 0 10px"><thead><tr><th class="line-h">Comp plan</th><th>Team</th><th>Rate</th><th>Applied to</th><th>Expensed</th><th>Starts</th><th>Imported</th></tr></thead><tbody>'
-    +rows.map(function(r){
-      return '<tr><td>'+fcPlAttr(name[r.opportunity_type]||r.plan_id)+'</td><td>'+team(r)+'</td><td>'
-        +(r.base_commission_rate==null?'—':(Number(r.base_commission_rate)*100).toFixed(2)+'%')+'</td><td>'+(basis[r.opportunity_type]||'—')+'</td><td>'
-        +(r.capitalize===false?'that month':'over '+(r.amortization_months||'—')+' months')+'</td><td>'
-        +(r.effective_from||'all open months')+'</td><td>'+day(r.loaded_at)+'</td></tr>';
-    }).join('')+'</tbody></table>';
+  var treat=function(kind){
+    var plan=fcCommissionPlan(kind,FC_P[0]);
+    if(!plan) return 'has no comp plan in '+FC_P[0];
+    return plan.capitalize===false?'expensed when earned':'capitalized, '+(plan.amortization_months||'—')+' months straight-line from the month incurred';
+  };
+  return SMPLCommissionPolicy.tableHtml({
+    cls:'comm-policy', word:'Forecast', inputs:inp, returns:fcCommissionReturns(), periods:FC_P, money:fM,
+    treatNew:treat('new_business'), treatExp:treat('expansion'),
+    renewal:fcCommissionPlan('renewal',FC_P[0])?'expensed when earned':'none',
+    timing:'in the month of booking',
+    tax:'not in the commission rows; payroll tax stays on the forecast GL payroll tax account',
+    renewalBase:'ARR renewing that month (renewal schedule, weighted by renewal probability)',
+  });
 }
 function renderBS(area){
   const res=getResults();
@@ -8479,7 +8492,7 @@ function renderBS(area){
         </div>
         <div class="slide-sub">${(function(){
           var roll=fcForecastCommissionRoll();
-          if(roll&&roll.ready) return 'Closed months are the GL. Forecast months are the comp plan below: past deals keep running off, new deals are spread over the plan, and renewals are expensed that month. These amounts are the commission lines in the GL and the income statement.';
+          if(roll&&roll.ready) return 'Closed months are the GL. Forecast months are the policy and comp plan below, the same ones the budget uses: past deals keep running off, new deals are spread over the plan, and renewals are expensed that month. These amounts are the commission lines in the GL and the income statement.';
           var miss=(roll&&roll.missing&&roll.missing.length)?roll.missing[0]:'the GL commission balance or the comp plan is not loaded';
           return 'Forecast deferred commissions stay blank. '+miss+'.';
         })()}</div>
@@ -8497,7 +8510,8 @@ function renderBS(area){
           {lbl:'Difference',key:'glGap',indent:true},
           {type:'sec',lbl:'ARR the plan applies to'},
           {lbl:'New business ARR',key:'nbArr',indent:true},
-          {lbl:'Expansion ARR',key:'expArr',indent:true},
+          {lbl:'Reactivation ARR that earns commission',key:'reactArr',indent:true},
+          {lbl:'Expansion ARR that earns commission',key:'expArr',indent:true},
           {lbl:'ARR renewing',key:'renArr',indent:true},
           {type:'sec',lbl:'Deferred commissions'},
           {lbl:'Beginning deferred commissions',key:'beginning',indent:true},
