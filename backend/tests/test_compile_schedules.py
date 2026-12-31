@@ -88,6 +88,20 @@ def test_deferred_revenue_is_prior_plus_billings_minus_recognized() -> None:
     assert rolled["beginning"] + rolled["billings"] - rolled["recognized"] == rolled["ending"]
 
 
+def test_deferred_revenue_opens_from_the_balance_sheet() -> None:
+    from app.services.warehouse.compile_schedules import deferred_balance
+
+    def row(period: str, amount: str, group: str = "Deferred Revenue") -> dict:
+        return {"period": period, "statement": "Balance Sheet", "account_group": group, "amount": amount}
+
+    rows = [row("2026-06", "-1000"), row("2026-07", "200"), row("2026-08", "-50"), row("2026-07", "900", "Cash")]
+    assert deferred_balance(rows, "2026-06") == Decimal("1000")
+    opening, books = deferred_balance(rows, "2026-07"), deferred_balance(rows, "2026-08")
+    assert rollup_deferred(opening, Decimal("350"), Decimal("300"))["ending"] - books == 0
+    counted_twice = rollup_deferred(opening, Decimal("700"), Decimal("300"))["ending"]
+    assert counted_twice - books == Decimal("350"), "a billing counted twice shows as a difference to the books"
+
+
 def test_pipeline_waterfall_identity_ties() -> None:
     rolled = rollup_pipeline(
         Decimal("1000"),

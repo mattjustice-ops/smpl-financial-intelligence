@@ -372,11 +372,11 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
 
     recognized = _ledger_revenue(db, org, period)
     billings = _billings(db, org, period)
-    prior_deferred = _prior_deferred(db, org, prior_period(period))
     deferred: dict[str, float] | None = None
     if (billings is not None or recognized is not None) and not _customer_loaded(db, DR_TABLE, org, period):
+        opening_deferred, ledger_deferred = _gl_deferred(db, org, period)
         rolled_dr = rollup_deferred(
-            prior_deferred if prior_deferred is not None else Decimal("0"),
+            opening_deferred,
             billings or Decimal("0"),
             recognized or Decimal("0"),
         )
@@ -391,7 +391,7 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
                 "new_billings": money(rolled_dr["billings"]),
                 "revenue_recognized": money(rolled_dr["recognized"]),
                 "ending_deferred_revenue": money(rolled_dr["ending"]),
-                "waterfall_check": "0.00",
+                "waterfall_check": money(rolled_dr["ending"] - ledger_deferred),
             },
             f"{COMPILED_PREFIX}invoices:{period}",
         ) or wrote
@@ -885,23 +885,28 @@ def _billings(db: Session, org: str, period: str) -> Decimal | None:
     return _dec(found[0])
 
 
-def _prior_deferred(db: Session, org: str, period: str) -> Decimal | None:
-    if not table_exists(db, DR_TABLE):
-        return None
-    found = db.execute(
-        text(
-            """
-            select ending_deferred_revenue
-            from actual_deferred_revenue_waterfall
-            where organization_id = :org and left(cast(period as text), 7) = :period
-            limit 1
-            """
+def deferred_balance(rows: list[dict[str, Any]], period: str) -> Decimal:
+    """Deferred revenue on the balance sheet at the end of ``period``, from GL balance sheet rows."""
+    from app.services.reporting.gl_balance_sheet import classify_bs_line
+
+    return sum(
+        (
+            -_dec(row.get("amount"))
+            for row in rows
+            if str(row.get("period") or "")[:7] <= period and classify_bs_line(row) == "deferred_revenue"
         ),
-        {"org": org, "period": period},
-    ).first()
-    if found is None or found[0] in (None, ""):
-        return None
-    return _dec(found[0])
+        Decimal("0"),
+    )
+
+
+def _gl_deferred(db: Session, org: str, period: str) -> tuple[Decimal, Decimal]:
+    """Opening and ending deferred revenue on the books for one month."""
+    import uuid as _uuid
+
+    from app.services.reporting.gl_balance_sheet import fetch_gl_bs_rows
+
+    rows = fetch_gl_bs_rows(db, _uuid.UUID(str(org)), "Actual")
+    return deferred_balance(rows, prior_period(period)), deferred_balance(rows, period)
 
 
 def _ledger_revenue(db: Session, org: str, period: str) -> Decimal | None:
