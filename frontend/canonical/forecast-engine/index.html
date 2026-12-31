@@ -11334,7 +11334,10 @@ function fcBsLineAmount(bs, key) {
   return null;
 }
 
-/** Balance sheet and cash accounts for the open months. Named statement lines follow this version. Other accounts keep the Forecast GL activity. */
+/**
+ * Balance sheet and cash accounts for the open months. Named statement lines follow this version. Other accounts keep the Forecast GL activity.
+ * The non-cash part of an account (depreciation, lease amortization, stock compensation) stays on its own row, so CapEx is never saved net of depreciation.
+ */
 function fcExportBalanceSheetGl(exportBs) {
   const source = fcForecastGlBookRows().filter(row => String(row.statement || '').toLowerCase().indexOf('balance') >= 0);
   if (!source.length) return [];
@@ -11357,14 +11360,35 @@ function fcExportBalanceSheetGl(exportBs) {
     };
   });
   const activity = {};
+  const nonCash = {};
   source.forEach(row => {
     const period = String(row.period || '').slice(0, 7);
     const key = String(row.account_number || '');
     if (!period || !key) return;
     if (!activity[period]) activity[period] = {};
-    if (!activity[period][key]) activity[period][key] = { amount: 0, notes: row.notes || '', department: row.department || '' };
+    if (!activity[period][key]) activity[period][key] = { amount: 0, notes: '', department: '' };
     activity[period][key].amount += Number(row.amount) || 0;
-    if (row.notes) activity[period][key].notes = row.notes;
+    const tagged = fcGlNorm(row.department) === 'balance sheet activity';
+    if (tagged) {
+      if (!nonCash[period]) nonCash[period] = {};
+      if (!nonCash[period][key]) nonCash[period][key] = { amount: 0, notes: '', department: row.department };
+      nonCash[period][key].amount += Number(row.amount) || 0;
+    }
+    const held = tagged ? nonCash[period][key] : activity[period][key];
+    if (row.notes) held.notes = row.notes;
+    if (!tagged && row.department) held.department = row.department;
+  });
+  // Depreciation on the property account follows this version's depreciation expense.
+  const bookDa = {};
+  fcForecastGlBookRows().forEach(row => {
+    if (String(row.account_number || '') !== '7000') return;
+    const period = String(row.period || '').slice(0, 7);
+    bookDa[period] = (bookDa[period] || 0) + (Number(row.amount) || 0);
+  });
+  Object.keys(nonCash).forEach(period => {
+    const held = nonCash[period]['1500'];
+    const income = typeof getDisplayIS === 'function' ? getDisplayIS(period) : null;
+    if (held && income && income.da != null && bookDa[period] != null) held.amount -= Number(income.da) - bookDa[period];
   });
   const flip = key => {
     const display = fcBsLineAmount(closeBs, key);
@@ -11429,19 +11453,22 @@ function fcExportBalanceSheetGl(exportBs) {
     }
     Object.keys(month).forEach(acct => {
       const info = meta[acct] || {};
-      const amount = month[acct].amount;
-      if (!isFinite(amount) || Math.abs(amount) < 0.005) return;
-      out.push({
-        period,
-        account_number: acct,
-        account_name: info.account_name || acct,
-        statement: 'Balance Sheet',
-        statement_category: info.statement_category || info.account_group || 'Assets',
-        account_group: info.account_group || '',
-        expense_type: info.expense_type || '',
-        department: month[acct].department || '',
-        notes: month[acct].notes || '',
-        amount,
+      const tagged = nonCash[period] && nonCash[period][acct];
+      const cashPart = Object.assign({}, month[acct], { amount: month[acct].amount - (tagged ? tagged.amount : 0) });
+      [cashPart, tagged].forEach(part => {
+        if (!part || !isFinite(part.amount) || Math.abs(part.amount) < 0.005) return;
+        out.push({
+          period,
+          account_number: acct,
+          account_name: info.account_name || acct,
+          statement: 'Balance Sheet',
+          statement_category: info.statement_category || info.account_group || 'Assets',
+          account_group: info.account_group || '',
+          expense_type: info.expense_type || '',
+          department: part.department || '',
+          notes: part.notes || '',
+          amount: part.amount,
+        });
       });
     });
   });
@@ -11523,6 +11550,11 @@ function fcForecastSaveProblems(tables) {
     if (Math.abs(foot) > 1) out.push(month(p) + ' balance sheet is off by ' + money(foot) + '.');
     const cashGap = (Number(bs.cash) || 0) - (Number(cf.ending_cash) || 0);
     if (Math.abs(cashGap) > 1) out.push(month(p) + ' balance sheet cash and cash flow ending cash differ by ' + money(cashGap) + '.');
+    const property = rows.filter(r => r.account_number === '1500' && fcGlNorm(r.department) !== 'balance sheet activity');
+    if (property.length && cf.capital_expenditures != null) {
+      const capexGap = property.reduce((t, r) => t + r.forecast_amount, 0) - Math.abs(Number(cf.capital_expenditures));
+      if (Math.abs(capexGap) > 1) out.push(month(p) + ' CapEx: the property account is ' + money(capexGap) + (capexGap > 0 ? ' above' : ' below') + ' the cash flow statement.');
+    }
     const ledger = rows.reduce((t, r) => t + (r.line_type === 'revenue' ? -r.forecast_amount : r.forecast_amount), 0);
     if (Math.abs(ledger) > 1) out.push(month(p) + ' accounts do not net to zero. They are off by ' + money(ledger) + '.');
   });

@@ -254,6 +254,7 @@ const monthTables = detail => ({
 vm.runInContext(`
 var FC_P = ["2026-10"];
 var MO12 = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+${extract(html, "fcGlNorm")}
 ${extract(html, "fcForecastSaveProblems")}
 ${extract(html, "fcSpreadOver")}
 this.fcForecastSaveProblems = fcForecastSaveProblems;
@@ -267,6 +268,51 @@ check("a blank expense type names its account", blank.length === 1 && blank[0].i
 const spread = [{ amount: 75 }, { amount: 25 }];
 check("a change to a whole line lands on its accounts by size",
   sandbox.fcSpreadOver(spread, 20) && spread[0]._add === 15 && spread[1]._add === 5 && !sandbox.fcSpreadOver([], 20));
+// CapEx and depreciation share the property account. The saved rows keep them apart.
+const bookRow = (account_number, amount, department, statement) => ({
+  period: "2026-10", account_number, account_name: account_number, amount, department: department || "",
+  statement: statement || "Balance Sheet", account_group: "g", expense_type: "e", notes: department ? "depreciation" : "purchase",
+});
+const capexBox = {
+  window: { SMPL_FORECAST_GL_BOOK: {
+    gl_rows: [
+      bookRow("1500", 160), bookRow("1500", -100, "Balance Sheet Activity"), bookRow("1600", -70, "Balance Sheet Activity"),
+      bookRow("1000", -60), bookRow("7000", 100, "G&A", "Income Statement"),
+    ],
+    close_balances: [{ account_number: "1500", amount: 1000 }, { account_number: "1600", amount: 500 }, { account_number: "1000", amount: 900 }],
+  } },
+  da: 100,
+};
+vm.createContext(capexBox);
+vm.runInContext(`
+var FC_P = ["2026-10"];
+function getDisplayIS() { return { da: da }; }
+${["fcGlNorm", "fcForecastGlBookRows", "fcCloseGlBalances", "fcBsLineAmount", "fcExportBalanceSheetGl"].map(n => extract(html, n)).join("\n")}
+this.fcExportBalanceSheetGl = fcExportBalanceSheetGl;
+`, capexBox);
+const saved = ppe => capexBox.fcExportBalanceSheetGl({ "2026-10": { ppe, other_assets: 430, cash: 840 } });
+const part = (rows, acct, tagged) => rows.filter(r => r.account_number === acct && (r.department === "Balance Sheet Activity") === tagged).reduce((t, r) => t + r.amount, 0);
+const asLoaded = saved(1065);
+check("CapEx is saved before depreciation, and depreciation keeps its own row",
+  part(asLoaded, "1500", false) === 165 && part(asLoaded, "1500", true) === -100 &&
+  asLoaded.filter(r => r.account_number === "1500").length === 2);
+check("an account that is only non-cash has one tagged row",
+  part(asLoaded, "1600", true) === -70 && asLoaded.filter(r => r.account_number === "1600").length === 1);
+capexBox.da = 120;
+const moreDa = saved(1045);
+check("the depreciation row follows this version's depreciation expense",
+  part(moreDa, "1500", false) === 165 && part(moreDa, "1500", true) === -120);
+const property = amount => monthTables(monthDetail.concat([
+  { ...monthDetail[3], account_number: "1500", forecast_amount: amount },
+  { ...monthDetail[3], account_number: "2000", forecast_amount: -amount },
+]));
+const withCapex = (amount, capex) => {
+  const tables = property(amount);
+  tables.forecast_cash_flow_statement[0].capital_expenditures = capex;
+  return sandbox.fcForecastSaveProblems(tables);
+};
+check("a save stops when the property account and the cash flow statement disagree on CapEx",
+  withCapex(165, -165).length === 0 && withCapex(65, -165).some(t => t.includes("Oct 2026 CapEx: the property account is $100 below")));
 check("showing a draft reads that version's saved levers",
   html.includes("packet.levers"));
 const exportRoute = readFileSync(path.join(root, "../backend/app/api/forecast_version_routes.py"), "utf8");
