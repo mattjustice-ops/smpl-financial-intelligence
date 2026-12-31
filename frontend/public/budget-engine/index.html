@@ -496,7 +496,7 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
 <script src="/shared/smpl-workforce-groups.js?v=2"></script>
-<script src="/shared/smpl-commission-policy.js?v=1"></script>
+<script src="/shared/smpl-commission-policy.js?v=2"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script>
 (function(){
@@ -7600,6 +7600,20 @@ function renderBS() {
   return html;
 }
 
+/** One budget month in the shared table's rows, Sales and Customer Success apart. */
+function commissionRowValues(x) {
+  const sales = o => o.nb + o.exp;
+  return {
+    earnedNb: x.earned.nb, earnedExp: x.earned.exp, earnedReact: x.earned.react || 0,
+    earnedSales: sales(x.earned), earnedCs: x.earned.ren, earnedTot: x.earnedTot,
+    paidSales: sales(x.paid), paidCs: x.paid.ren, paidTax: x.tax, payouts: x.payouts,
+    dcBeg: x.dcBeg, capitalized: x.capitalized, amortPast: -x.amortOpen, amortNew: -x.amortPlan,
+    dcEnd: x.dcEnd, dcCurrent: x.dcCurrent, dcNoncurrent: x.dcNoncurrent,
+    amort: x.amort, expensedNew: x.expensedNewExp, expSales: x.expNewExp, expCs: x.expRen,
+    expTax: x.taxExpensed, expense: x.expense, accruedEnd: x.accruedEnd,
+  };
+}
+
 /** Deferred commissions roll-forward, payouts and the read-only policy behind them. */
 function renderCommissionRollforward(comm) {
   const pol = comm.policy;
@@ -7658,51 +7672,20 @@ function renderCommissionRollforward(comm) {
     renewalBase: `renewing ARR = beginning ARR × ${comm.renShare ? pct(comm.renShare.share) : '—'} (renewal schedule ÷ beginning ARR${comm.renShare ? ', ' + comm.renShare.months[0] + ' to ' + comm.renShare.months[comm.renShare.months.length - 1] : ''})`,
   })}</div></div>`;
 
-  const rfRows = [
-    { type: 'sec', label: 'Commissions earned (planned bookings × rate)' },
-    { label: 'New business', get: p => m[p].earned.nb, indent: true },
-    { label: 'Expansion', get: p => m[p].earned.exp, indent: true },
-    { label: `of which reactivation (in ${ret && ret.reactRate === 'expansion' ? 'expansion' : 'new business'})`, get: p => m[p].earned.react || 0, indent: true },
-    { label: 'Renewal', get: p => m[p].earned.ren, indent: true },
-    { label: 'Total earned', get: p => m[p].earnedTot, sub: true },
-    { type: 'sec', label: 'Cash payouts' },
-    { label: 'Commissions paid', get: p => m[p].paidTot, indent: true },
-    { label: 'Payroll tax on commissions', get: p => m[p].tax, indent: true },
-    { label: 'Total payouts (cash)', get: p => m[p].payouts, sub: true },
-    { type: 'sec', label: 'Deferred commissions roll-forward' },
-    { label: 'Beginning balance', get: p => m[p].dcBeg, indent: true, bal: true },
-    { label: '+ Capitalized', get: p => m[p].capitalized, indent: true },
-    { label: '− Amortization of the Dec opening balance (past deals)', get: p => -m[p].amortOpen, indent: true },
-    { label: `− Amortization of ${BUDGET_YEAR} cohorts`, get: p => -m[p].amortPlan, indent: true },
-    { label: 'Ending balance', get: p => m[p].dcEnd, sub: true, bal: true },
-    { label: 'Current portion (next 12 months of amortization)', get: p => m[p].dcCurrent, indent: true, bal: true },
-    { label: 'Noncurrent portion', get: p => m[p].dcNoncurrent, indent: true, bal: true },
-    { type: 'sec', label: 'P&L expense' },
-    { label: 'Amortization', get: p => m[p].amort, indent: true },
-    { label: 'New & expansion expensed', get: p => m[p].expensedNewExp, indent: true },
-    { label: 'Renewal commissions expensed', get: p => m[p].expRen, indent: true },
-    { label: 'Payroll tax expensed', get: p => m[p].taxExpensed, indent: true },
-    { label: 'Total commission expense', get: p => m[p].expense, sub: true },
-    { type: 'sec', label: 'Accrued commissions (earned, not yet paid)' },
-    { label: 'Ending balance', get: p => m[p].accruedEnd, indent: true, bal: true },
-  ];
+  const rfRows = SMPLCommissionPolicy.rollRows(ret);
+  const cells = Object.fromEntries(BUD_P.map(p => [p, commissionRowValues(m[p])]));
   html += `<div class="tbl-clip full sheet"><div class="tbl-scroll"><table class="bud-tbl in-clip"><thead><tr><th></th>${BUD_P.map(p => `<th class="bud-h">${p}</th>`).join('')}<th>FY</th><th></th></tr></thead><tbody>`;
   for (const r of rfRows) {
     if (r.type === 'sec') { html += `<tr class="sec"><td colspan="${colSpan}">${r.label}</td></tr>`; continue; }
     const cls = [r.indent ? 'is-indent' : '', r.sub ? 'is-sub' : ''].filter(Boolean).join(' ');
     html += `<tr${cls ? ` class="${cls}"` : ''}><td>${r.label}</td>`;
-    for (const p of BUD_P) html += `<td class="bud-c">${fmtM(r.get(p))}</td>`;
-    const fyVal = r.bal ? (r.label === 'Beginning balance' ? r.get(BUD_P[0]) : r.get(BUD_P[11])) : BUD_P.reduce((s, p) => s + r.get(p), 0);
+    for (const p of BUD_P) html += `<td class="bud-c">${fmtM(cells[p][r.key])}</td>`;
+    const fyVal = r.bal ? cells[BUD_P[r.bal === 'first' ? 0 : 11]][r.key] : BUD_P.reduce((s, p) => s + cells[p][r.key], 0);
     html += `<td class="fy-c">${fmtM(fyVal)}</td><td></td></tr>`;
   }
   html += '</tbody></table></div></div>';
 
-  html += `<div class="tbl-clip"><div class="tbl-round"><table class="bud-tbl in-clip" style="max-width:980px"><tbody><tr class="sec"><td colspan="3">Checks</td></tr>`;
-  for (const c of checks) {
-    const mark = c.ok ? '<span style="color:var(--teal)">✓ pass</span>' : c.review ? '<span style="color:var(--amber)">review</span>' : '<span style="color:var(--amber)">⚠ fail</span>';
-    html += `<tr><td>${c.label}</td><td>${mark}</td><td>${c.detail || ''}</td></tr>`;
-  }
-  html += '</tbody></table></div></div>';
+  html += `<div class="tbl-clip"><div class="tbl-round" style="max-width:980px">${SMPLCommissionPolicy.checksHtml('bud-tbl in-clip', checks)}</div></div>`;
   return html;
 }
 
