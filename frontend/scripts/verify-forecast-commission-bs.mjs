@@ -88,14 +88,19 @@ const september = sandbox.fcCommissionStmtRow("2026-09");
 const october = sandbox.fcCommissionStmtRow("2026-10");
 const july = sandbox.fcCommissionStmtRow("2026-07");
 check("September ending deferred commissions equal the balance sheet",
-  september && Math.abs(september.ending - (1594525.75 + 3508799.33)) < 0.02);
+  september && Math.abs(september.dcEnd - (1594525.75 + 3508799.33)) < 0.02);
 check("September paid equals expense plus the increase in deferred commissions",
-  september && Math.abs(september.tie) < 0.02);
+  september && september.cashGap === 0);
 check("October stays blank until the engine roll opens on the close",
   october
-  && october.paid == null
-  && october.expensed == null
-  && october.ending != null);
+  && october.payouts == null
+  && october.expense == null
+  && october.dcEnd != null);
+sandbox.fcStatementCommissions = () => ({ sales: 190559.25, cs: 129346.41 });
+const split = sandbox.fcCommissionStmtRow("2026-09");
+check("a closed month splits Sales and Customer Success from the GL and foots",
+  Math.abs(split.paidSales + split.paidCs - split.payouts) < 0.02 && split.dcGap === 0 && split.glGap === 0
+  && Math.abs(split.capitalized - 221551.28) < 0.02 && split.earnedNb === undefined);
 check("a month with no statement commissions stays blank", july == null);
 
 // Forecast commissions follow the loaded comp plan, by team, into the accounts the statements use.
@@ -126,6 +131,10 @@ check("Sales is past deals plus this forecast's deals at the plan rate",
 check("Customer Success is the renewal rate on the ARR renewing that month", near(roll.months["2026-10"].cs, 2600) && near(roll.months["2026-11"].cs, 5200));
 check("paid equals expense plus the increase in deferred commissions",
   Object.values(roll.months).every(m => near(m.paid - m.expense - (m.ending - m.beginning), 0)));
+const first = roll.months["2026-10"];
+check("earned is split by deal type and team, and past and new deals make the amortization",
+  near(first.earnedNb, 60000) && near(first.earnedExp, 6000) && near(first.earnedReact, 0) && near(first.earnedCs, 2600)
+  && near(first.past + first.fresh, first.amort) && near(first.earnedNb + first.earnedExp + first.earnedCs, first.paid));
 const detail = engine.fcWithPlanCommissions("2026-10", book["2026-10"]);
 check("the commission accounts carry the plan and no other account moves",
   near(detail["sm|Sales|Sales Commissions"], 2100) && near(detail["sm|Customer Success|Sales Commissions"], 2600) && detail["sm|Sales|Travel"] === 70);
@@ -155,7 +164,7 @@ const answered = {
 roll = rerun(answered);
 check("reactivation and expansion earn commission on the share onboarding says",
   near(roll.months["2026-10"].capitalized, (600000 + 200000 * 0.12) * 0.1 + 100000 * 0.95 * 0.06)
-  && near(roll.months["2026-10"].reactArr, 24000) && near(roll.months["2026-10"].expArr, 95000) && near(roll.months["2026-10"].nbArr, 600000));
+  && near(roll.months["2026-10"].earnedReact, 2400) && near(roll.months["2026-10"].reactArr, 24000) && near(roll.months["2026-10"].expArr, 95000) && near(roll.months["2026-10"].nbArr, 600000));
 const table = engine.fcCommissionPlanHtml();
 check("the balance sheet shows the budget's policy table",
   ["7.14", "7.15 / 7.16", "7.17", "7.18", "7.19", "7.20", "7.21 / 7.22", "7.23", "7.24", "History behind the shares"].every(q => table.includes(q))
@@ -164,9 +173,14 @@ check("the comp plan rates and import day are on the table", table.includes("imp
 engine.arr = { ...engine.arr, arr_react: null };
 roll = rerun(answered);
 check("missing reactivation ARR is named", !roll.ready && /reactivation ARR is not loaded for 2026-10/.test(roll.missing[0]));
+const keys = engine.SMPLCommissionPolicy.rollRows(null).filter(r => r.key).map(r => r.key);
+const fills = (source, name) => keys.filter(k => !new RegExp(`\\b${k}\\b`).test(extract(source, name)));
 const budget = readFileSync(path.join(root, "public/budget-engine/index.html"), "utf8");
+check("the budget fills every row of the table", fills(budget, "commissionRowValues").length === 0);
+// Payroll tax on commissions stays on the forecast GL payroll tax account, so those two rows are blank here.
+check("the forecast fills every row but payroll tax", fills(html, "fcCommissionStmtRow").join() === "paidTax,expTax");
 check("both engines read the one definition file",
-  [html, budget].every(s => s.includes("/shared/smpl-commission-policy.js") && s.includes("SMPLCommissionPolicy.returnsPolicy(") && s.includes("SMPLCommissionPolicy.tableHtml(") && !/function returnsPolicy\(/.test(s)));
+  [html, budget].every(s => s.includes("/shared/smpl-commission-policy.js") && s.includes("SMPLCommissionPolicy.returnsPolicy(") && s.includes("SMPLCommissionPolicy.tableHtml(") && s.includes("SMPLCommissionPolicy.rollRows(") && s.includes("SMPLCommissionPolicy.checksHtml(") && !/function returnsPolicy\(/.test(s)));
 check("the comp plan loads before the forecast is drawn and before a save",
   html.includes("Promise.all([loadForecastGlBook(), loadForecastCommissionInputs()])") && html.includes("The comp plan did not load, so nothing was saved."));
 

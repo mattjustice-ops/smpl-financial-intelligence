@@ -35,7 +35,7 @@ function fn(name) {
 const shared = fs.readFileSync(path.join(root, 'public/shared/smpl-commission-policy.js'), 'utf8');
 const code = ['const window = globalThis;', shared, 'const SMPLCommissionPolicy = window.SMPLCommissionPolicy;',
   ...['commissionPolicy', 'commissionPlanAt', 'commissionRateAt', 'renewalShareOfBop', 'tiesWithinACent',
-    'computeCommissionPlan', 'buildBudgetCommissionRows'].map(fn)].join('\n').replace('const SMPLCommissionPolicy = window.SMPLCommissionPolicy;', '');
+    'computeCommissionPlan', 'commissionRowValues', 'buildBudgetCommissionRows'].map(fn)].join('\n').replace('const SMPLCommissionPolicy = window.SMPLCommissionPolicy;', '');
 
 const plan = (kind, rate, from = null, extra = {}) => ({
   plan_id: `PLAN-${kind}`, opportunity_type: kind, base_commission_rate: rate, effective_from: from,
@@ -66,7 +66,7 @@ function run(over = {}) {
     function getHistRow(p) { return { '2026-11': { bop: 1000 }, '2026-12': { bop: 1000 } }[p] || null; }
     function computeBudgetArr() { return Object.fromEntries(BUD_P.map(p => [p, { nb: 1000, exp: 500, react: 0, bop: 10000 }])); }
     ${code}
-    this.plan = computeCommissionPlan(); this.rows = buildBudgetCommissionRows('v', 'o', '2026-12');`, ctx);
+    this.plan = computeCommissionPlan(); this.row = commissionRowValues(this.plan.months['2027-01']); this.rows = buildBudgetCommissionRows('v', 'o', '2026-12');`, ctx);
   return ctx;
 }
 
@@ -78,6 +78,9 @@ console.log('rates are the comp plan');
   check('renewals are the renewal schedule share of beginning ARR at the plan rate', near(m.earned.ren, 10000 * 0.07 * 0.0026), String(m.earned.ren));
   check('no warnings', c.policy.warnings.length === 0, c.policy.warnings.join(' | '));
   check('the opening runs off and ties to the balance sheet', near(m.amortOpen, 20) && near(c.tie.diff, 0));
+  const { row: r } = run();
+  check('Sales and Customer Success add to earned, paid and expense', near(r.earnedSales + r.earnedCs, r.earnedTot)
+    && near(r.paidSales + r.paidCs + r.paidTax, r.payouts) && near(r.expSales + r.expCs + r.expTax, r.expense) && near(r.earnedCs, m.earned.ren));
   check('deferred commissions roll', near(m.dcEnd, 1200 + 130 - 20 - 130 / 60), String(m.dcEnd));
 }
 {

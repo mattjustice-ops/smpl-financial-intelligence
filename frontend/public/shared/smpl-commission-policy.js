@@ -1,6 +1,6 @@
 /**
  * Commission definitions, in one place for the Budget and Forecast engines: which ARR earns commission (onboarding
- * 7.21–7.24), the comp plan in force each month, and the read-only policy table both pages show.
+ * 7.21–7.24), the comp plan in force each month, and the policy table, roll-forward rows and checks both pages show.
  */
 (function (global) {
   'use strict';
@@ -156,5 +156,50 @@
   </tbody></table>`;
   }
 
-  global.SMPLCommissionPolicy = { returnsPolicy, planAt, tableHtml };
+  /**
+   * The rows of the deferred commissions table, the same in both engines, Sales and Customer Success apart.
+   * Each page fills the keys for its months. ``bal`` is a balance ("first" shows the year's first month).
+   */
+  function rollRows(ret) {
+    return [
+      { type: 'sec', label: 'Commissions earned (bookings × rate)' },
+      { key: 'earnedNb', label: 'New business', indent: true },
+      { key: 'earnedExp', label: 'Expansion', indent: true },
+      { key: 'earnedReact', label: `of which reactivation (in ${ret && ret.reactRate === 'expansion' ? 'expansion' : 'new business'})`, indent: true },
+      { key: 'earnedSales', label: 'Sales', sub: true },
+      { key: 'earnedCs', label: 'Customer Success: renewals', sub: true },
+      { key: 'earnedTot', label: 'Total earned', sub: true },
+      { type: 'sec', label: 'Cash payouts' },
+      { key: 'paidSales', label: 'Sales commissions paid', indent: true },
+      { key: 'paidCs', label: 'Customer Success commissions paid', indent: true },
+      { key: 'paidTax', label: 'Payroll tax on commissions', indent: true },
+      { key: 'payouts', label: 'Total payouts (cash)', sub: true },
+      { type: 'sec', label: 'Deferred commissions roll-forward (Sales)' },
+      { key: 'dcBeg', label: 'Beginning balance', indent: true, bal: 'first' },
+      { key: 'capitalized', label: '+ Capitalized', indent: true },
+      { key: 'amortPast', label: '− Amortization of past deals', indent: true },
+      { key: 'amortNew', label: '− Amortization of new deals', indent: true },
+      { key: 'dcEnd', label: 'Ending balance', sub: true, bal: 'last' },
+      { key: 'dcCurrent', label: 'Current portion (next 12 months of amortization)', indent: true, bal: 'last' },
+      { key: 'dcNoncurrent', label: 'Noncurrent portion', indent: true, bal: 'last' },
+      { type: 'sec', label: 'P&L expense' },
+      { key: 'amort', label: 'Amortization', indent: true },
+      { key: 'expensedNew', label: 'New & expansion expensed', indent: true },
+      { key: 'expSales', label: 'Sales', sub: true },
+      { key: 'expCs', label: 'Customer Success: renewals expensed', sub: true },
+      { key: 'expTax', label: 'Payroll tax expensed', indent: true },
+      { key: 'expense', label: 'Total commission expense', sub: true },
+      { type: 'sec', label: 'Accrued commissions (earned, not yet paid)' },
+      { key: 'accruedEnd', label: 'Ending balance', indent: true, bal: 'last' },
+    ];
+  }
+
+  function checksHtml(cls, checks) {
+    return `<table class="${cls}"><tbody><tr class="sec"><td colspan="3">Checks</td></tr>` + checks.map(c => {
+      const mark = c.ok ? '<span style="color:var(--teal)">✓ pass</span>' : c.review ? '<span style="color:var(--amber)">review</span>' : '<span style="color:var(--amber)">⚠ fail</span>';
+      return `<tr><td>${c.label}</td><td>${mark}</td><td>${c.detail || ''}</td></tr>`;
+    }).join('') + '</tbody></table>';
+  }
+
+  global.SMPLCommissionPolicy = { returnsPolicy, planAt, tableHtml, rollRows, checksHtml };
 })(window);
