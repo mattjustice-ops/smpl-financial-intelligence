@@ -80,7 +80,7 @@ check('department lines come from GL expense types', /function plGlSectionLines\
 check('G&A split by run-rate GL wages', /function plGaSections\(/.test(be) && /PL_GL_WAGES_TYPE/.test(be));
 check('stock comp scales with planned heads', /from === 'gl_sbc'/.test(be) && /HC_BOP_LOCK\[sec\.hcKey\]/.test(be));
 check('cost of revenue rate from the prior year', /priorYearPctRev\('is', 'cogs'\)/.test(be));
-check('capex rate from the prior year', /priorYearPctRev\('cfs', 'capex'\)/.test(be));
+check('capex rate from the last 12 closed months of GL', /: trailingCapex\(\)\.pct,/.test(be) && /api\.trailingCapex\(CLOSE_MONTH\)/.test(be) && !/priorYearPctRev\('cfs'/.test(be));
 check('D&A and interest at the prior-year run-rate', /priorYearIsRunRate\('da'\)/.test(be) && /priorYearIsRunRate\('interest'\)/.test(be));
 check('prepaids from loaded balance sheets', /getLoadedStatementRow\(p, 'bs'/.test(be));
 check('cash add-back uses planned stock comp', /const sbc = r\.sbc \|\| 0;/.test(be));
