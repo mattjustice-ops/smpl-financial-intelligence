@@ -408,6 +408,30 @@ check(
   else sandbox.REV_ACT = savedRev;
 }
 
+// Deferred revenue: opens on the prior ending, foots, and ends on the balance sheet.
+{
+  const savedPayload = sandbox.SMPL_OUTLOOK_PAYLOAD;
+  const month = (beginning, billings, recognized, ending) => ({ beginning, billings, recognized, ending });
+  const run = (book, books) => {
+    sandbox.SMPL_OUTLOOK_PAYLOAD = {
+      ...savedPayload,
+      SRC: { actuals: { "2026-05": { deferred_rev: books[0] }, "2026-06": { deferred_rev: books[1] } } },
+      TS_DATA: { Actual: {}, Forecast: {} },
+      DEFERRED_REVENUE: book,
+    };
+    return (P.runTieOut().failures || []).filter((f) => /\[A[789]\]/.test(f));
+  };
+  const good = { "2026-05": month(100, 50, 30, 120), "2026-06": month(120, 60, 40, 140), "2026-07": month(0, 0, 0, 999) };
+  check("deferred revenue that rolls passes", run(good, [120, 140]).length === 0, run(good, [120, 140]).join(" | "));
+  const gap = run({ ...good, "2026-06": month(130, 60, 40, 150) }, [120, 150]);
+  check("deferred revenue that does not carry forward fails", gap.length === 1 && gap[0].includes("[A7]"), gap.join(" | "));
+  const twice = run({ ...good, "2026-06": month(120, 120, 40, 200) }, [120, 140]);
+  check("billings counted twice fail against the balance sheet", twice.length === 1 && twice[0].includes("[A9]"), twice.join(" | "));
+  const foot = run({ ...good, "2026-06": month(120, 70, 40, 140) }, [120, 140]);
+  check("a schedule that does not add up fails", foot.length === 1 && foot[0].includes("[A8]"), foot.join(" | "));
+  sandbox.SMPL_OUTLOOK_PAYLOAD = savedPayload;
+}
+
 // Divergence > $1 on actuals → fail scoring
 sandbox.SMPL_OUTLOOK_PAYLOAD.SRC.actuals["2026-06"].revenue = 1050;
 const fail = P.runTieOut();

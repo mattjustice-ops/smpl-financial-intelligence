@@ -622,6 +622,33 @@
       }
     }
 
+    // A7–A9: the deferred revenue schedule rolls, foots, and ends on the balance sheet.
+    var deferredBook = (payload && payload.DEFERRED_REVENUE) || {};
+    var deferredMonths = Object.keys(deferredBook)
+      .filter(function (p) {
+        return deferredBook[p] && (!closeMo || p <= closeMo);
+      })
+      .sort();
+    deferredMonths.forEach(function (p, di) {
+      var dr = deferredBook[p];
+      var drBegin = num(dr.beginning);
+      var drEnd = num(dr.ending);
+      var prior = di > 0 ? deferredBook[deferredMonths[di - 1]] : null;
+      if (prior) {
+        checksRun.push("A7");
+        chk("A7", p, "deferred revenue opens on the prior ending", num(prior.ending), drBegin, fails, tol);
+      }
+      checksRun.push("A8");
+      chk("A8", p, "deferred revenue beginning+billings-revenue", drBegin + num(dr.billings) - num(dr.recognized), drEnd, fails, tol);
+      var bsRow = (actual.bs && actual.bs[p]) || (srcActuals && srcActuals[p]) || {};
+      var books = num(bsRow.deferred_rev);
+      if (books != null) {
+        checksRun.push("A9");
+        chk("A9", p, "deferred revenue ending == balance sheet", books, drEnd, fails, tol);
+      }
+    });
+    if (!deferredMonths.length) skipped.push("A7–A9: no deferred revenue schedule");
+
     // ── Rule B: Cash ───────────────────────────────────────────────────
     var cashPeriods = periodList.slice();
     if (actual.cfs) {
