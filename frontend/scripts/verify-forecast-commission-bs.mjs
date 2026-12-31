@@ -106,7 +106,7 @@ check("a month with no statement commissions stays blank", july == null);
 
 // Forecast commissions follow the loaded comp plan, by team, into the accounts the statements use.
 const near = (a, b) => Math.abs(a - b) < 0.01;
-const plan = (type, rate, over = {}) => ({ plan_id: type, opportunity_type: type, base_commission_rate: rate, amortization_months: 60, capitalize: true, effective_from: null, ...over });
+const plan = (type, rate, over = {}) => ({ plan_id: type, opportunity_type: type, base_commission_rate: rate, amortization_months: 60, capitalize: true, payout_lag_months: 0, capitalize_payroll_taxes: false, effective_from: null, ...over });
 const inputs = {
   opening: { complete: true, runoff: [{ period: "2026-10", amortization: 1000 }, { period: "2026-11", amortization: 900 }] },
   plan_schedule: [plan("new_business", 0.1), plan("expansion", 0.06), plan("renewal", 0.0026, { capitalize: false, amortization_months: 0 })],
@@ -125,18 +125,18 @@ const engine = {
 };
 vm.createContext(engine);
 vm.runInContext("var window = globalThis;" + readFileSync(path.join(root, "public/shared/smpl-commission-policy.js"), "utf8"), engine);
-vm.runInContext(["fcPlSplitKey", "fcCommissionPlan", "fcCommissionReturns", "fcForecastCommissionRoll", "fcCommissionPlanHtml", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta", "fcApplyCommissionCFS", "fcGlNorm", "fcClassifyBsLine", "fcCommissionTax", "fcLedgerCommissionPaid", "fcCommissionTaxDelta"].map(n => extract(html, n)).join("\n"), engine);
+vm.runInContext(["fcPlSplitKey", "fcCommissionReturns", "fcForecastCommissionRoll", "fcIsAccruedCommission", "fcCloseAccruedCommissions", "fcLedgerCapitalizedTax", "fcLedgerCommissionAccrued", "fcCommissionAccruedDelta", "fcCommissionPlanHtml", "fcCommissionAccounts", "fcWithPlanCommissions", "fcCommissionExpenseDelta", "fcApplyCommissionCFS", "fcGlNorm", "fcClassifyBsLine", "fcCommissionTax", "fcLedgerCommissionPaid", "fcCommissionTaxDelta"].map(n => extract(html, n)).join("\n") + "\nvar FC_CAPITALIZED_TAX = " + html.match(/var FC_CAPITALIZED_TAX=('[^']+')/)[1] + ";", engine);
 const rerun = (change) => { engine.inputs = { ...inputs, ...change }; engine._fcCommissionRoll = null; return engine.fcForecastCommissionRoll(); };
 let roll = rerun({});
 check("Sales is past deals plus this forecast's deals at the plan rate",
-  near(roll.months["2026-10"].sales, 1000 + 66000 / 60) && near(roll.months["2026-11"].sales, 900 + 2 * 66000 / 60));
-check("Customer Success is the renewal rate on the ARR renewing that month", near(roll.months["2026-10"].cs, 2600) && near(roll.months["2026-11"].cs, 5200));
+  near(roll.months["2026-10"].expNewExp, 1000 + 66000 / 60) && near(roll.months["2026-11"].expNewExp, 900 + 2 * 66000 / 60));
+check("Customer Success is the renewal rate on the ARR renewing that month", near(roll.months["2026-10"].expRen, 2600) && near(roll.months["2026-11"].expRen, 5200));
 check("paid equals expense plus the increase in deferred commissions",
-  Object.values(roll.months).every(m => near(m.paid - m.expense - (m.ending - m.beginning), 0)));
+  Object.values(roll.months).every(m => near(m.payouts - m.expense - (m.dcEnd - m.dcBeg), 0)));
 const first = roll.months["2026-10"];
 check("earned is split by deal type and team, and past and new deals make the amortization",
-  near(first.earnedNb, 60000) && near(first.earnedExp, 6000) && near(first.earnedReact, 0) && near(first.earnedCs, 2600)
-  && near(first.past + first.fresh, first.amort) && near(first.earnedNb + first.earnedExp + first.earnedCs, first.paid));
+  near(first.earned.nb, 60000) && near(first.earned.exp, 6000) && near(first.earned.react, 0) && near(first.earned.ren, 2600)
+  && near(first.amortOpen + first.amortPlan, first.amort) && near(first.earnedTot, first.payouts));
 const detail = engine.fcWithPlanCommissions("2026-10", book["2026-10"]);
 check("the commission accounts carry the plan and no other account moves",
   near(detail["sm|Sales|Sales Commissions"], 2100) && near(detail["sm|Customer Success|Sales Commissions"], 2600) && detail["sm|Sales|Travel"] === 70);
@@ -145,9 +145,9 @@ check("a team with no commission account in the ledger still gets its amount",
 check("the statements move by the same amount as the accounts", near(engine.fcCommissionExpenseDelta("2026-10"), 2100 + 2600 - 3100));
 // Run the cash flow itself: a field missing from the commission months reads as no cash, not as an error.
 const flow = engine.fcApplyCommissionCFS("2026-10", { beg_cash: 1000000, ni: 500, chg_dc: -300, cfo: 200, net_change: 200, end_cash: 1000200 });
-const dNi = -(2100 + 2600 - 3100), dDc = (first.beginning - first.ending) + 300;
+const dNi = -(2100 + 2600 - 3100), dDc = (first.dcBeg - first.dcEnd) + 300;
 check("the cash flow carries the change in deferred commissions and cash still foots",
-  Object.values(flow).every(v => typeof v !== "number" || Number.isFinite(v)) && near(flow.chg_dc, first.beginning - first.ending)
+  Object.values(flow).every(v => typeof v !== "number" || Number.isFinite(v)) && near(flow.chg_dc, first.dcBeg - first.dcEnd)
   && near(flow.ni, 500 + dNi) && near(flow.cfo, 200 + dNi + dDc) && near(flow.end_cash, 1000200 + dNi + dDc) && near(flow.end_cash - flow.beg_cash, flow.net_change));
 // Payroll tax on commissions: the policy rate on what this forecast pays, in the Sales payroll tax account.
 engine.SMPL_FORECAST_GL_BOOK = { gl_rows: [
@@ -160,22 +160,22 @@ engine.rates = { taxRate: 0.08, loaded: { taxRate: 0.08 } };
 const ledgerTax = 0.08 * (3100 + 1900);
 const taxed = engine.fcWithPlanCommissions("2026-10", { ...book["2026-10"], "sm|Sales|Payroll Taxes": 1000 + ledgerTax, "sm|Customer Success|Payroll Taxes": 300 });
 check("Sales payroll taxes carry the rate on the commissions this forecast pays, not the ledger's",
-  near(taxed["sm|Sales|Payroll Taxes"], 1000 + 0.08 * first.paid) && taxed["sm|Customer Success|Payroll Taxes"] === 300 && near(engine.fcCommissionTax("2026-10", 0.08), 0.08 * first.paid));
+  near(taxed["sm|Sales|Payroll Taxes"], 1000 + 0.08 * first.payouts) && taxed["sm|Customer Success|Payroll Taxes"] === 300 && near(engine.fcCommissionTax("2026-10", 0.08), 0.08 * first.payouts));
 check("the statements move by the commission and its payroll tax",
-  near(engine.fcCommissionExpenseDelta("2026-10"), 2100 + 2600 - 3100 + 0.08 * first.paid - ledgerTax));
+  near(engine.fcCommissionExpenseDelta("2026-10"), 2100 + 2600 - 3100 + 0.08 * first.payouts - ledgerTax));
 engine.rates = { taxRate: 0.09, loaded: { taxRate: 0.08 } };
-check("a rate typed on Headcount is not counted twice", near(engine.fcCommissionTaxDelta("2026-10"), 0.08 * first.paid - ledgerTax));
+check("a rate typed on Headcount is not counted twice", near(engine.fcCommissionTaxDelta("2026-10"), 0.08 * first.payouts - ledgerTax));
 engine.rates = { taxRate: null, loaded: { taxRate: null } };
 check("no payroll tax rate moves nothing", engine.fcCommissionTaxDelta("2026-10") === 0 && engine.fcCommissionTax("2026-10", null) === null);
-const readers = ["fcApplyCommissionCFS", "fcApplyCommissionBS", "fcApplyCommissionIS", "fcCommissionExpenseDelta", "fcWithPlanCommissions", "fcCommissionStmtRow"];
-const read = readers.flatMap(n => [...extract(html, n).matchAll(/\bmonth\.([A-Za-z]+)/g)].map(m => m[1]));
+const readers = ["fcCommissionTax", "fcCommissionAccruedDelta", "fcApplyCommissionCFS", "fcApplyCommissionBS", "fcApplyCommissionIS", "fcCommissionExpenseDelta", "fcWithPlanCommissions", "fcCommissionStmtRow"];
+const read = readers.flatMap(n => [...extract(html, n).matchAll(/\bmonth\.([A-Za-z_]+)/g)].map(m => m[1]));
 check("every commission month field the statements read exists", read.length > 10 && read.every(k => Number.isFinite(first[k])));
 roll = rerun({ plan_schedule: [...inputs.plan_schedule, plan("new_business", 0.12, { effective_from: "2026-11" })] });
 check("new terms apply from their start month",
   near(roll.months["2026-10"].capitalized, 66000) && near(roll.months["2026-11"].capitalized, 78000));
 roll = rerun({ plan_schedule: inputs.plan_schedule.map(r => ({ ...r, effective_from: "2026-11" })) });
 check("a month no plan covers is named and the ledger amount stands",
-  !roll.ready && /no new business commission plan covers 2026-10/.test(roll.missing[0])
+  !roll.ready && /No new business commission plan covers 2026-10/.test(roll.missing[0])
   && engine.fcWithPlanCommissions("2026-10", book["2026-10"]) === book["2026-10"] && engine.fcCommissionExpenseDelta("2026-10") === 0);
 roll = rerun({ renewals: { "2026-10": { weighted: 1000000 } } });
 check("missing renewing ARR is named, not estimated", !roll.ready && /renewing ARR is not loaded for 2026-11/.test(roll.missing[0]));
@@ -193,20 +193,60 @@ const answered = {
 roll = rerun(answered);
 check("reactivation and expansion earn commission on the share onboarding says",
   near(roll.months["2026-10"].capitalized, (600000 + 200000 * 0.12) * 0.1 + 100000 * 0.95 * 0.06)
-  && near(roll.months["2026-10"].earnedReact, 2400) && near(roll.months["2026-10"].reactArr, 24000) && near(roll.months["2026-10"].expArr, 95000) && near(roll.months["2026-10"].nbArr, 600000));
+  && near(roll.months["2026-10"].earned.react, 2400) && near(roll.months["2026-10"].earned.reactBase, 24000) && near(roll.months["2026-10"].earned.expBase, 95000) && near(roll.months["2026-10"].earned.nbBase, 624000));
 const table = engine.fcCommissionPlanHtml();
 check("the balance sheet shows the budget's policy table",
   ["7.14", "7.15 / 7.16", "7.17", "7.18", "7.19", "7.20", "7.21 / 7.22", "7.23", "7.24", "History behind the shares"].every(q => table.includes(q))
   && table.includes("12.00% of reactivation ARR at the new business rate") && table.includes("95.00% of expansion ARR"));
 check("the comp plan rates and import day are on the table", table.includes("imported 2026-10-16") && table.includes("<td>10.00%</td>") && table.includes("<td>0.26%</td>"));
+// The onboarding answers are checked against the plan and change nothing.
+const agreed = JSON.stringify(roll.months);
+roll = rerun({ ...answered, policy: { answers: { "7.14": "expensed", "7.15": "36", "7.16": "60", "7.17": "not_paid", "7.18": "month_after_booking", "7.19": "capitalized" } } });
+const disputed = engine.fcCommissionPlanHtml();
+check("answers that disagree are named on the table and change no number", JSON.stringify(roll.months) === agreed
+  && ["7.14", "7.15", "7.17", "7.18", "7.19"].every(q => disputed.includes(q + " says ")) && disputed.includes("The comp plan is used.") && !table.includes("disagree"));
+for (const [term, name] of [["capitalize", "capitalize or expense"], ["amortization_months", "amortization months"], ["payout_lag_months", "payout delay"], ["capitalize_payroll_taxes", "payroll tax treatment"]]) {
+  roll = rerun({ plan_schedule: inputs.plan_schedule.map(r => (r.plan_id === "expansion" ? { ...r, [term]: null } : r)) });
+  check(`a plan with no ${name} is named and the ledger amount stands`, !roll.ready && roll.missing[0] === `The expansion comp plan has no ${name} for 2026-10, 2026-11` && engine.fcWithPlanCommissions("2026-10", book["2026-10"]) === book["2026-10"]);
+}
+// A payout delay and capitalized payroll tax: cash and the balance sheet foot, and a saved forecast read back moves nothing.
+const PAYROLL = "sm|Sales|Payroll Taxes";
+const savedPlan = inputs.plan_schedule.map(r => ({ ...r, payout_lag_months: 1, ...(r.capitalize ? { capitalize_payroll_taxes: true } : {}) }));
+const heldBook = { ...book }, heldGl = engine.SMPL_FORECAST_GL_BOOK;
+engine.rates = { taxRate: 0.08, loaded: { taxRate: 0.08 } };
+engine.SMPL_FORECAST_GL_BOOK = { gl_rows: [], close_balances: [] };
+roll = rerun({ plan_schedule: savedPlan });
+check("a payout delay with no accrued commissions account in the GL is named", !roll.ready && /no accrued commissions account/.test(roll.missing[0]));
+engine.SMPL_FORECAST_GL_BOOK.close_balances = [{ account_number: "2060", account_name: "Accrued Commissions", statement: "Balance Sheet", amount: -7000 }];
+roll = rerun({ plan_schedule: savedPlan });
+const oct = roll.months["2026-10"], nov = roll.months["2026-11"];
+check("the close accrual is paid first, then last month's commissions", near(oct.payouts, 7000) && near(oct.accruedEnd, oct.earnedTot) && near(nov.payouts, oct.earnedTot) && near(nov.payout_check, 0));
+check("payroll tax the plan capitalizes is in deferred commissions and the rest is in payroll taxes",
+  near(nov.capitalizedTax, 66000 * 0.08) && near(nov.capitalized, 66000 * 1.08) && near(engine.fcCommissionTax("2026-11", 0.08), 2600 * 0.08));
+const start = { beg_cash: 0, ni: 0, chg_dc: 0, chg_ol: 0, cfo: 0, net_change: 0, end_cash: 0 };
+const delayed = engine.fcApplyCommissionCFS("2026-11", start);
+check("the delay moves other liabilities and cash foots", near(delayed.chg_ol, nov.accruedEnd - nov.accruedBeg) && near(delayed.ni + delayed.chg_dc + delayed.chg_ol, delayed.end_cash));
+for (const [p, m] of Object.entries(roll.months)) {
+  book[p] = { "sm|Sales|Sales Commissions": m.expNewExp, "sm|Customer Success|Sales Commissions": m.expRen, [PAYROLL]: m.taxExpensed };
+  const row = (account_name, expense_type, amount, notes = "") => engine.SMPL_FORECAST_GL_BOOK.gl_rows.push({ period: p, statement: "Balance Sheet", account_name, expense_type, amount, notes });
+  row("Deferred Commissions - Current", "Deferred Commissions", m.dcEnd - m.dcBeg - m.capitalizedTax);
+  row("Deferred Commissions - Current", "Deferred Commissions", m.capitalizedTax, engine.FC_CAPITALIZED_TAX);
+  row("Accrued Commissions", "Other Liabilities", -m.chg_accrued);
+}
+delete engine.SMPL_FORECAST_GL_BOOK._commissionPaid;
+check("a saved forecast read back moves nothing", Object.keys(roll.months).every(p => near(engine.fcCommissionExpenseDelta(p), 0) && near(engine.fcCommissionAccruedDelta(p), 0)));
+Object.assign(book, heldBook);
+engine.SMPL_FORECAST_GL_BOOK = heldGl;
+engine.rates = { taxRate: null, loaded: { taxRate: null } };
 engine.arr = { ...engine.arr, arr_react: null };
 roll = rerun(answered);
 check("missing reactivation ARR is named", !roll.ready && /reactivation ARR is not loaded for 2026-10/.test(roll.missing[0]));
 const keys = engine.SMPLCommissionPolicy.rollRows(null).filter(r => r.key).map(r => r.key);
-const fills = (source, name) => keys.filter(k => !new RegExp(`\\b${k}\\b`).test(extract(source, name)));
 const budget = readFileSync(path.join(root, "public/budget-engine/index.html"), "utf8");
-check("the budget fills every row of the table", fills(budget, "commissionRowValues").length === 0);
-check("the forecast fills every row of the table", fills(html, "fcCommissionStmtRow").length === 0);
+const values = engine.SMPLCommissionPolicy.rowValues(first);
+check("every row of the table is filled, and both engines fill it from the shared roll", keys.every(k => Number.isFinite(values[k]))
+  && [html, budget].every(s => s.includes("SMPLCommissionPolicy.rowValues(") && s.includes("SMPLCommissionPolicy.roll({")));
+check("neither engine reads an onboarding answer as a commission term", [html, budget].every(s => !/\['7\.1[5-9]'\]/.test(s)) && !/a\['7\.14'\]/.test(budget));
 check("both engines put payroll tax on commissions in Sales payroll taxes",
   /const payrollTax = [^;]*d\.key === 'sales' \? commissionMonths\[p\]\.taxExpensed/.test(budget) && !budget.includes("comm_tax")
   && /const payrollTax = [^;]*d\.key === 'sales' \? fcCommissionTax\(p, rates\.taxRate\)/.test(html));

@@ -127,7 +127,7 @@ Also add the missing `PLAN-RENEWAL` row, with `capitalize = N`. This keeps every
    - Cash flow: `change_in_deferred_commissions` in operating cash flow.
 4. **Cash target:** keep June 2026 Actual cash at about $30M. The v6 build leaves it unchanged at $30,138,650.97.
 5. **CAC basis:** GAAP S&M by default, with a cash variant shown.
-6. **Where the policy comes from:** the onboarding questionnaire, checked against the GL.
+6. **Where the policy comes from:** the comp plan. The onboarding questionnaire is checked against the plan and the GL.
    - Engines show the policy read-only. Only forward levers are adjustable: rates, attainment, bookings mix and payout timing.
    - Actuals always come from the GL as booked.
 7. **Verification is never minimized.** Every answer is checked against the books (section 7), and a conflict limits the affected modules until the customer resolves it.
@@ -136,12 +136,12 @@ Also add the missing `PLAN-RENEWAL` row, with `capitalize = N`. This keeps every
 
 | # | Question | Choices | Used by |
 |---|---|---|---|
-| 7.14 | Sales commissions on new / expansion contracts | capitalized / expensed / no commissions / not sure | engines, checks |
-| 7.15 | Amortization months, new business (if capitalized) | 12–84 | engines (expense), amortization check |
-| 7.16 | Amortization months, expansion (if capitalized) | 12–84 | engines, amortization check |
-| 7.17 | Renewal commissions | expensed / capitalized / not paid | engines |
-| 7.18 | When commissions are paid | month of booking / month after / quarter after / on customer payment | engines (cash timing), accrual check |
-| 7.19 | Employer payroll tax on commissions | expensed / capitalized | engines |
+| 7.14 | Sales commissions on new / expansion contracts | capitalized / expensed / no commissions / not sure | plan check, GL check |
+| 7.15 | Amortization months, new business (if capitalized) | 12–84 | plan check, amortization check |
+| 7.16 | Amortization months, expansion (if capitalized) | 12–84 | plan check, amortization check |
+| 7.17 | Renewal commissions | expensed / capitalized / not paid | plan check |
+| 7.18 | When commissions are paid | month of booking / month after / quarter after / on customer payment | plan check, accrual check |
+| 7.19 | Employer payroll tax on commissions | expensed / capitalized | plan check |
 | 7.20 | Payout system of record | comp tool / payroll export / spreadsheet / none | payout checks |
 
 The questions form the "Commission Policy Gate". The gate is unresolved when 7.14 is "not sure", or when a required follow-up is unanswered. 7.15 and 7.16 are required only when commissions are capitalized. While the gate is unresolved, Cash Forecasting, Scenario Planning and Board Reporting stay PARTIAL.

@@ -513,7 +513,7 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
 <script src="/shared/smpl-workforce-groups.js?v=3"></script>
-<script src="/shared/smpl-commission-policy.js?v=3"></script>
+<script src="/shared/smpl-commission-policy.js?v=4"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/financing-rounds.js?v=2"></script>
@@ -1061,21 +1061,25 @@ function fcCloseDeferredCommissions(){
 function fcCommissionArr(p){
   return fcArrSeriesNow()[p]||null;
 }
-/** The comp plan in force for one deal type and month (shared with the Budget Engine). */
-function fcCommissionPlan(kind, p){
-  var inp=fcCommissionInputs();
-  return SMPLCommissionPolicy.planAt(inp&&inp.plan_schedule, kind, p);
-}
 /** Which reactivation and expansion ARR earns commission, from the same onboarding answers the budget reads. */
 function fcCommissionReturns(){
   var inp=fcCommissionInputs();
   return inp?SMPLCommissionPolicy.returnsPolicy(inp,[],[]):null;
 }
+/** The GL's accrued commission accounts: balance sheet accounts named commission that are not deferred. */
+function fcIsAccruedCommission(row){
+  var name=fcGlNorm(row&&row.account_name);
+  return fcGlNorm(row&&row.statement).indexOf('balance')>=0&&name.indexOf('commission')>=0&&name.indexOf('deferred')<0;
+}
+/** Those accounts at the close, as a liability: {account, balance}. Null when the GL has none. */
+function fcCloseAccruedCommissions(){
+  var book=window.SMPL_FORECAST_GL_BOOK, rows=((book&&book.close_balances)||[]).filter(fcIsAccruedCommission);
+  return rows.length?{account:String(rows[0].account_number), balance:-rows.reduce(function(s,r){ return s+(Number(r.amount)||0); },0)}:null;
+}
 /**
- * Forecast commissions from the loaded comp plan. Deferred commissions open on the close GL.
- * Sales is the runoff of past deals plus this forecast's deals spread over the plan's months. Reactivation and
- * expansion earn commission only on the share onboarding 7.21–7.24 says, the same as the budget.
- * Customer Success is the renewal rate on the ARR renewing that month, expensed that month.
+ * Forecast commissions: this forecast's ARR through the comp plan, on the roll-forward the Budget Engine uses. The opening
+ * is the close GL. Customer Success is the ARR renewing that month. When the plan does not cover a deal type or leaves a
+ * term blank, nothing is calculated, the reason is named, and the forecast ledger's amount stands.
  */
 function fcForecastCommissionRoll(){
   if(_fcCommissionRoll) return _fcCommissionRoll;
@@ -1089,57 +1093,26 @@ function fcForecastCommissionRoll(){
   _fcCommissionRoll=out;
   if(!ready) return out;
   var stop=function(why){ out.ready=false; out.months={}; out.missing=[why].concat(missing); return out; };
-  var runoff={};
-  (opening.runoff||[]).forEach(function(r){ runoff[r.period]=Number(r.amortization)||0; });
-  var renewals=inp.renewals||{}, ret=fcCommissionReturns();
+  var schedule=inp.plan_schedule, renewals=inp.renewals||{}, ret=fcCommissionReturns();
   var renAdj=Number((typeof getLevers==='function'?getLevers():{}).ren_adj)||0;
-  var cohorts=[], dc=closeDc;
-  var periods=(typeof FC_P!=='undefined'&&FC_P.length)?FC_P:[];
-  for(var idx=0;idx<periods.length;idx++){
-    var p=periods[idx], arr=fcCommissionArr(p);
+  var periods=(typeof FC_P!=='undefined'&&FC_P.length)?FC_P:[], base={};
+  for(var i=0;i<periods.length;i++){
+    var p=periods[i], arr=fcCommissionArr(p);
     if(!arr||arr.arr_nb==null||arr.arr_exp==null) return stop('new business and expansion ARR are not loaded for '+p);
-    var capitalized=0, expensedNew=0, paidNew=0, earned={react:0};
     if(ret.reactShare&&arr.arr_react==null) return stop('reactivation ARR is not loaded for '+p);
-    var reactArr=ret.reactShare?Number(arr.arr_react)*ret.reactShare:0;
-    var expArr=ret.expShare!=null?Number(arr.arr_exp)*ret.expShare:0;
-    var deals=[['new_business',Number(arr.arr_nb)+(ret.reactRate==='new_business'?reactArr:0)],
-      ['expansion',expArr+(ret.reactRate==='expansion'?reactArr:0)]];
-    for(var k=0;k<deals.length;k++){
-      var plan=fcCommissionPlan(deals[k][0],p);
-      if(!plan||plan.base_commission_rate==null) return stop('no '+deals[k][0].replace('_',' ')+' commission plan covers '+p);
-      var amount=deals[k][1]*Number(plan.base_commission_rate);
-      paidNew+=amount;
-      earned[deals[k][0]]=amount;
-      if(ret.reactRate===deals[k][0]) earned.react=reactArr*Number(plan.base_commission_rate);
-      if(plan.capitalize===false){ expensedNew+=amount; continue; }
-      if(!plan.amortization_months) return stop('the '+deals[k][0].replace('_',' ')+' commission plan has no months to spread over');
-      capitalized+=amount;
-      cohorts.push({start:idx, amount:amount, months:Number(plan.amortization_months)});
-    }
-    var renPlan=fcCommissionPlan('renewal',p), renArr=null, ren=0;
-    if(renPlan&&renPlan.base_commission_rate!=null){
-      if(!renewals[p]) return stop('renewing ARR is not loaded for '+p);
-      renArr=Number(renewals[p].weighted)*(1+renAdj);
-      ren=renArr*Number(renPlan.base_commission_rate);
-    }
-    var past=runoff[p]||0;
-    var fresh=cohorts.reduce(function(s,c){ return s+(idx<c.start+c.months?c.amount/c.months:0); },0);
-    var amort=past+fresh, beg=dc;
-    dc=beg+capitalized-amort;
-    var current=0;
-    cohorts.forEach(function(c){
-      for(var m=idx+1;m<=idx+12;m++) current+=(m<c.start+c.months?c.amount/c.months:0);
-    });
-    current+=(opening.runoff||[]).filter(function(r){ return r.period>p; }).slice(0,12).reduce(function(s,r){ return s+Number(r.amortization||0); },0);
-    current=Math.min(dc,current);
-    out.months[p]={
-      beginning:beg, ending:dc, current:current, noncurrent:dc-current,
-      capitalized:capitalized, amort:amort, paid:paidNew+ren,
-      earnedNb:earned.new_business, earnedExp:earned.expansion, earnedReact:earned.react, earnedCs:ren,
-      past:past, fresh:fresh, expensedNew:expensedNew, sales:amort+expensedNew, cs:ren, expense:amort+expensedNew+ren,
-      nbArr:Number(arr.arr_nb), reactArr:reactArr, expArr:expArr, renArr:renArr, change:beg-dc
-    };
+    if(SMPLCommissionPolicy.terms(schedule,'renewal',p).plan&&!renewals[p]) return stop('renewing ARR is not loaded for '+p);
+    base[p]={nb:Number(arr.arr_nb), exp:Number(arr.arr_exp), react:Number(arr.arr_react)||0,
+      ren:renewals[p]?Number(renewals[p].weighted)*(1+renAdj):0};
   }
+  var accrued=fcCloseAccruedCommissions(), taxRate=fcHcRates().taxRate;
+  var roll=SMPLCommissionPolicy.roll({schedule:schedule, periods:periods, base:base, returns:ret, taxRate:taxRate,
+    opening:{balance:closeDc, runoff:opening.runoff, accrued:accrued?accrued.balance:0}});
+  if(roll.gaps.length) return stop(roll.gaps[0]);
+  if(roll.delayed&&!accrued) return stop('The comp plan pays commissions after the booking month, and the GL has no accrued commissions account');
+  if(roll.taxCapitalized&&taxRate==null) return stop('The comp plan capitalizes payroll tax on commissions, and no payroll tax rate is loaded');
+  out.accruedAccount=roll.delayed?accrued.account:null;
+  out.accruedOpen=roll.delayed?accrued.balance:0;
+  out.months=roll.months;
   return out;
 }
 /** Commission accounts by team in one month's operating expense detail: {sales:{keys,total}, cs:{keys,total}}. */
@@ -1154,12 +1127,25 @@ function fcCommissionAccounts(detail){
   });
   return out;
 }
-/** Employer payroll tax on the commissions an open month pays. Null when no rate is loaded. */
+/** Employer payroll tax expensed on the commissions an open month pays. Tax the plan capitalizes is in deferred commissions. Null when no rate is loaded. */
 function fcCommissionTax(p, rate){
   var month=fcForecastCommissionRoll().months[p];
-  return month&&rate!=null?month.paid*rate:null;
+  return month&&rate!=null?month.taxedPaid*rate:null;
 }
-/** Commissions the forecast ledger itself pays that month: its commission expense plus its rise in deferred commissions. */
+var FC_CAPITALIZED_TAX='Payroll tax capitalized with commissions';
+/** Payroll tax a saved forecast capitalized that month: the rows its export marks. */
+function fcLedgerCapitalizedTax(p){
+  return (window.SMPL_FORECAST_GL_BOOK.gl_rows||[]).reduce(function(sum,r){
+    return String(r.period||'').slice(0,7)===p&&r.notes===FC_CAPITALIZED_TAX?sum+(Number(r.amount)||0):sum;
+  },0);
+}
+/** The month's rise in the forecast ledger's accrued commissions. */
+function fcLedgerCommissionAccrued(p){
+  return -(window.SMPL_FORECAST_GL_BOOK.gl_rows||[]).reduce(function(sum,r){
+    return String(r.period||'').slice(0,7)===p&&fcIsAccruedCommission(r)?sum+(Number(r.amount)||0):sum;
+  },0);
+}
+/** Commissions the forecast ledger itself pays that month: its expense plus its rise in deferred commissions, less capitalized payroll tax and what it accrues. */
 function fcLedgerCommissionPaid(p){
   var book=window.SMPL_FORECAST_GL_BOOK;
   if(!book._commissionPaid) book._commissionPaid={};
@@ -1167,7 +1153,7 @@ function fcLedgerCommissionPaid(p){
     var held=fcCommissionAccounts(fcForecastGlBook(p,'gl_opex'));
     book._commissionPaid[p]=(book.gl_rows||[]).reduce(function(sum,r){
       return String(r.period||'').slice(0,7)===p&&/^deferred_commissions_/.test(fcClassifyBsLine(r)||'')?sum+(Number(r.amount)||0):sum;
-    },held.sales.total+held.cs.total);
+    },held.sales.total+held.cs.total)-fcLedgerCapitalizedTax(p)-fcLedgerCommissionAccrued(p);
   }
   return book._commissionPaid[p];
 }
@@ -1178,14 +1164,14 @@ function fcLedgerCommissionPaid(p){
 function fcCommissionTaxDelta(p){
   if(!fcForecastGlBookReady()) return 0;
   var tax=fcCommissionTax(p,fcHcRates().loaded.taxRate);
-  return tax==null?0:tax-fcLedgerCommissionPaid(p)*fcHcRates().loaded.taxRate;
+  return tax==null?0:tax-(fcLedgerCommissionPaid(p)*fcHcRates().loaded.taxRate-fcLedgerCapitalizedTax(p));
 }
 /** Operating expense detail for an open month with its commission accounts, and Sales payroll taxes on them, set to the comp plan's amounts. */
 function fcWithPlanCommissions(p, detail){
   var month=fcForecastCommissionRoll().months[p];
   if(!month) return detail;
   var out=Object.assign({},detail), held=fcCommissionAccounts(detail);
-  [['sales','Sales',month.sales],['cs','Customer Success',month.cs]].forEach(function(t){
+  [['sales','Sales',month.expNewExp],['cs','Customer Success',month.expRen]].forEach(function(t){
     var h=held[t[0]];
     if(!h.keys.length){ if(t[2]) out['sm|'+t[1]+'|Sales Commissions']=t[2]; return; }
     h.keys.forEach(function(key){ out[key]=h.total?t[2]*(Number(detail[key])||0)/h.total:t[2]/h.keys.length; });
@@ -1230,6 +1216,11 @@ function fcCommissionNiThrough(p){
   });
   return sum;
 }
+/** What a payout delay changes in the ledger's accrued commissions that month. Zero when the plan pays in the month of booking. */
+function fcCommissionAccruedDelta(p){
+  var roll=fcForecastCommissionRoll(), month=roll.months[p];
+  return month&&roll.accruedAccount?month.chg_accrued-(fcForecastGlBookReady()?fcLedgerCommissionAccrued(p):0):0;
+}
 function fcApplyCommissionCFS(p, cfs){
   if(!cfs||!isForecastPeriod(p)) return cfs;
   if(cfs._commissionApplied) return cfs;
@@ -1241,12 +1232,13 @@ function fcApplyCommissionCFS(p, cfs){
   var out=Object.assign({},cfs);
   var dNi=-fcCommissionExpenseDelta(p);
   var oldDc=out.chg_dc!=null?Number(out.chg_dc):0;
-  var dDc=month.change-oldDc;
+  var dDc=month.chg_dc-oldDc, dOl=fcCommissionAccruedDelta(p);
   if(out.ni!=null) out.ni=Number(out.ni)+dNi;
-  out.chg_dc=month.change;
-  if(out.cfo!=null) out.cfo=Number(out.cfo)+dNi+dDc;
-  if(out.net_change!=null) out.net_change=Number(out.net_change)+dNi+dDc;
-  if(out.end_cash!=null) out.end_cash=Number(out.end_cash)+dNi+dDc;
+  out.chg_dc=month.chg_dc;
+  if(dOl) out.chg_ol=(Number(out.chg_ol)||0)+dOl;
+  if(out.cfo!=null) out.cfo=Number(out.cfo)+dNi+dDc+dOl;
+  if(out.net_change!=null) out.net_change=Number(out.net_change)+dNi+dDc+dOl;
+  if(out.end_cash!=null) out.end_cash=Number(out.end_cash)+dNi+dDc+dOl;
   out._commissionApplied=true;
   return out;
 }
@@ -1260,18 +1252,20 @@ function fcApplyCommissionBS(p, bs){
   var old=(bs.deferred_commissions_current!=null?Number(bs.deferred_commissions_current):0)
     +(bs.deferred_commissions_noncurrent!=null?Number(bs.deferred_commissions_noncurrent):0);
   if(!month) return bs;
-  var next=month.current+month.noncurrent;
+  var next=month.dcEnd;
+  var dOl=FC_P.filter(function(m){ return m<=p; }).reduce(function(s,m){ return s+fcCommissionAccruedDelta(m); },0);
   var dNi=typeof fcForecastGlBookReady==='function'&&fcForecastGlBookReady()
     ? fcCommissionNiThrough(p) : -fcCommissionExpenseDelta(p);
   var cfs=typeof getDisplayCFS==='function'?getDisplayCFS(p):null;
   var oldCash=out.cash!=null?Number(out.cash):null;
   if(cfs&&cfs.end_cash!=null) out.cash=Number(cfs.end_cash);
   var dCash=(oldCash!=null&&out.cash!=null)?Number(out.cash)-oldCash:0;
-  out.deferred_commissions_current=month.current;
-  out.deferred_commissions_noncurrent=month.noncurrent;
+  out.deferred_commissions_current=month.dcCurrent;
+  out.deferred_commissions_noncurrent=month.dcNoncurrent;
+  if(dOl) ['other_liab','total_liab','total_liabilities'].forEach(function(k){ if(out[k]!=null) out[k]=Number(out[k])+dOl; });
   if(out.total_assets!=null) out.total_assets=Number(out.total_assets)+(next-old)+dCash;
   if(out.equity!=null) out.equity=Number(out.equity)+dNi;
-  if(out.total_le!=null) out.total_le=Number(out.total_le)+dNi;
+  if(out.total_le!=null) out.total_le=Number(out.total_le)+dNi+dOl;
   return out;
 }
 
@@ -1453,7 +1447,7 @@ function fcFootDisplayBs(bs){
   return out;
 }
 var _fcGlStmtCache=null;
-function invalidateForecastGlStatements(){_fcGlStmtCache=null; invalidateCfsChain();}
+function invalidateForecastGlStatements(){_fcGlStmtCache=null; _fcCommissionRoll=null; invalidateCfsChain();}
 /** Open months roll the close balances by Forecast GL activity. The reporting copy is not the source. */
 function fcForecastGlStatements(){
   if(_fcGlStmtCache) return _fcGlStmtCache;
@@ -8422,14 +8416,10 @@ function fcCommissionStmtRow(p){
     expense:null, payouts:null,
   };
   if(month){
-    Object.assign(row,{
-      earnedNb:month.earnedNb, earnedExp:month.earnedExp, earnedReact:month.earnedReact, earnedSales:month.earnedNb+month.earnedExp,
-      earnedCs:month.earnedCs, earnedTot:month.earnedNb+month.earnedExp+month.earnedCs,
-      paidSales:month.paid-month.cs, paidCs:month.cs, payouts:month.paid,
-      capitalized:month.capitalized, amortPast:-month.past, amortNew:-month.fresh,
-      amort:month.amort, expensedNew:month.expensedNew, expSales:month.sales, expCs:month.cs, expense:month.expense, accruedEnd:0,
-      tax:fcCommissionTax(p,fcHcRates().taxRate),
-    });
+    // The balance sheet lines stay as shown, so a saved forecast is checked against the plan rather than overwritten by it.
+    const plan=SMPLCommissionPolicy.rowValues(month);
+    Object.keys(plan).forEach(function(k){ if(!/^dc/.test(k)) row[k]=plan[k]; });
+    row.tax=fcCommissionTax(p,fcHcRates().taxRate);
   } else if(!open){
     row.expense=fcCommissionExpense(p);
     row.payouts=fcCommissionPaid(p);
@@ -8441,7 +8431,7 @@ function fcCommissionStmtRow(p){
   if(dcEnd==null&&dcBeg==null&&row.payouts==null&&row.expense==null) return null;
   const cents=function(v){ return Math.round(v*100)/100; };
   row.glGap=gl&&row.expense!=null?cents(row.expense-gl.sales-gl.cs):null;
-  row.cashGap=row.payouts!=null&&row.expense!=null&&increase!=null?cents(row.payouts-row.expense-increase):null;
+  row.cashGap=row.payouts!=null&&row.expense!=null&&increase!=null?cents(row.payouts+(month?month.capitalizedTax+month.chg_accrued:0)-row.expense-increase):null;
   row.dcGap=increase!=null&&row.capitalized!=null?cents(row.capitalized+row.amortPast+(row.amortNew||0)-increase):null;
   return row;
 }
@@ -8489,18 +8479,9 @@ function fcCommissionStaleHtml(){
 function fcCommissionPlanHtml(){
   var inp=fcCommissionInputs(), rows=(inp&&inp.plan_schedule)||[];
   if(!rows.length) return '<div class="hc-banner" style="border-left-color:var(--amber)">No comp plan is loaded. Forecast commissions stay at the forecast GL amount.</div>';
-  var treat=function(kind){
-    var plan=fcCommissionPlan(kind,FC_P[0]);
-    if(!plan) return 'has no comp plan in '+FC_P[0];
-    return plan.capitalize===false?'expensed when earned':'capitalized, '+(plan.amortization_months||'—')+' months straight-line from the month incurred';
-  };
-  var taxRate=fcHcRates().taxRate;
   return SMPLCommissionPolicy.tableHtml({
     cls:'comm-policy', word:'Forecast', inputs:inp, returns:fcCommissionReturns(), periods:FC_P, money:fM,
-    treatNew:treat('new_business'), treatExp:treat('expansion'),
-    renewal:fcCommissionPlan('renewal',FC_P[0])?'expensed when earned':'none',
-    timing:'in the month of booking',
-    tax:'expensed when paid, in Sales payroll taxes, at '+(taxRate==null?'— (rate not loaded)':(taxRate*100).toFixed(2)+'%')+' of commissions paid (employer payroll tax policy)',
+    taxRate:fcHcRates().taxRate, taxSource:fcHcRates().taxRate==null?'rate not loaded':'employer payroll tax policy',
     renewalBase:'ARR renewing that month (renewal schedule, weighted by renewal probability)',
   });
 }
@@ -11527,7 +11508,7 @@ function fcExportBalanceSheetGl(exportBs) {
       nonCash[period][key].amount += Number(row.amount) || 0;
     }
     const held = tagged ? nonCash[period][key] : activity[period][key];
-    if (row.notes) held.notes = row.notes;
+    if (row.notes && row.notes !== FC_CAPITALIZED_TAX) held.notes = row.notes;
     if (!tagged && row.department) held.department = row.department;
   });
   // Depreciation on the property account follows this version's depreciation expense.
@@ -11600,14 +11581,21 @@ function fcExportBalanceSheetGl(exportBs) {
     if (dr != null) setEnding('2100', dr);
     if (debt != null) setEnding('2500', debt);
     if (other != null) {
-      const held = ['2050', '2060', '2300', '2699'].reduce((sum, acct) => sum + (ending[acct] || 0), 0);
+      const commissions = fcForecastCommissionRoll();
+      const accrued = commissions.accruedAccount;
+      const planned = commissions.months[period];
+      if (accrued && planned) setEnding(accrued, -planned.accruedEnd);
+      const own = Object.keys(meta).filter(acct => acct !== '2600' && fcIsAccruedCommission(meta[acct]));
+      const held = [...new Set(['2050', '2060', '2300', '2699'].concat(own))].reduce((sum, acct) => sum + (ending[acct] || 0), 0);
       setEnding('2600', other - held);
     }
     Object.keys(month).forEach(acct => {
       const info = meta[acct] || {};
       const tagged = nonCash[period] && nonCash[period][acct];
-      const cashPart = Object.assign({}, month[acct], { amount: month[acct].amount - (tagged ? tagged.amount : 0) });
-      [cashPart, tagged].forEach(part => {
+      const planned = acct === '1250' ? fcForecastCommissionRoll().months[period] : null;
+      const tax = planned && planned.capitalizedTax ? { amount: planned.capitalizedTax, notes: FC_CAPITALIZED_TAX, department: '' } : null;
+      const cashPart = Object.assign({}, month[acct], { amount: month[acct].amount - (tagged ? tagged.amount : 0) - (tax ? tax.amount : 0) });
+      [cashPart, tagged, tax].forEach(part => {
         if (!part || !isFinite(part.amount) || Math.abs(part.amount) < 0.005) return;
         out.push({
           period,

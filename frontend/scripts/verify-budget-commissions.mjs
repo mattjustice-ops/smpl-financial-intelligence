@@ -1,6 +1,7 @@
 /**
  * Budget commissions: the comp plan's rate for each budget month, renewals on the renewal schedule, and a December
- * opening that amortizes to the balance sheet. A payout file sets no rate and no basis.
+ * opening that amortizes to the balance sheet. The comp plan decides every term; onboarding answers are only checked
+ * against it. A payout file sets no rate and no basis.
  *
  * Usage: node scripts/verify-budget-commissions.mjs
  */
@@ -34,17 +35,20 @@ function fn(name) {
 }
 const shared = fs.readFileSync(path.join(root, 'public/shared/smpl-commission-policy.js'), 'utf8');
 const code = ['const window = globalThis;', shared, 'const SMPLCommissionPolicy = window.SMPLCommissionPolicy;',
-  ...['commissionPolicy', 'commissionPlanAt', 'commissionRateAt', 'renewalShareOfBop', 'tiesWithinACent',
-    'computeCommissionPlan', 'commissionRowValues', 'buildBudgetCommissionRows'].map(fn)].join('\n').replace('const SMPLCommissionPolicy = window.SMPLCommissionPolicy;', '');
+  ...['commissionPolicy', 'commissionTermsAt', 'renewalShareOfBop', 'tiesWithinACent', 'computeCommissionPlan',
+    'buildBudgetCommissionRows'].map(fn)].join('\n').replace('const SMPLCommissionPolicy = window.SMPLCommissionPolicy;', '');
 
 const plan = (kind, rate, from = null, extra = {}) => ({
   plan_id: `PLAN-${kind}`, opportunity_type: kind, base_commission_rate: rate, effective_from: from,
-  capitalize: kind !== 'renewal', amortization_months: kind === 'renewal' ? 0 : 60, payout_lag_months: 0, ...extra,
+  capitalize: kind !== 'renewal', amortization_months: kind === 'renewal' ? 0 : 60, payout_lag_months: 0,
+  capitalize_payroll_taxes: false, ...extra,
 });
 const answers = {
   '7.14': 'capitalized', '7.15': '60', '7.16': '60', '7.17': 'expensed', '7.18': 'month_of_booking', '7.19': 'expensed',
   '7.21': 'full_amount', '7.22': 'full_amount', '7.23': 'new_business_rate', '7.24': 'all_expansion',
 };
+/** The three plans with the new business and expansion terms changed. */
+const planned = (extra, renewal = {}) => [plan('new_business', 0.10, null, extra), plan('expansion', 0.06, null, extra), plan('renewal', 0.0026, null, renewal)];
 const inputs = over => ({
   plans: [plan('new_business', 0.10), plan('expansion', 0.06), plan('renewal', 0.0026)], missing: [], checks: [],
   plan_schedule: [plan('new_business', 0.10), plan('expansion', 0.06), plan('renewal', 0.0026)],
@@ -66,7 +70,7 @@ function run(over = {}) {
     function getHistRow(p) { return { '2026-11': { bop: 1000 }, '2026-12': { bop: 1000 } }[p] || null; }
     function computeBudgetArr() { return Object.fromEntries(BUD_P.map(p => [p, { nb: 1000, exp: 500, react: 0, bop: 10000 }])); }
     ${code}
-    this.plan = computeCommissionPlan(); this.row = commissionRowValues(this.plan.months['2027-01']); this.rows = buildBudgetCommissionRows('v', 'o', '2026-12');`, ctx);
+    this.plan = computeCommissionPlan(); this.row = SMPLCommissionPolicy.rowValues(this.plan.months['2027-01']); this.rows = buildBudgetCommissionRows('v', 'o', '2026-12');`, ctx);
   return ctx;
 }
 
@@ -82,8 +86,8 @@ console.log('rates are the comp plan');
   check('Sales and Customer Success add to earned, paid and expense', near(r.earnedSales + r.earnedCs, r.earnedTot)
     && near(r.paidSales + r.paidCs, r.payouts) && near(r.expSales + r.expCs, r.expense) && near(r.earnedCs, m.earned.ren));
   check('payroll tax is the policy rate on commissions paid and is outside commission expense', near(r.tax, 0.08 * r.payouts) && near(m.taxExpensed, r.tax) && near(m.payout_check, 0));
-  const cap = run({ policy: { answers: { ...answers, '7.19': 'capitalized' }, answered: true, gate_resolved: true, checks: [] } }).plan.months['2027-01'];
-  check('payroll tax the policy capitalizes is in the roll-forward and only the rest is in payroll taxes', near(cap.capitalized, 130 * 1.08) && near(cap.taxExpensed, 0.08 * m.earned.ren) && near(cap.payout_check, 0));
+  const cap = run({ plan_schedule: planned({ capitalize_payroll_taxes: true }) }).plan.months['2027-01'];
+  check('payroll tax the comp plan capitalizes is in the roll-forward and only the rest is in payroll taxes', near(cap.capitalized, 130 * 1.08) && near(cap.taxExpensed, 0.08 * m.earned.ren) && near(cap.payout_check, 0));
   check('deferred commissions roll', near(m.dcEnd, 1200 + 130 - 20 - 130 / 60), String(m.dcEnd));
 }
 {
@@ -109,6 +113,33 @@ console.log('a gap is named, never filled');
 {
   const { plan: c } = run({ renewal_base: {} });
   check('no renewal schedule is named', c.policy.warnings.some(w => /No renewal schedule is loaded/.test(w)) && c.months['2027-01'].earned.ren === 0);
+}
+
+console.log('the comp plan runs and the onboarding answers are checked');
+{
+  const other = { ...answers, '7.14': 'expensed', '7.15': '36', '7.17': 'not_paid', '7.18': 'month_after_booking', '7.19': 'capitalized' };
+  const base = run().plan;
+  const { plan: c } = run({ policy: { answers: other, answered: true, gate_resolved: true, checks: [] } });
+  check('answers that disagree change no number', JSON.stringify(c.months) === JSON.stringify(base.months));
+  check('each disagreement is named', ['7.14', '7.15', '7.17', '7.18', '7.19'].every(q => c.policy.warnings.some(w => w.startsWith(q + ' says ') && w.endsWith('The comp plan is used.'))), c.policy.warnings.join(' | '));
+  const { plan: silent } = run({ policy: { answers: {}, answered: false, gate_resolved: false, unresolved_questions: ['7.14'], checks: [] } });
+  check('unanswered questions change no number and are noted', JSON.stringify(silent.months) === JSON.stringify(base.months) && silent.policy.warnings.length === 0 && silent.policy.notes.some(w => /7\.14 is unanswered/.test(w)), silent.policy.warnings.join(' | '));
+}
+for (const [term, name] of [['capitalize', 'capitalize or expense'], ['amortization_months', 'amortization months'], ['payout_lag_months', 'payout delay'], ['capitalize_payroll_taxes', 'payroll tax treatment'], ['base_commission_rate', 'rate']]) {
+  const { plan: c, rows } = run({ plan_schedule: [plan('new_business', 0.10, null, { [term]: null }), plan('expansion', 0.06), plan('renewal', 0.0026)] });
+  check(`a plan with no ${name} is named and left out`, c.policy.warnings.some(w => w === `The new business comp plan has no ${name} for 2027; those commissions are not in the plan.`)
+    && c.months['2027-01'].earned.nb === 0 && near(c.months['2027-01'].earned.exp, 30) && !rows.budget_commission_schedule.some(r => r.plan_id === 'PLAN-new_business'), c.policy.warnings.join(' | '));
+}
+{
+  const { plan: c } = run({ plan_schedule: planned({ payout_lag_months: 1 }, { payout_lag_months: 1 }) });
+  const jan = c.months['2027-01'], feb = c.months['2027-02'];
+  check('a payout delay in the plan accrues, then pays', jan.payouts === 0 && near(jan.accruedEnd, jan.earnedTot) && near(feb.payouts, jan.earnedTot) && near(feb.accruedEnd, feb.earnedTot)
+    && Object.values(c.months).every(m => near(m.payout_check, 0)) && c.policy.warnings.some(w => /no accrued commissions line/.test(w)));
+  const { plan: r, rows } = run({ plan_schedule: planned({}, { capitalize: true, amortization_months: 12 }) });
+  const m = r.months['2027-01'];
+  check('a renewal the plan capitalizes is spread and expensed to Customer Success', near(m.expRen, m.earned.ren / 12) && near(m.capitalized, 130 + m.earned.ren) && near(m.payout_check, 0)
+    && rows.budget_commission_schedule.some(x => x.plan_id === 'PLAN-renewal' && x.capitalize === 'Y' && x.amortization_months === 12)
+    && near(rows.budget_deferred_commissions_rollforward[0].expensed_commissions, 0));
 }
 
 console.log('page text');
