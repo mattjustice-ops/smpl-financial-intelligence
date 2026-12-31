@@ -401,17 +401,16 @@ def _payroll_check(
 ) -> dict[str, Any]:
     """Register and roster cost vs GL payroll by team over the closed months; reports use GL payroll.
 
-    The register ties to the GL payroll it posted; ``register`` is None when no register is loaded."""
+    The register ties to GL payroll before commissions, every month and whatever system posted the row.
+    ``register`` is None when no register is loaded."""
     gl_months = [m for m in closed if m in payroll.periods()]
     gl: dict[str, Decimal] = defaultdict(Decimal)
-    gl_posted: dict[str, Decimal] = defaultdict(Decimal)
+    gl_before: dict[str, Decimal] = defaultdict(Decimal)
     cost: dict[str, Decimal] = defaultdict(Decimal)
     for (period, team), value in payroll.by_department.items():
         if period in gl_months:
             gl[team] += value.total
-    for (period, team), value in payroll.from_register.items():
-        if period in gl_months:
-            gl_posted[team] += value
+            gl_before[team] += value.before_commissions
     unpriced = teams_without_pay(roster, gl_months)
     for e in roster:
         if e.annual_cash_cost is None:
@@ -425,10 +424,10 @@ def _payroll_check(
     rows = []
     for t in _ordered(teams):
         g, c = gl.get(t, Decimal(0)), cost.get(t, Decimal(0))
-        p = gl_posted.get(t, Decimal(0))
+        p = gl_before.get(t, Decimal(0))
         known = t not in unpriced  # someone on staff has no salary: no roster cost, not a low one
         row = {"team": t, "roster": _money(c) if known else None, "gl": _money(g), "variance": _money(c - g) if known else None,
-               "gl_from_register": _money(p), "register": None, "register_variance": None}
+               "gl_before_commissions": _money(p), "register": None, "register_variance": None}
         if reg is not None:
             r = reg.get(t, Decimal(0))
             row["register"] = _money(r)

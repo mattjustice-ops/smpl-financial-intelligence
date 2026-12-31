@@ -23,7 +23,6 @@ from app.services.reporting.gl_income_statement import classify_gl_line, fetch_g
 from app.services.workforce.engine import q_fte, q_money
 
 GL_PAYROLL_SOURCE = "gl_actuals"
-REGISTER_SOURCE = "payroll"
 CHECK_TOLERANCE = Decimal("1.00")
 ALL_TEAMS = "All teams"
 
@@ -52,7 +51,12 @@ class GlPayroll:
 
     @property
     def total(self) -> Decimal:
-        return self.wages + self.bonus + self.benefits + self.commissions + self.labor
+        return self.before_commissions + self.commissions
+
+    @property
+    def before_commissions(self) -> Decimal:
+        """What the payroll register ties to. Commissions tie to the commission schedule."""
+        return self.wages + self.bonus + self.benefits + self.labor
 
     def add(self, expense_type: str, amount: Decimal) -> None:
         if expense_type in WAGES_TYPES:
@@ -71,7 +75,6 @@ class GlPayroll:
 class GlPayrollSet:
     by_department: dict[tuple[date, str], GlPayroll] = field(default_factory=dict)
     by_pnl_line: dict[tuple[date, str], Decimal] = field(default_factory=dict)
-    from_register: dict[tuple[date, str], Decimal] = field(default_factory=dict)
 
     def periods(self) -> set[date]:
         return {p for p, _ in self.by_department}
@@ -104,9 +107,6 @@ def build_gl_payroll(rows: Iterable[dict[str, Any]]) -> GlPayrollSet:
         out.by_department.setdefault((period, department), GlPayroll()).add(expense_type, amount)
         pnl_line = PNL_LINE_BY_GL_LINE.get(line, line)
         out.by_pnl_line[(period, pnl_line)] = out.by_pnl_line.get((period, pnl_line), Decimal("0")) + amount
-        if str(raw.get("source_system") or "").strip().lower() == REGISTER_SOURCE:
-            key = (period, department)
-            out.from_register[key] = out.from_register.get(key, Decimal("0")) + amount
     return out
 
 
@@ -129,16 +129,13 @@ def gl_payroll(session: Session, organization_id: uuid.UUID, version: str) -> Gl
 
 def with_actual_fallback(primary: GlPayrollSet, actual: GlPayrollSet) -> GlPayrollSet:
     covered = primary.periods()
-    merged = GlPayrollSet(dict(primary.by_department), dict(primary.by_pnl_line), dict(primary.from_register))
+    merged = GlPayrollSet(dict(primary.by_department), dict(primary.by_pnl_line))
     for (period, dept), value in actual.by_department.items():
         if period not in covered:
             merged.by_department[(period, dept)] = value
     for (period, line), value in actual.by_pnl_line.items():
         if period not in covered:
             merged.by_pnl_line[(period, line)] = value
-    for (period, dept), value in actual.from_register.items():
-        if period not in covered:
-            merged.from_register[(period, dept)] = value
     return merged
 
 
@@ -149,7 +146,7 @@ def gl_payroll_by_period(
     payroll = gl_payroll(session, organization_id, version)
     out: dict[date, Decimal] = defaultdict(lambda: Decimal("0"))
     for (period, _), value in payroll.by_department.items():
-        out[period] += value.total if include_commissions else value.total - value.commissions
+        out[period] += value.total if include_commissions else value.before_commissions
     return dict(out)
 
 
