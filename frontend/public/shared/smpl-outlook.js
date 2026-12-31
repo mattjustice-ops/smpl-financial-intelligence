@@ -850,7 +850,7 @@
     try {
       var forecastCompare = sessionStorage.getItem("smpl.forecastCompare");
       var budgetCompare = sessionStorage.getItem("smpl.budgetCompare");
-      if (forecastCompare && forecastCompare !== "loaded") params.set("forecast_version_id", forecastCompare);
+      if (forecastCompare) params.set("forecast_version_id", forecastCompare);
       if (budgetCompare) params.set("budget_version_id", budgetCompare);
     } catch (compareErr) {
       /* private mode */

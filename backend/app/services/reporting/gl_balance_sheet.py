@@ -349,6 +349,7 @@ def roll_after_close(
     actual_pl: list[dict[str, Any]],
     version_bs: list[dict[str, Any]],
     version_pl: list[dict[str, Any]],
+    as_of: str | None = None,
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
     """Open every forecast month on the prior month's actual balance, then keep that month's own entries.
 
@@ -356,10 +357,15 @@ def roll_after_close(
     forecast month before it. Months after the close are one chain: the first opens on the actual close,
     and each later month, including January after December, opens on the rolled month before it.
     Nothing from the actual month is copied onto the forecast month's own entries.
+
+    ``as_of`` is the month being closed. Actuals already loaded for a later month are not closed yet at that
+    point, so the chain starts from ``as_of``. Blank uses the last actual month.
     """
     close = last_actual_month(actual_bs, actual_pl)
     if close is None or not planned[0]:
         return planned
+    if as_of:
+        close = min(close, as_of)
     forecast_months = sorted({_month(row) for row in version_bs if _month(row)})
     if not forecast_months:
         return planned
@@ -401,12 +407,13 @@ def gl_balance_sheet_and_cash_flow_by_period(
     scenario: str,
     *,
     roll_from_close: bool = False,
+    as_of: str | None = None,
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
     """Monthly balance sheet and cash flow for ``actual`` / ``budget`` / ``forecast`` from the GL.
 
     With ``roll_from_close`` every Forecast month opens on the prior Actual month when that month is closed,
     and later months chain from there, including January on December (``roll_after_close``). Without it each
-    Forecast month continues from the Forecast before it.
+    Forecast month continues from the Forecast before it. ``as_of`` is the month being closed.
     """
     version = GL_VERSION_BY_SCENARIO[scenario.lower()]
     actual_bs = fetch_gl_bs_rows(db, organization_id, "Actual")
@@ -421,7 +428,7 @@ def gl_balance_sheet_and_cash_flow_by_period(
     planned = _clip(build_balance_sheet_and_cash_flow(bs_rows, pl_rows), start)
     if not roll_from_close:
         return planned
-    return roll_after_close(planned, actual_bs, actual_pl, version_bs, version_pl)
+    return roll_after_close(planned, actual_bs, actual_pl, version_bs, version_pl, as_of)
 
 
 def _clip(

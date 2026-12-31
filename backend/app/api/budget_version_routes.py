@@ -73,14 +73,15 @@ def get_budget_account_map(
     organization_id: uuid.UUID,
     budget_year: int,
     as_of: str = Query(..., pattern=r"^\d{4}-\d{2}$", description="Last closed month, YYYY-MM"),
-    forecast_version_id: uuid.UUID | None = Query(None, description="Forecast on screen; blank reads the one in use"),
+    forecast_version_id: str | None = Query(None, description="Forecast on screen; blank reads the one in use"),
     db: Session = Depends(get_db),
 ) -> dict:
     """Department, account and vendor each planned line posts to when a budget is saved."""
     from app.services.forecast_version_service import reporting_forecast_version_id
+    from app.services.reporting.package_plan import parse_compare_version_id
 
     org = get_organization_or_404(db, organization_id)
-    version = str(forecast_version_id) if forecast_version_id else reporting_forecast_version_id(db, org)
+    version = parse_compare_version_id(forecast_version_id) or reporting_forecast_version_id(db, org)
     return budget_account_map(db, organization_id, budget_year=budget_year, as_of=as_of, forecast_version=version)
 
 

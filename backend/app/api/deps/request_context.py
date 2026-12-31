@@ -45,17 +45,16 @@ def get_compare_budget_version() -> str | None:
 
 
 def resolve_compare_gl_version(version: str) -> str:
-    """Map a live Forecast or Budget ledger onto the comparison copy, when one is selected."""
+    """Map a live Forecast or Budget ledger onto the comparison copy, when one is selected.
+
+    ``loaded`` is the unnamed book. Its rows stay on the live key, because a load writes a version's own copy.
+    """
     if version == "Forecast":
         chosen = _compare_forecast_version.get()
-        if chosen == "loaded":
-            return "Forecast:loaded"
-        if chosen:
+        if chosen and chosen != "loaded":
             return f"Forecast:{chosen}"
     elif version == "Budget":
         chosen = _compare_budget_version.get()
-        if chosen == "loaded":
-            return "Budget:loaded"
-        if chosen:
+        if chosen and chosen != "loaded":
             return f"Budget:{chosen}"
     return version

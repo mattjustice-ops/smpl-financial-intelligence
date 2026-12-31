@@ -147,7 +147,7 @@ def test_board_payload_reads_the_walk_and_the_company_cash_floor(monkeypatch: py
     row = {"beginning_cash": 1.0, "commission": 350897.69, "ending_cash": 2.0}
     monkeypatch.setattr(
         walk_mod, "gl_cash_walk",
-        lambda _db, _org, prefix: {"2026-09": dict(row)} if prefix == "actual" else {"2026-10": dict(row)},
+        lambda _db, _org, prefix, **_kw: {"2026-09": dict(row)} if prefix == "actual" else {"2026-10": dict(row)},
     )
     build = lambda: payload.build_cash_bridge_data(None, uuid4(), start_period="2026-01", end_period="2026-12")
     monkeypatch.setattr(company_profile, "company_cash_floor", lambda *_a: 10000000.0)

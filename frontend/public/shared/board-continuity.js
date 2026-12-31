@@ -756,13 +756,27 @@
     return global.boardStatementReviewOpenCount();
   }
 
+  /** The forecast and budget picked in the header. A rebuild on this screen keeps them. */
+  function pickedPlans() {
+    var query = "";
+    try {
+      var forecast = sessionStorage.getItem("smpl.forecastCompare");
+      var budget = sessionStorage.getItem("smpl.budgetCompare");
+      if (forecast) query += "&forecast_version_id=" + encodeURIComponent(forecast);
+      if (budget) query += "&budget_version_id=" + encodeURIComponent(budget);
+    } catch (err) {
+      /* private mode */
+    }
+    return query;
+  }
+
   function refreshCalculatedOutlook(opts) {
     var oid = orgId();
     if (!oid || !global.SMPLOutlook || typeof global.SMPLOutlook.applyOutlook !== "function") return Promise.resolve(null);
     var compile = opts && opts.compile ? "&compile=true" : "";
     var asOf = opts && opts.asOfPeriod ? String(opts.asOfPeriod) : "";
     var asOfQ = /^\d{4}-\d{2}$/.test(asOf) ? "&as_of_period=" + encodeURIComponent(asOf) : "";
-    return fetch(apiBase() + "/reporting/outlook?organization_id=" + encodeURIComponent(oid) + compile + asOfQ, {
+    return fetch(apiBase() + "/reporting/outlook?organization_id=" + encodeURIComponent(oid) + compile + asOfQ + pickedPlans(), {
       credentials: "include",
       cache: "no-store",
     })
@@ -1030,7 +1044,7 @@
         }
         global.CLOSE_MONTH = month;
         global.SMPL_CLOSE_MONTH = month;
-        return fetch(apiBase() + "/reporting/outlook?organization_id=" + encodeURIComponent(oid), {
+        return fetch(apiBase() + "/reporting/outlook?organization_id=" + encodeURIComponent(oid) + pickedPlans(), {
           credentials: "include",
           cache: "no-store",
         }).then(function (res) {

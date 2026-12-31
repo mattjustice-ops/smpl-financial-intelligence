@@ -227,13 +227,14 @@ def _gl_statement_rows(
     db: Session,
     organization_id: uuid.UUID,
     prefix: str,
+    as_of: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Balance sheet and cash flow rows for ``actual`` / ``budget`` / ``forecast`` from the GL.
 
     Every Forecast month opens on the prior Actual month when that month is closed, and January opens on
-    December (``roll_after_close``).
+    December (``roll_after_close``). ``as_of`` is the month being closed.
     """
-    balance, cash_flow = gl_balance_sheet_and_cash_flow_by_period(db, organization_id, prefix, roll_from_close=True)
+    balance, cash_flow = gl_balance_sheet_and_cash_flow_by_period(db, organization_id, prefix, roll_from_close=True, as_of=as_of)
     return (
         [{"period": p, **row} for p, row in sorted(balance.items())],
         [{"period": p, **row} for p, row in sorted(cash_flow.items())],
@@ -552,7 +553,7 @@ def build_baseline_engine(
 ) -> dict[str, Any]:
     """Forecast-engine result shape for open months from warehouse forecast_* tables."""
     is_data = gl_income_statement_by_period(db, organization_id, "forecast")
-    forecast_bs_rows, forecast_cfs_rows = _gl_statement_rows(db, organization_id, "forecast")
+    forecast_bs_rows, forecast_cfs_rows = _gl_statement_rows(db, organization_id, "forecast", as_of)
     bs_data = _period_dict_from_field_specs(forecast_bs_rows, BS_FIELD_SPECS)
     loaded = set(is_data) | set(bs_data)
     actual_periods = set(gl_income_statement_by_period(db, organization_id, "actual"))
@@ -665,8 +666,9 @@ def build_cash_bridge_data(
     *,
     start_period: str,
     end_period: str,
+    as_of: str | None = None,
 ) -> dict[str, dict[str, dict[str, float | None]]]:
-    """Cash walk by scenario and period, from the same GL the statements read.
+    """Cash walk by scenario and period, from the same GL the statements read. ``as_of`` is the month being closed.
 
     The cash floor is the company's own setting (``company_profile``). It is a limit, not a cash line.
     """
@@ -683,7 +685,7 @@ def build_cash_bridge_data(
         period_ok = actual_allowed if scenario == "Actual" else allowed
         by_period: dict[str, dict[str, float | None]] = {
             period: dict(row)
-            for period, row in gl_cash_walk(db, organization_id, prefix).items()
+            for period, row in gl_cash_walk(db, organization_id, prefix, as_of=as_of).items()
             if period in period_ok
         }
         if floor is not None:
@@ -769,6 +771,7 @@ def build_unified_outlook_payload(
             organization_id,
             start_period=start_period,
             end_period=end_period,
+            as_of=as_of,
         ),
         "CASH_CONTINUITY": cash_continuity_payload(continuity, bridge_residual=bridge_residual),
         "HISTORY": build_history_block(db, organization_id, start_period=start_period),
@@ -1144,8 +1147,9 @@ def _load_cfs_by_period(
     db: Session,
     organization_id: uuid.UUID,
     prefix: str,
+    as_of: str | None = None,
 ) -> dict[str, dict[str, float | None]]:
-    rows = _period_dict_from_field_specs(_gl_statement_rows(db, organization_id, prefix)[1], CFS_FIELD_SPECS)
+    rows = _period_dict_from_field_specs(_gl_statement_rows(db, organization_id, prefix, as_of)[1], CFS_FIELD_SPECS)
     for row in rows.values():
         _enrich_cfs_row(row)
     return rows
@@ -1183,7 +1187,7 @@ def build_cfs_for_scenario(
     closed_through: str | None = None,
 ) -> dict[str, dict[str, float | None]]:
     """Prefer loaded *_cash_flow_statement rows; fall back to IS+BS derivation."""
-    loaded = _load_cfs_by_period(db, organization_id, prefix)
+    loaded = _load_cfs_by_period(db, organization_id, prefix, closed_through)
     computed = build_cfs_from_statements(
         periods,
         is_data,
@@ -1241,7 +1245,7 @@ def build_ts_data(
     for scenario, prefix in (("Actual", "actual"), ("Forecast", "forecast"), ("Budget", "budget")):
         if scenario not in only:
             continue
-        bs_rows = _gl_statement_rows(db, organization_id, prefix)[0]
+        bs_rows = _gl_statement_rows(db, organization_id, prefix, as_of)[0]
 
         pl_rows = fetch_gl_pl_rows(db, organization_id, GL_VERSION_BY_SCENARIO[prefix])
         is_data = build_income_statement_rows(pl_rows)

@@ -359,6 +359,7 @@ def build_and_store_freeze_blob(
         organization_id,
         start_period=start_period,
         end_period=end_period,
+        as_of=period,
     )
     ts_data = build_ts_data(
         db,
@@ -702,7 +703,7 @@ def load_mda_export_artifacts(
             )
         if cash_bridge is None:
             cash_bridge = build_cash_bridge_data(
-                db, organization_id, start_period=start, end_period=end
+                db, organization_id, start_period=start, end_period=end, as_of=period
             )
     return bundle, ts_data, cash_bridge, freeze
 

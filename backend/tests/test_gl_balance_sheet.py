@@ -211,6 +211,23 @@ def test_each_forecast_month_opens_on_the_prior_actual():
     assert cash_flow["2023-01"]["cash_check"] == 0
 
 
+def test_an_earlier_close_does_not_open_the_forecast_on_a_month_not_closed_yet():
+    """Closing October while November and December actuals are already loaded: the forecast chains from October."""
+    actual_bs, actual_pl = worked_example()
+    forecast_bs = [bs("2022-11", "Cash", 4), bs("2022-12", "Cash", 10), bs("2023-01", "Cash", 25)]
+    forecast_pl = [pl("2022-11", "Revenue", -4), pl("2022-12", "Revenue", -10), pl("2023-01", "Revenue", -25)]
+    rows, income, start = chain_rows("Forecast", actual_bs, actual_pl, forecast_bs, forecast_pl)
+    planned = _clip(build_balance_sheet_and_cash_flow(rows, income), start)
+    balance, cash_flow = roll_after_close(planned, actual_bs, actual_pl, forecast_bs, forecast_pl, "2022-10")
+
+    assert cash_flow["2022-11"]["beginning_cash"] == 500
+    assert cash_flow["2022-12"]["beginning_cash"] == balance["2022-11"]["cash"] == 504
+    assert cash_flow["2023-01"]["beginning_cash"] == balance["2022-12"]["cash"] == 514
+    assert balance["2023-01"]["cash"] == 539
+    last = roll_after_close(planned, actual_bs, actual_pl, forecast_bs, forecast_pl)
+    assert roll_after_close(planned, actual_bs, actual_pl, forecast_bs, forecast_pl, "2022-12") == last
+
+
 def test_january_opens_on_rolled_december_when_december_is_still_forecast():
     actual_bs, actual_pl = worked_example()
     actual_bs = [row for row in actual_bs if str(row["period"])[:7] < "2022-12"]

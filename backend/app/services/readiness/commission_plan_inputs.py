@@ -219,7 +219,9 @@ def _forecast_deferred_commissions(db: Session, org: Organization, forecast_vers
 
     tokens = set_compare_versions(forecast_version, None)
     try:
-        balance, _ = gl_balance_sheet_and_cash_flow_by_period(db, org.id, "forecast", roll_from_close=True)
+        balance, _ = gl_balance_sheet_and_cash_flow_by_period(
+            db, org.id, "forecast", roll_from_close=True, as_of=to_period(org.close_month) if org.close_month else None
+        )
     except Exception:  # noqa: BLE001 — an unreadable ledger is reported as missing months
         db.rollback()
         return {}

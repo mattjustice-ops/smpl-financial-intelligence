@@ -252,6 +252,29 @@ def test_compare_choices_keep_approved_and_the_book_in_use(db_session, monkeypat
     assert in_use_choice["in_use"] is True
 
 
+def test_the_original_forecast_stays_a_choice_and_is_never_the_default(db_session, monkeypatch) -> None:
+    org = _org(db_session)
+    loaded = ForecastVersion(
+        id=uuid.uuid4(),
+        organization_id=org.id,
+        version_name="Forecast 9 + 3",
+        status="final",
+        as_of_period="2026-09",
+        approved_at=datetime.now(timezone.utc),
+        promoted_at=datetime.now(timezone.utc),
+    )
+    db_session.add_all([loaded, org])
+    db_session.commit()
+    monkeypatch.setattr(fvs, "ledger_version_names", lambda db, oid: {"Actual", "Forecast", f"Forecast:{loaded.id}"})
+    choices = fvs.forecast_compare_choices(db_session, org)
+    assert [(row["id"], row["name"], row["in_use"]) for row in choices] == [
+        (str(loaded.id), "Forecast 9 + 3", True),
+        ("loaded", "Original forecast", False),
+    ]
+    monkeypatch.setattr(fvs, "ledger_version_names", lambda db, oid: {"Actual", f"Forecast:{loaded.id}"})
+    assert [row["id"] for row in fvs.forecast_compare_choices(db_session, org)] == [str(loaded.id)]
+
+
 def test_forecast_load_writes_the_copy_and_leaves_the_book(db_session, monkeypatch) -> None:
     org = _org(db_session)
     active_id = uuid.uuid4()
