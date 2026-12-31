@@ -496,7 +496,7 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
 <script src="/shared/smpl-workforce-groups.js?v=2"></script>
-<script src="/shared/smpl-commission-policy.js?v=2"></script>
+<script src="/shared/smpl-commission-policy.js?v=3"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script>
 (function(){
@@ -807,7 +807,7 @@ const BUDGET_METRIC_DEFS = [
   // Headcount
   { id: 'hc_payroll', domain: 'Headcount', label: 'Payroll (by dept)', source_type: 'COMPUTED', tab: 'hc',
     description: 'Monthly comp: wages, payroll load, bonus, severance. Rates come from the loaded payroll policies; the 401(k) rate is the register\'s realized match. Commissions are planned on the Commissions tab.',
-    formula: 'Wages = heads × roster base ÷ 12, + merit for BOP employees from the policy month\n+ payroll tax = policy rate × (wages + bonus + severance)\n+ health = policy $/head × heads on staff on the 1st\n+ 401(k) = register match ÷ (wages + bonus) × (wages + bonus)\n+ bonus = wages × roster bonus %',
+    formula: 'Wages = heads × roster base ÷ 12, + merit for BOP employees from the policy month\n+ payroll tax = policy rate × (wages + bonus + severance, and in Sales the commissions paid)\n+ health = policy $/head × heads on staff on the 1st\n+ 401(k) = register match ÷ (wages + bonus) × (wages + bonus)\n+ bonus = wages × roster bonus %',
     formula_id: 'hc_payroll_roll' },
   { id: 'hc_bop_lock', domain: 'Headcount', label: 'Jan HC BOP lock', source_type: 'INPUT', tab: 'hc',
     description: 'January beginning heads locked to Dec\'26 forecast ending HC by dept (sales / cs / marketing / rd / ga).',
@@ -1180,7 +1180,6 @@ const PL_DEPTS = [
     sections: [
       plSection('nb', 'Sales - New Business', 'sales', plGroupDepts('sales'), [
         { k: 'commissions', label: 'Commissions — new & expansion (amortization + expensed)', from: 'comm_nb' },
-        { k: 'comm_tax', label: 'Payroll tax on commissions', from: 'comm_tax' },
       ]),
       plSection('cs', 'Sales - Customer Success', 'cs', plGroupDepts('cs'), [
         { k: 'variable', label: 'Renewal commissions (expensed)', from: 'comm_ren' },
@@ -3641,6 +3640,7 @@ function computeHcPlan() {
   const cfg = activeHcCfg();
   const attritionPlan = hcAttritionByMonth();
   const rates = hcPayrollRates();
+  const commissionMonths = computeCommissionPlan().months;
   const wd = window.SMPLWorkingDays;
   const year = BUDGET_YEAR;
   const holidays = STATE.hcHolidays || [];
@@ -3772,7 +3772,8 @@ function computeHcPlan() {
         ending += h;
       });
 
-      const payrollTax = (wages + bonusAccrual + severanceAmt) * (rates.taxRate || 0);
+      const payrollTax = (wages + bonusAccrual + severanceAmt) * (rates.taxRate || 0)
+        + (d.key === 'sales' ? commissionMonths[p].taxExpensed : 0);
       const benefits = healthHeads * premium;
       const k401 = (wages + bonusAccrual) * (rates.k401Rate || 0);
       const employeeBenefits = payrollTax + benefits + k401;
@@ -4169,9 +4170,8 @@ function computeCommissionPlan() {
       if (!renShare) pol.warnings.push('No renewal schedule is loaded; renewal commissions are not in the plan.');
     }
   }
-  const policyTax = hcPayrollRates().taxRate;
-  const taxLoaded = inp && inp.payroll_tax_rate != null ? inp.payroll_tax_rate : policyTax;
-  if (pol.loaded && taxLoaded == null) pol.warnings.push('No loaded payroll tax rate (roll-forward or payroll policy); payroll tax on commissions is not in the plan.');
+  const taxLoaded = hcPayrollRates().taxRate;
+  if (pol.loaded && taxLoaded == null) pol.warnings.push('The payroll tax rate policy is not loaded; payroll tax on commissions is not in the plan.');
   const taxRate = taxLoaded || 0;
 
   const earned = BUD_P.map(p => {
@@ -4278,8 +4278,9 @@ function computeCommissionPlan() {
     accrued = accBeg + earnedTot - paidTot;
     const expNewExp = amort + expensedNewExp[j];
     const expRen = earned[j].ren;
-    const payouts = paidTot + tax[j];
-    const expense = expNewExp + expRen + taxExpensed[j];
+    // Payroll tax sits in Sales payroll taxes. Only tax the policy capitalizes is in the roll-forward.
+    const payouts = paidTot;
+    const expense = expNewExp + expRen;
     out.months[p] = {
       earned: earned[j], paid: paid[j], earnedTot, paidTot, tax: tax[j], payouts,
       capitalized: capitalized[j], amortOpen, amortPlan, amort,
@@ -4287,7 +4288,7 @@ function computeCommissionPlan() {
       dcBeg, dcEnd: dc, dcCurrent: current, dcNoncurrent: dc - current,
       accruedBeg: accBeg, accruedEnd: accrued,
       chg_dc: dcBeg - dc, chg_accrued: accrued - accBeg,
-      payout_check: payouts - (expense + (dc - dcBeg) - (accrued - accBeg)),
+      payout_check: payouts + (tax[j] - taxExpensed[j]) - (expense + (dc - dcBeg) - (accrued - accBeg)),
     };
   }
   return out;
@@ -4343,7 +4344,6 @@ function computeDeptPl() {
             amt = ch ? (ch.spend || 0) : 0;
           } else if (line.from === 'comm_nb') amt = comm.months[p].expNewExp;
           else if (line.from === 'comm_ren') amt = comm.months[p].expRen;
-          else if (line.from === 'comm_tax') amt = comm.months[p].taxExpensed;
           else if (line.from === 'flat') {
             amt = plFlatPeriod(d.key, line.k, p, line.flatMonthly);
           } else if (line.from === 'gl_sbc') {
@@ -6924,7 +6924,7 @@ function renderHC() {
   </tr></thead><tbody>
     <tr class="sec"><td colspan="3">Payroll loads from the loaded payroll policies (Forecast). Blank = loaded value (shown greyed); type a value to override.</td></tr>
     <tr class="adj"><td>Merit increase, % of base${rates.meritMonth != null ? ` from ${MO[rates.meritMonth]} for employees on staff at BOP` : ''}</td><td class="fy-c">${hcOverrideInput(STATE.meritPct, rates.loaded.meritRate != null ? (rates.loaded.meritRate * 100).toFixed(1) : null, "setPayrollLoad('meritPct', this.value)", 0.1)}%</td><td class="notes-c">${noteInput('hc_merit')}</td></tr>
-    <tr class="adj"><td>Employer payroll taxes, % of wages, bonus and severance</td><td class="fy-c">${hcOverrideInput(STATE.payrollTaxPct, rates.loaded.taxRate != null ? (rates.loaded.taxRate * 100).toFixed(1) : null, "setPayrollLoad('payrollTaxPct', this.value)", 0.1)}%</td><td class="notes-c">${noteInput('hc_tax')}</td></tr>
+    <tr class="adj"><td>Employer payroll taxes, % of wages, bonus, severance and commissions paid</td><td class="fy-c">${hcOverrideInput(STATE.payrollTaxPct, rates.loaded.taxRate != null ? (rates.loaded.taxRate * 100).toFixed(1) : null, "setPayrollLoad('payrollTaxPct', this.value)", 0.1)}%</td><td class="notes-c">${noteInput('hc_tax')}</td></tr>
     <tr class="adj"><td>Health premium, $ per person per month. A start mid-month takes that fraction of the working days.</td><td class="fy-c">$${hcOverrideInput(STATE.healthPerHeadMonthly, rates.loaded.health[0] != null ? rates.loaded.health[0].toFixed(0) : null, "setPayrollLoad('healthPerHeadMonthly', this.value)", 5)}</td><td class="notes-c">${noteInput('hc_ben')}</td></tr>
     <tr class="adj"><td>Company holidays for ${BUDGET_YEAR - 1} and ${BUDGET_YEAR}. The file includes each date, and the years follow the budget. Add a row for any other closed day, then reload. A blank date stays a working day.<br><span style="color:var(--text3)">${hcEsc(SMPLWorkingDays.holidaySummary(hcHolidaySourceRows(), BUDGET_YEAR))}</span></td><td class="fy-c"><button type="button" class="ov-tog" onclick="downloadHolidayTemplate()">Download</button> <button type="button" class="ov-tog" onclick="this.nextElementSibling.click()">Reload</button><input type="file" accept=".csv,text/csv" style="display:none" onchange="reloadHolidayTemplate(this)"></td><td class="notes-c">${noteInput('hc_holidays')}</td></tr>
     <tr class="adj"><td>401(k) match, % of wages and bonus${rates.loaded.k401Span ? ` (register ${rates.loaded.k401Span})` : ''}</td><td class="fy-c">${hcOverrideInput(STATE.k401Pct, rates.loaded.k401Rate != null ? (rates.loaded.k401Rate * 100).toFixed(2) : null, "setPayrollLoad('k401Pct', this.value)", 0.1)}%</td><td class="notes-c">${noteInput('hc_401k')}</td></tr>
@@ -7194,7 +7194,7 @@ function plLineTag(spec, line, sec) {
   if (line.from === 'gtm' || line.from === 'gtm_channel') {
     return originTag('from GTM', 'gtm', { title: 'Open GTM / Pipeline' });
   }
-  if (line.from === 'comm_nb' || line.from === 'comm_ren' || line.from === 'comm_tax') {
+  if (line.from === 'comm_nb' || line.from === 'comm_ren') {
     return originTag(
       COMMISSION_INPUTS ? 'from commissions roll-forward' : 'not planned — inputs not loaded',
       'bs',
@@ -7484,7 +7484,7 @@ function renderCF() {
     <div class="slide-title">Cash Flow · FY${BUDGET_YEAR} Plan</div>
     <div class="slide-sub">Indirect method — same breakout as the Board platform. Ties to ${originTag('Balance Sheet', 'bs', { title: 'Open Balance Sheet' })} cash and ${originTag('IS', 'is', { title: 'Open Income Statement' })} net income.</div>
     <div class="ctx-banner">Opening cash ${fmtM(open.cash)}. Jan WC organic vs Dec: ΔAR ${fmtM(janChgAr)} · ΔAP ${fmtM(janChgAp)} · ΔDR ${fmtM(janChgDr)} (DR ${fmtM(open.deferred_rev)} → ${fmtM(janDr)}). FY CFO ${fmtM(fyCfo)} · Dec ending cash ${fmtM(endCash)}.</div>
-    <div class="ctx-banner">Commissions: FY cash payouts incl. payroll tax ${fmtM(fyPayouts)} vs P&amp;L expense ${fmtM(fyCommExpense)} — the difference is the change in deferred and accrued commissions. ${originTag('Roll-forward', 'bs', { scrollTo: 'comm-rf', title: 'Open deferred commissions roll-forward' })}</div>${open.missing && open.missing.length ? `<div class="ctx-banner warn"><strong>Dec ${BUDGET_YEAR - 1} opening lines not loaded (not filled in):</strong> ${open.missing.join(', ')}. Plan rows that start from these lines are incomplete until the forecast dataset includes them.</div>` : ''}${drv.missing.length ? `<div class="ctx-banner warn"><strong>Cash-flow drivers not loaded (not filled in):</strong> ${drv.missing.join(', ')}. Those flows are planned at zero until the dataset includes them.</div>` : ''}`;
+    <div class="ctx-banner">Commissions: FY cash payouts ${fmtM(fyPayouts)} vs P&amp;L expense ${fmtM(fyCommExpense)} — the difference is the change in deferred and accrued commissions. ${originTag('Roll-forward', 'bs', { scrollTo: 'comm-rf', title: 'Open deferred commissions roll-forward' })}</div>${open.missing && open.missing.length ? `<div class="ctx-banner warn"><strong>Dec ${BUDGET_YEAR - 1} opening lines not loaded (not filled in):</strong> ${open.missing.join(', ')}. Plan rows that start from these lines are incomplete until the forecast dataset includes them.</div>` : ''}${drv.missing.length ? `<div class="ctx-banner warn"><strong>Cash-flow drivers not loaded (not filled in):</strong> ${drv.missing.join(', ')}. Those flows are planned at zero until the dataset includes them.</div>` : ''}`;
 
   const rows = [
     { type: 'sec', label: 'Operating Activities' },
@@ -7606,11 +7606,11 @@ function commissionRowValues(x) {
   return {
     earnedNb: x.earned.nb, earnedExp: x.earned.exp, earnedReact: x.earned.react || 0,
     earnedSales: sales(x.earned), earnedCs: x.earned.ren, earnedTot: x.earnedTot,
-    paidSales: sales(x.paid), paidCs: x.paid.ren, paidTax: x.tax, payouts: x.payouts,
+    paidSales: sales(x.paid), paidCs: x.paid.ren, payouts: x.payouts,
     dcBeg: x.dcBeg, capitalized: x.capitalized, amortPast: -x.amortOpen, amortNew: -x.amortPlan,
     dcEnd: x.dcEnd, dcCurrent: x.dcCurrent, dcNoncurrent: x.dcNoncurrent,
     amort: x.amort, expensedNew: x.expensedNewExp, expSales: x.expNewExp, expCs: x.expRen,
-    expTax: x.taxExpensed, expense: x.expense, accruedEnd: x.accruedEnd,
+    expense: x.expense, accruedEnd: x.accruedEnd, tax: x.tax,
   };
 }
 
@@ -7659,8 +7659,7 @@ function renderCommissionRollforward(comm) {
   }
   if (pol.notes.length) html += `<div class="ctx-banner">${pol.notes.join(' ')}</div>`;
 
-  const taxSource = inp && inp.payroll_tax_rate != null ? 'loaded roll-forward, trailing 12 months'
-    : STATE.payrollTaxPct != null ? 'Headcount-tab payroll tax override'
+  const taxSource = STATE.payrollTaxPct != null ? 'Headcount-tab payroll tax override'
       : hcPayrollRates().taxRate != null ? 'employer payroll tax policy' : 'not loaded';
   html += `<div class="tbl-clip"><div class="tbl-round" style="max-width:980px">${SMPLCommissionPolicy.tableHtml({
     cls: 'bud-tbl in-clip', word: 'Plan', inputs: inp, returns: ret, periods: BUD_P, money: fmtM,
@@ -7668,7 +7667,7 @@ function renderCommissionRollforward(comm) {
     treatExp: pol.noNewExp ? 'none' : treatment(pol.capExp, pol.monthsExp),
     renewal: pol.renewalPaid ? 'expensed when earned' : 'none',
     timing,
-    tax: `${pol.taxCapitalized ? 'capitalized with the commission' : 'expensed when paid'} at ${pct(comm.taxRate)} of payouts (${taxSource})`,
+    tax: `${pol.taxCapitalized ? 'capitalized with the commission' : 'expensed when paid, in Sales payroll taxes,'} at ${pct(comm.taxRate)} of commissions paid (${taxSource})`,
     renewalBase: `renewing ARR = beginning ARR × ${comm.renShare ? pct(comm.renShare.share) : '—'} (renewal schedule ÷ beginning ARR${comm.renShare ? ', ' + comm.renShare.months[0] + ' to ' + comm.renShare.months[comm.renShare.months.length - 1] : ''})`,
   })}</div></div>`;
 

@@ -50,8 +50,8 @@ for (const name of ['benefitsPct', 'benefitsLoadPct', 'bonusPayoutMonth', 'merit
   check(`no ${name}`, !new RegExp(`\\b${name}\\b`).test(be));
 }
 check('no typed RIF severance weeks', !/weeks:\s*\d/.test(be));
-check('commission payroll tax falls back to the policy, not a typed rate',
-  /const policyTax = hcPayrollRates\(\)\.taxRate;/.test(be) && !/STATE\.payrollTaxPct \|\| 0/.test(be));
+check('commission payroll tax is the policy rate, not a typed rate',
+  /const taxLoaded = hcPayrollRates\(\)\.taxRate;/.test(be) && !/STATE\.payrollTaxPct \|\| 0/.test(be));
 check('policy gaps are flagged on the Headcount tab', /msgs\.push\(\.\.\.hcPolicyFlags\(\)\);/.test(be));
 check('payroll load uses the policy rates', /const rates = hcPayrollRates\(\);/.test(be)
   && /\(wages \+ bonusAccrual \+ severanceAmt\) \* \(rates\.taxRate \|\| 0\)/.test(be)
