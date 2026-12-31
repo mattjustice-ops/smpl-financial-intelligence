@@ -445,6 +445,22 @@
         how: "Replace the billing import. The close uses one waterfall, and the imported ARR has to match it.",
       };
     }
+    if (rule === "A7") {
+      return calc("Deferred revenue does not carry into the next month", "Last month's ending", "This month's beginning");
+    }
+    if (rule === "A8" || rule === "A9") {
+      return {
+        yours: true,
+        go: "import",
+        title:
+          rule === "A8"
+            ? "The deferred revenue schedule does not add up"
+            : "The deferred revenue schedule does not match the balance sheet",
+        holdLabel: rule === "A8" ? "Beginning plus billings less revenue" : "Balance sheet",
+        otherLabel: "Schedule ending",
+        how: "Check the billing schedule on Import: one row per invoice, at the amount billed on the GL, and no cash collected. Then Build the statements.",
+      };
+    }
     if (rule === "A6" || rule === "B3a" || rule === "B3b" || rule === "C4" || (rule && rule.charAt(0) === "F")) {
       return calc("The forecast does not match this close", "This close", "Forecast");
     }
