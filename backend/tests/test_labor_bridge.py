@@ -197,6 +197,17 @@ def test_budget_different_ids_at_the_same_headcount_are_same_seats():
     assert "Same seats" in versus["commentary"]
 
 
+def test_a_budgeted_raise_counts_from_its_date():
+    person = employee_from_loaded_row({
+        "employee_id": "E1", "department": "Sales", "employment_status": "Active", "hire_date": "2025-01-01",
+        "base_salary": "120000", "benefits_load_pct": "0", "merit_increase_pct": "0.05",
+        "merit_effective_date": "2027-04-01",
+    })
+    assert person_month_cost(person) == Decimal("10000")
+    assert person_month_cost(person, date(2027, 3, 1)) == Decimal("10000")
+    assert person_month_cost(person, date(2027, 4, 1)) == Decimal("10500")
+
+
 def test_budget_rate_uses_both_rosters_and_is_omitted_without_budget_gl():
     actual = _emp("E1", "Sales", "2025-01-01", base="144000")
     budget = _emp("E1", "Sales", "2025-01-01", base="120000")

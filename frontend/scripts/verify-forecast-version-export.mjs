@@ -3,6 +3,7 @@
  * Run: node frontend/scripts/verify-forecast-version-export.mjs
  */
 import { readFileSync } from "fs";
+import { createRequire } from "module";
 import { fileURLToPath } from "url";
 import path from "path";
 import vm from "vm";
@@ -177,7 +178,7 @@ check("a draft save carries the newest opportunity import and writes that draft'
   kept.forecast_marketing_pipeline[0].marketing_channel === "Content Syndication" &&
   kept.forecast_gl_detail[0].forecast_amount === 120000);
 check("save stores the department and account GL on the version",
-  html.includes("forecast_gl_detail:forecastGlDetailRows(vid, orgId, asOf)") &&
+  html.includes("const detail=forecastGlDetailRows(vid, orgId, asOf);") && html.includes("forecast_gl_detail:detail,") &&
   html.includes("function forecastGlDetailRows(") &&
   html.includes("function fcGlHasDepartment(") &&
   html.includes("/forecast/versions/gl-book") &&
@@ -347,6 +348,61 @@ check("cost of revenue is saved by vendor and still adds to the account",
 check("an account with no vendor stays one row",
   vendorBox.fcVendorSplit({ line: "cogs", department: "Support", account_number: "5010", amount: 50 }).length === 1 &&
   vendorBox.fcVendorSplit({ line: "rd", department: "Engineering", account_number: "5000", amount: 50 }).length === 1);
+
+// Headcount by department. The plan is by group; the rows add back to it after every kind of edit.
+const staffBox = {
+  window: { SMPLWorkforceGroups: createRequire(import.meta.url)("../public/shared/smpl-workforce-groups.js") },
+  FC_P: ["2026-10", "2026-11"],
+  FC_HC_DEPTS: [{ key: "sales", srcDepts: ["Sales"] }, { key: "rd", srcDepts: ["Engineering", "Product"] }],
+  close: { Sales: 10, Engineering: 6, Product: 2 },
+  plan: {}, freeze: {},
+  sales: [{ id: "FREQ-1", group: "sales", role: "Account Executive", period: "2026-11", heads: 1, quota: 0 }],
+  other: [{ id: "FREQ-2", dept: "Product", period: "2026-10", heads: 1 }],
+};
+vm.createContext(staffBox);
+vm.runInContext(`
+function getCloseMonth() { return "2026-09"; }
+function fcWfMonthValue(series) { return series == null ? null : series; }
+function fcWorkforce() { return {
+  heads: close, ramp: { "3": [25, 60, 100] },
+  roster: [{ id: "E1", dept: "Sales", role: "Account Executive", quota: 800000, ramp: 3 }],
+  year_end_roster: [{ id: "E1", hire: "2024-01-01" }],
+}; }
+function computeFcHcPlan() { return plan; }
+function fcSalesEnsureReqs() { return sales; }
+function fcHcOtherEnsureReqs() { return other; }
+var fcHcState = { freeze: freeze };
+${["fcHcMapDept", "fcHcAllocateByMix", "fcHcTakeExits", "fcSalesRoleQuota", "fcHeadcountByDepartment", "fcQuotaByDepartment",
+  "forecastStamp", "forecastRequisitionRows", "forecastHeadcountRows"].map(n => extract(html, n)).join("\n")}
+this.forecastHeadcountRows = forecastHeadcountRows;
+`, staffBox);
+const month = (hires, rifExits, attrition) => ({ hires, rifExits: rifExits || {}, attrition: attrition || {} });
+const staff = (oct, nov) => {
+  staffBox.plan = { "2026-10": oct, "2026-11": nov };
+  return staffBox.forecastHeadcountRows("v", "o", "2026-09", [
+    { period: "2026-10", department: "Engineering", line_type: "rd", expense_type: "Salaries and Wages", forecast_amount: 90 },
+    { period: "2026-10", department: "Engineering", line_type: "cogs", expense_type: "Labor", forecast_amount: 10 },
+  ]);
+};
+const on = (rows, p, dept) => rows.find(r => r.period === p && r.department === dept);
+const planned = staff(month({ sales: 0, rd: 5 }), month({ sales: 1, rd: 0 }));
+check("a requisition goes to its own department and typed hires keep the mix",
+  on(planned, "2026-10", "Product").headcount_ending === 3 && on(planned, "2026-10", "Engineering").headcount_ending === 10 &&
+  on(planned, "2026-10", "Product").open_requisitions === 1);
+check("pay on the row is this version's accounts, cost of revenue included",
+  on(planned, "2026-10", "Engineering").monthly_cash_payroll_cost === 100);
+check("a new seller adds quota from the start month and ramps",
+  on(planned, "2026-10", "Sales").quota_capacity_arr === 800000 && on(planned, "2026-11", "Sales").quota_capacity_arr === 1600000 &&
+  on(planned, "2026-11", "Sales").ramped_quota_capacity_arr === 1000000);
+const cut = staff(month({ sales: 0, rd: -1 }), month({ sales: 1, rd: 0 }, { rd: 3 }, { rd: 1 }));
+check("net exits, layoffs and attrition come off and the next month opens at the last ending",
+  ["Engineering", "Product"].reduce((t, d) => t + on(cut, "2026-11", d).headcount_ending, 0) === 3 &&
+  cut.filter(r => r.period === "2026-11").every(r => r.headcount_beginning === on(cut, "2026-10", r.department).headcount_ending &&
+    r.headcount_beginning + r.new_hires - r.attrition === r.headcount_ending));
+sandbox.computeFcHcPlan = () => ({ "2026-10": { headsTotal: 6 } });
+check("a save stops when departments do not add to the headcount plan",
+  sandbox.fcForecastSaveProblems({ ...monthTables(monthDetail), forecast_headcount_plan_upload: [{ period: "2026-10", headcount_ending: 5 }] })
+    .some(t => t.includes("Oct 2026: headcount by department is 5 and the plan is 6")));
 
 let failed = 0;
 for (const [label, ok] of checks) {

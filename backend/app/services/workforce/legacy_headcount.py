@@ -125,6 +125,8 @@ class LegacyHeadcountSnapshot:
     quota_capacity_arr: Decimal = Decimal("0")
     productive_quota_capacity_arr: Decimal = Decimal("0")
     plan_source: str = ""
+    # False when the row carries no quota at all, which is not the same as a quota of zero.
+    has_quota: bool = True
 
     @property
     def headcount(self) -> Decimal:
@@ -254,7 +256,8 @@ def _snapshot_from_mapping(row: dict[str, Any]) -> LegacyHeadcountSnapshot | Non
     people_cost = _as_decimal(_first_value(row, *COST_FIELD_ALIASES)) or Decimal("0")
     equity_sbc = _as_decimal(_first_value(row, *SBC_FIELD_ALIASES)) or Decimal("0")
     open_req = _as_decimal(_first_value(row, *OPEN_REQ_ALIASES)) or Decimal("0")
-    quota = _as_decimal(_first_value(row, *QUOTA_ARR_ALIASES)) or Decimal("0")
+    loaded_quota = _as_decimal(_first_value(row, *QUOTA_ARR_ALIASES))
+    quota = loaded_quota or Decimal("0")
     productive_quota = _as_decimal(_first_value(row, *PRODUCTIVE_QUOTA_ALIASES)) or Decimal("0")
     return LegacyHeadcountSnapshot(
         period=period,
@@ -269,6 +272,7 @@ def _snapshot_from_mapping(row: dict[str, Any]) -> LegacyHeadcountSnapshot | Non
         quota_capacity_arr=q_money(quota),
         productive_quota_capacity_arr=q_money(productive_quota),
         plan_source=str(_first_value(row, "plan_source") or ""),
+        has_quota=loaded_quota is not None,
     )
 
 
@@ -336,6 +340,39 @@ def _load_typed_headcount_rows(
     return out
 
 
+def _version_filter(
+    session: Session, table_name: str, organization_id: uuid.UUID, version: str
+) -> tuple[list[str], dict[str, Any]]:
+    """The same version rule every other budget and forecast table follows."""
+    from app.services.dashboard.query_utils import (
+        _budget_version_predicates,
+        _forecast_version_predicates,
+        _table_columns,
+    )
+
+    if version == "Budget":
+        return _budget_version_predicates(session, _table_columns(session, table_name), organization_id)
+    if version == "Forecast":
+        return _forecast_version_predicates(
+            session, table_name, organization_id, _table_columns(session, table_name)
+        )
+    return [], {}
+
+
+def _plan_table_loaded(session: Session, organization_id: uuid.UUID, version: str) -> bool:
+    """True when the headcount plan table holds this company's rows, for any version."""
+    table_name = PHYSICAL_HEADCOUNT_TABLES.get(version)
+    if version == "Actual" or not table_name or not _table_exists(session, table_name):
+        return False
+    return (
+        session.execute(
+            text(f'SELECT 1 FROM "{table_name}" WHERE CAST(organization_id AS text) = :organization_id LIMIT 1'),
+            {"organization_id": str(organization_id)},
+        ).first()
+        is not None
+    )
+
+
 def _load_physical_headcount_rows(
     session: Session,
     organization_id: uuid.UUID,
@@ -355,13 +392,10 @@ def _load_physical_headcount_rows(
     params: dict[str, Any] = {"organization_id": str(organization_id)}
     where = ["CAST(organization_id AS text) = :organization_id"]
     try:
-        if version == "Budget":
-            # Every loaded budget keeps its rows. Reporting reads the one in use, or the one selected.
-            from app.services.dashboard.query_utils import _budget_version_predicates, _table_columns
-
-            clauses, extra = _budget_version_predicates(session, _table_columns(session, table_name), organization_id)
-            where.extend(clauses)
-            params.update(extra)
+        # Every loaded budget and forecast keeps its rows. Reporting reads the one in use, or the one selected.
+        clauses, extra = _version_filter(session, table_name, organization_id, version)
+        where.extend(clauses)
+        params.update(extra)
         result = session.execute(text(f'SELECT * FROM "{table_name}" WHERE {" AND ".join(where)}'), params)
     except SQLAlchemyError as exc:
         _recover_db_session(session)
@@ -431,6 +465,9 @@ def load_legacy_headcount_rows(
     physical = _load_physical_headcount_rows(
         session, organization_id, version=version, start_period=start_period, end_period=end_period
     )
+    if _plan_table_loaded(session, organization_id, version):
+        # The older tables carry no version, so their rows would add a second plan beside the selected one.
+        return _dedupe_snapshots(physical)
     warehouse = _load_warehouse_headcount_rows(
         session, organization_id, version=version, start_period=start_period, end_period=end_period
     )

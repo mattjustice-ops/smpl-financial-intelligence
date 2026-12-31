@@ -229,7 +229,18 @@ def test_year_end_roster_is_who_is_on_the_books_in_december_with_bonus_net_of_co
                                        "employment_status": "Terminated", "hire_date": "2025-01-01",
                                        "termination_date": "2026-11-15", "base_salary": "90000"})
     rows = _payload(roster=[ae, leaver])["year_end_roster"]
-    assert rows == [{"id": "A1", "dept": "Sales", "lvl": "L4", "base": 120000.0, "bonus": 15000.0, "hire": "2025-01-01"}]
+    assert [r["id"] for r in rows] == ["A1"]
+    assert {k: rows[0][k] for k in ("dept", "lvl", "base", "bonus", "commission", "hire", "req")} == {
+        "dept": "Sales", "lvl": "L4", "base": 120000.0, "bonus": 15000.0, "commission": 55000.0, "hire": "2025-01-01",
+        "req": ""}
+
+
+def test_a_planned_hire_names_the_requisition_it_fills() -> None:
+    hire = employee_from_loaded_row({"employee_id": "FEMP-1", "employee_name": "Taylor Davis", "department": "Sales",
+                                     "employment_status": "Planned", "hire_date": "2026-11-01", "base_salary": "100000",
+                                     "region": "South", "source": "Forecast_Open_Requisitions.csv FREQ-0013"})
+    [row] = _payload(roster=[hire])["year_end_roster"]
+    assert (row["name"], row["region"], row["req"]) == ("Taylor Davis", "South", "FREQ-0013")
 
 
 def test_no_year_end_roster_without_a_loaded_roster() -> None:

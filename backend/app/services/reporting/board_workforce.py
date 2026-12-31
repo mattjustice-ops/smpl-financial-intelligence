@@ -15,6 +15,7 @@ staff, a run-rate reasonableness check.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import defaultdict
 from datetime import date
@@ -304,16 +305,31 @@ def _roster_rows(roster: list[RosterEmployee], close: date) -> list[dict[str, An
     return sorted(rows, key=lambda r: (order[r["dept"]], r["id"]))
 
 
+def _req_of(source: str) -> str:
+    """The requisition a planned hire fills, as the employee file names it."""
+    found = re.search(r"\b(?:FREQ|BREQ|REQ)-\d+\b", source or "")
+    return found.group(0) if found else ""
+
+
 def _year_end_rows(roster: list[RosterEmployee], year_end: date) -> list[dict[str, Any]]:
-    """Employees on the roster at the year's last month: the next budget's beginning heads, levels and pay."""
+    """Employees on the roster at the year's last month: the next budget's beginning people, levels and pay."""
     rows = [
         {
             "id": e.employee_id,
+            "name": e.name,
             "dept": e.department,
+            "sub": e.sub_department,
+            "role": e.role,
             "lvl": e.level or "",
+            "region": e.region or "",
             "base": _money(e.salary_annual),
             "bonus": _money(e.bonus_annual),
+            "commission": _money(e.commission_annual),
+            "sbc": _money(e.equity_sbc_annual),
+            "quota": _money(e.quota_capacity_arr),
+            "ramp": e.months_to_full_productivity,
             "hire": e.hire_date.isoformat() if e.hire_date else None,
+            "req": _req_of(e.source),
         }
         for e in roster
         if on_roster(e, year_end)
@@ -493,6 +509,9 @@ def workforce_board_payload(
 
     plan_index = defaultdict(lambda: [Decimal(0), Decimal(0)])
     for row in plan:
+        # A forecast saved before quota was on its rows shows no capacity, not $0 and not another file's.
+        if not row.has_quota and row.period.replace(day=1) > close:
+            continue
         slot = plan_index[row.period.replace(day=1)]
         slot[0] += row.quota_capacity_arr
         slot[1] += row.productive_quota_capacity_arr

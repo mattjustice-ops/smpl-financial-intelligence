@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from app.services.demo_csv.loader import BUDGET_TABLES_WITHOUT_PERIOD
 from app.services.forecast_version_gl import version_detail_problems
 from app.services.reporting.period_utils import to_period
 
@@ -21,6 +22,7 @@ SCHEDULE = "budget_commission_schedule"
 ROLLFORWARD = "budget_deferred_commissions_rollforward"
 INCOME = "budget_income_statement"
 HEADCOUNT = "budget_headcount_plan"
+ROSTER = "budget_employees"
 
 
 def _period(value: Any) -> Optional[str]:
@@ -86,6 +88,36 @@ def _detail_failures(tables: dict[str, list[dict[str, Any]]], expected: list[str
     missing = [p for p in expected if p not in heads]
     if missing:
         failures.append(f"{HEADCOUNT}: no headcount for {', '.join(missing)}.")
+    failures.extend(_roster_failures(tables, expected))
+    return failures
+
+
+def _roster_failures(tables: dict[str, list[dict[str, Any]]], expected: list[str]) -> list[str]:
+    """The people list and the headcount rows are the same people, by department, every month."""
+    people = tables.get(ROSTER) or []
+    if not people:
+        return ["This budget has no list of people. Open it in the Budget Engine and save it again."]
+    failures: list[str] = []
+    plan: dict[tuple[str, str], float] = {}
+    for row in tables.get(HEADCOUNT) or []:
+        p = _period(row.get("period"))
+        if p:
+            key = (p, str(row.get("department") or "").strip())
+            plan[key] = plan.get(key, 0.0) + (_num(row, "headcount_ending") or 0.0)
+    for p in expected:
+        listed: dict[str, int] = {}
+        for row in people:
+            hired, left = str(row.get("hire_date") or "")[:7], str(row.get("termination_date") or "")[:7]
+            if (hired and hired > p) or (left and left <= p):
+                continue
+            dept = str(row.get("department") or "").strip()
+            listed[dept] = listed.get(dept, 0) + 1
+        for dept in sorted(set(listed) | {d for (month, d) in plan if month == p}):
+            if listed.get(dept, 0) != plan.get((p, dept), 0.0):
+                failures.append(
+                    f"{ROSTER} {p}: {listed.get(dept, 0)} people in {dept or 'no department'} "
+                    f"and {plan.get((p, dept), 0.0):.0f} in the headcount plan."
+                )
     return failures
 
 
@@ -106,7 +138,7 @@ def budget_promotion_failures(
         seen: dict[str, dict[str, Any]] = {}
         bad = 0
         outside: set[str] = set()
-        for row in rows:
+        for row in rows if table not in BUDGET_TABLES_WITHOUT_PERIOD else []:
             p = _period(row.get("period"))
             if p is None:
                 bad += 1

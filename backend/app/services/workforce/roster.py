@@ -54,6 +54,12 @@ class RosterEmployee:
     productivity_ramp_pct: Decimal | None
     months_to_full_productivity: int | None
     annual_cash_cost: Decimal
+    name: str = ""
+    sub_department: str = ""
+    source: str = ""
+    # A budgeted raise: the share added to pay from this date on. The salary above is before the raise.
+    merit_pct: Decimal | None = None
+    merit_date: date | None = None
 
     @property
     def planned(self) -> bool:
@@ -130,6 +136,11 @@ def employee_from_loaded_row(row: dict[str, Any]) -> RosterEmployee:
         productivity_ramp_pct=None,
         months_to_full_productivity=_int(row.get("productivity_ramp_months")),
         annual_cash_cost=cash_cost if cash_cost is not None else _cash_cost(salary, variable, benefits),
+        name=_text(row.get("employee_name")),
+        sub_department=_text(row.get("sub_department")),
+        source=_text(row.get("source")),
+        merit_pct=_dec(row.get("merit_increase_pct")),
+        merit_date=_day(row.get("merit_effective_date")),
     )
 
 

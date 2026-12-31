@@ -495,7 +495,7 @@ button.lock-tag.lock-link:focus-visible{outline:1px solid var(--accent);outline-
 <script src="/shared/smpl-demo-seed.js?v=13"></script>
 <script src="/shared/smpl-bootstrap-demo.js?v=6"></script>
 <script src="/shared/smpl-plan-mc.js?v=3"></script>
-<script src="/shared/smpl-workforce-groups.js?v=2"></script>
+<script src="/shared/smpl-workforce-groups.js?v=3"></script>
 <script src="/shared/smpl-commission-policy.js?v=3"></script>
 <script src="/shared/working-days.js?v=3"></script>
 <script>
@@ -571,6 +571,11 @@ function hcLevels(dept) {
 function hcDataFlags() {
   const start = hcStart();
   const msgs = [];
+  const wf = budgetWorkforce();
+  const forecastEnd = (wf.heads_total || [])[hcWorkforceIndex(wf, start.month)];
+  if (start.total && forecastEnd != null && forecastEnd !== start.total) {
+    msgs.push(`The forecast in use ends ${start.month} with ${forecastEnd} people and the forecast employee file lists ${start.total}. The budget starts from the employee file.`);
+  }
   if (!start.total) {
     msgs.push(start.loadedMonth
       ? `Roster is loaded through ${start.loadedMonth}, not ${start.month}: beginning levels and pay are not loaded, so payroll is $0.`
@@ -2907,7 +2912,7 @@ function splitHireVsBackfill(totalHire, remainingBackfill) {
 }
 
 function pushSalesHireCohorts(opts) {
-  const { n, kind, group, segs, mi, p, moLbl, hireRowByKey, waterfallHires, cohorts, allocBySeg } = opts;
+  const { n, kind, group, segs, mi, p, moLbl, hireRowByKey, waterfallHires, cohorts, allocBySeg, seats } = opts;
   if (n <= 0) return;
   const alloc = allocBySeg || allocateHeadsByShare(n, segs);
   const prefix = kind === 'backfill' ? 'Backfill' : 'Growth hire';
@@ -2926,7 +2931,14 @@ function pushSalesHireCohorts(opts) {
     };
     hireRowByKey[key] = row;
     waterfallHires.push(row);
+    const mine = [];
+    for (let i = 0; i < count; i++) {
+      const seat = { key: hcSalesSeatKey(group === 'nb' ? 'sales' : 'cs', p, seats.length), segId: s.id, region: s.region, role: s.role };
+      seats.push(seat);
+      mine.push(seat.key);
+    }
     cohorts.push({
+      seats: mine,
       startMi: mi, segId: s.id, group, hired: count, remaining: count,
       monthlyFull: s.monthlyFull, curve: s.hireCurve, key,
     });
@@ -2978,9 +2990,12 @@ function allocateHeadsByShare(n, segs) {
 
 /**
  * Apply attrition: existing bench first (so waterfall existing capacity drops with the remaining heads),
- * then oldest hire cohorts. Returns { exits, bySeg } for pairing same-month backfills.
+ * then oldest hire cohorts. `bench` holds the people on each segment; the last one hired leaves first.
+ * Returns { exits, bySeg, leavers } for pairing same-month backfills. A leaver is an employee id, or the
+ * seat of a hire made this year. Headcount and payroll remove the same people.
  */
-function applyAttritionToPool(existingMap, cohorts, group, attrCount, segments) {
+function applyAttritionToPool(existingMap, cohorts, group, attrCount, segments, bench) {
+  const leavers = [];
   let left = attrCount;
   const bySeg = {};
   const groupSegs = segments.filter(s => s.group === group);
@@ -2998,6 +3013,7 @@ function applyAttritionToPool(existingMap, cohorts, group, attrCount, segments) 
     for (const s of groupSegs) {
       const t = Math.min(existingMap[s.id] || 0, takeBySeg[s.id] || 0);
       existingMap[s.id] = (existingMap[s.id] || 0) - t;
+      bench[s.id].splice(0, t).forEach(m => leavers.push({ key: m.id, segId: s.id }));
       bySeg[s.id] = (bySeg[s.id] || 0) + t;
       took += t;
     }
@@ -3010,10 +3026,11 @@ function applyAttritionToPool(existingMap, cohorts, group, attrCount, segments) 
     if (c.group !== group || c.remaining <= 0) continue;
     const t = Math.min(c.remaining, left);
     c.remaining -= t;
+    c.seats.splice(c.seats.length - t, t).forEach(key => leavers.push({ key, segId: c.segId }));
     bySeg[c.segId] = (bySeg[c.segId] || 0) + t;
     left -= t;
   }
-  return { exits: attrCount - left, bySeg };
+  return { exits: attrCount - left, bySeg, leavers };
 }
 
 /**
@@ -3115,7 +3132,11 @@ function buildSalesPlanFromDemand(fyNb, fyExp, fyChurnContAnnual) {
   const coverPct = team.nbReady && fyNb > 0 ? Math.min(100, (existingNbQuota / fyNb) * 100) : null;
   const hirePct = coverPct != null ? 100 - coverPct : null;
   const existingHeads = {};
-  for (const s of segments) existingHeads[s.id] = s.heads;
+  const bench = {};
+  for (const s of segments) {
+    existingHeads[s.id] = s.heads;
+    bench[s.id] = s.members.slice().sort((a, b) => b.hire.localeCompare(a.hire) || String(b.id).localeCompare(String(a.id)));
+  }
 
   const cohorts = []; // { startMi, segId, group, hired, remaining, monthlyFull, curve, key }
   const waterfallExisting = segments.map(s => ({
@@ -3177,32 +3198,41 @@ function buildSalesPlanFromDemand(fyNb, fyExp, fyChurnContAnnual) {
 
     const nbAttr = Math.min(bopAes, autoNbAttr[p] || 0);
     const csAttr = Math.min(bopCs, autoCsAttr[p] || 0);
-    const nbAttrRes = applyAttritionToPool(existingHeads, cohorts, 'nb', nbAttr, segments);
-    const csAttrRes = applyAttritionToPool(existingHeads, cohorts, 'cs', csAttr, segments);
+    const nbAttrRes = applyAttritionToPool(existingHeads, cohorts, 'nb', nbAttr, segments, bench);
+    const csAttrRes = applyAttritionToPool(existingHeads, cohorts, 'cs', csAttr, segments, bench);
     nbAttritionYtd += nbAttrRes.exits;
     csAttritionYtd += csAttrRes.exits;
 
     const moLbl = MO[mi];
     const hireArgs = { mi, p, moLbl, hireRowByKey, waterfallHires, cohorts };
+    const nbSeats = [];
+    const csSeats = [];
     // Backfill into the same seats attrition emptied → existing capacity drops; the hire's ramp replaces it.
     pushSalesHireCohorts({
-      ...hireArgs, n: nbBackfillHire, kind: 'backfill', group: 'nb', segs: nbSegs,
+      ...hireArgs, seats: nbSeats, n: nbBackfillHire, kind: 'backfill', group: 'nb', segs: nbSegs,
       allocBySeg: allocateBackfillToExits(nbBackfillHire, nbSegs, nbAttrRes.bySeg),
     });
-    pushSalesHireCohorts({ ...hireArgs, n: nbGrowthHire, kind: 'growth', group: 'nb', segs: nbSegs });
+    pushSalesHireCohorts({ ...hireArgs, seats: nbSeats, n: nbGrowthHire, kind: 'growth', group: 'nb', segs: nbSegs });
     pushSalesHireCohorts({
-      ...hireArgs, n: csBackfillHire, kind: 'backfill', group: 'cs', segs: csSegs,
+      ...hireArgs, seats: csSeats, n: csBackfillHire, kind: 'backfill', group: 'cs', segs: csSegs,
       allocBySeg: allocateBackfillToExits(csBackfillHire, csSegs, csAttrRes.bySeg),
     });
-    pushSalesHireCohorts({ ...hireArgs, n: csGrowthHire, kind: 'growth', group: 'cs', segs: csSegs });
+    pushSalesHireCohorts({ ...hireArgs, seats: csSeats, n: csGrowthHire, kind: 'growth', group: 'cs', segs: csSegs });
 
     let nbExistCap = 0;
     let csExistCap = 0;
     let nbHireCap = 0;
     let csHireCap = 0;
 
+    // Everyone carrying a closer or CSM quota this month. The capacity rows are their sum.
+    const reps = [];
     for (const s of segments) {
-      const cap = s.heads > 0 ? s.benchMonths[mi] * (existingHeads[s.id] || 0) / s.heads : 0;
+      let cap = 0;
+      bench[s.id].forEach(m => {
+        const ramp = rampPct(m.curve, m.tenure + mi + 1);
+        reps.push({ id: m.id, group: s.group, annual: m.annual, ramp });
+        cap += m.annual / 12 * ramp;
+      });
       const wf = waterfallExisting.find(r => r.id === s.id);
       if (wf) wf.months[mi] = cap;
       if (s.group === 'nb') nbExistCap += cap;
@@ -3211,7 +3241,9 @@ function buildSalesPlanFromDemand(fyNb, fyExp, fyChurnContAnnual) {
 
     for (const c of cohorts) {
       if (c.remaining <= 0) continue;
-      const cap = c.remaining * c.monthlyFull * rampPct(c.curve, mi - c.startMi + 1);
+      const ramp = rampPct(c.curve, mi - c.startMi + 1);
+      const cap = c.remaining * c.monthlyFull * ramp;
+      c.seats.forEach(seat => reps.push({ seat, group: c.group, annual: c.monthlyFull * 12, ramp }));
       const row = hireRowByKey[c.key];
       if (row) row.months[mi] = cap;
       if (c.group === 'nb') nbHireCap += cap;
@@ -3263,6 +3295,11 @@ function buildSalesPlanFromDemand(fyNb, fyExp, fyChurnContAnnual) {
       endingNbHire,
       endingCsHire,
       segEnds,
+      reps,
+      nbSeats,
+      csSeats,
+      nbLeavers: nbAttrRes.leavers,
+      csLeavers: csAttrRes.leavers,
       nbMonthQuota,
       csMonthQuota,
       nbExistQuota: nbExistCap,
@@ -3379,6 +3416,10 @@ function salesHiresPlan() {
       csBackfill: r.csBackfill || 0,
       salesAttr: r.nbAttrition || 0,
       csAttr: r.csAttrition || 0,
+      salesSeats: r.nbSeats || [],
+      csSeats: r.csSeats || [],
+      salesLeavers: r.nbLeavers || [],
+      csLeavers: r.csLeavers || [],
     };
   }
   return out;
@@ -3415,6 +3456,9 @@ function hcRosterPeople() {
       start: null,
       hire: r.hire || null,
       req: r.req || '',
+      role: r.role || '',
+      region: r.region || '',
+      emp: r,
       heads: 1,
     });
   });
@@ -3457,35 +3501,24 @@ function hcRosterReqByEmployee() {
   return out;
 }
 
-/** People who leave, in the same order payroll removes them. A copy of the roster is used. */
-function hcDepartures(dept, countsByMonth) {
-  const list = hcRosterPeople().filter(p => p.dept === dept).map(p => ({ ...p }));
-  const left = [];
-  BUD_P.forEach(p => {
-    const n = Math.max(0, Math.round(countsByMonth[p] || 0));
-    if (!n) return;
-    const before = list.map(person => person.id);
-    hcExitsByMix(list, n);
-    const stay = {};
-    list.forEach(person => { stay[person.id] = true; });
-    before.forEach(id => { if (!stay[id]) left.push(id); });
-  });
-  return left;
-}
-
+/** Each backfill takes the seat of someone who left the same territory and role, and keeps that seat's requisition. */
 function hcAssignBackfills(rows, sales) {
   const reqOf = hcRosterReqByEmployee();
   ['sales', 'cs'].forEach(dept => {
-    const counts = {};
-    BUD_P.forEach(p => { counts[p] = dept === 'sales' ? sales[p].salesAttr : sales[p].csAttr; });
-    const leavers = hcDepartures(dept, counts);
+    const leavers = [];
+    const segOf = {};
+    BUD_P.forEach(p => {
+      sales[p][dept + 'Leavers'].forEach(l => leavers.push({ ...l }));
+      sales[p][dept + 'Seats'].forEach(s => { segOf[s.key] = s.segId; });
+    });
     const seats = rows.filter(r => r.source === 'sales' && r.dept === dept && r.kind === 'backfill')
       .sort((a, b) => String(a.start).localeCompare(String(b.start)) || String(a.seatKey).localeCompare(String(b.seatKey)));
-    seats.forEach((seat, i) => {
-      const leaver = leavers[i];
+    seats.forEach(seat => {
+      const leaver = leavers.find(l => !l.filled && l.segId === segOf[seat.seatKey]) || leavers.find(l => !l.filled);
       if (!leaver) { seat.kind = 'new'; return; }
-      seat.fills = leaver;
-      seat.id = reqOf[leaver] || seat.seatKey;
+      leaver.filled = true;
+      seat.fills = leaver.key;
+      seat.id = reqOf[leaver.key] || seat.seatKey;
     });
   });
 }
@@ -3578,12 +3611,16 @@ function hcSyncSalesReqs() {
         if (moved[key]) continue;
         const kind = i < backfillNeed ? 'backfill' : 'new';
         const prev = old.find(r => r.seatKey === key || r.id === key);
+        const seat = sales[p][dept + 'Seats'][i] || { role: '', region: '' };
+        // The Sales tab names the seat. A title typed over it stays.
+        const role = prev && prev.role && prev.role !== prev.seatRole ? prev.role : seat.role;
+        const place = { role, seatRole: seat.role, region: seat.region };
         if (prev) {
           const day = /^\d{4}-\d{2}-\d{2}$/.test(prev.start || '') ? prev.start.slice(8, 10) : '01';
-          next.push({ ...prev, seatKey: key, dept, heads: 1, start: p + '-' + day, source: 'sales', kind });
+          next.push({ ...prev, ...place, seatKey: key, dept, heads: 1, start: p + '-' + day, source: 'sales', kind });
         } else {
           next.push({
-            id: key, seatKey: key, dept, level: lv0, salary: comp0.salary, bonusPct: comp0.bonusPct,
+            ...place, id: key, seatKey: key, dept, level: lv0, salary: comp0.salary, bonusPct: comp0.bonusPct,
             start: p + '-01', heads: 1, source: 'sales', kind,
           });
         }
@@ -3602,27 +3639,22 @@ function hcTeamHeads(list) {
   return out;
 }
 
-/**
- * Departments for new hires in a plan group that covers several (R&D / Product, G&A / Support). Each hire goes to
- * the department furthest below its share of the December roster, so the group keeps its department mix.
- */
+/** Department for each new hire in a plan group that covers several. The group keeps its December mix. */
 function hcHireTeams(groupKey, list, startTeams, heads) {
-  const teams = Object.keys(startTeams).length ? Object.keys(startTeams).sort() : [plGroupDepts(groupKey)[0]];
-  const startTotal = teams.reduce((s, team) => s + (startTeams[team] || 0), 0);
-  const now = hcTeamHeads(list);
-  const out = {};
-  for (let i = 0; i < heads; i++) {
-    const total = teams.reduce((s, team) => s + (now[team] || 0), 0) + 1;
-    let best = teams[0];
-    let bestGap = -Infinity;
-    teams.forEach(team => {
-      const gap = (startTotal ? startTeams[team] / startTotal : 1 / teams.length) * total - (now[team] || 0);
-      if (gap > bestGap + 1e-9) { best = team; bestGap = gap; }
-    });
-    now[best] = (now[best] || 0) + 1;
-    out[best] = (out[best] || 0) + 1;
-  }
-  return out;
+  const start = Object.keys(startTeams).length ? startTeams : { [plGroupDepts(groupKey)[0]]: 0 };
+  return WF_GROUPS.placeHires(start, hcTeamHeads(list), heads);
+}
+
+/** Take these people off the list, by employee id or by the Sales seat they were hired into. Returns how many were on it. */
+function hcRemoveNamed(list, leavers) {
+  let n = 0;
+  leavers.forEach(l => {
+    const i = list.findIndex(person => person.id === l.key || (person.seatKey && person.seatKey === l.key));
+    if (i < 0) return;
+    list.splice(i, 1);
+    n += 1;
+  });
+  return n;
 }
 
 function hcReduce(list, level, n) {
@@ -3662,7 +3694,8 @@ function hcPoolAvgSalary(list) {
   return heads > 0 ? pay / heads : 0;
 }
 
-function computeHcPlan() {
+/** `people`, when given, collects everyone on staff in the year with the month each person leaves. */
+function computeHcPlan(people) {
   seedHcDefaults();
   seedHcOps();
   hcSeedReqsFromGrid();
@@ -3687,6 +3720,7 @@ function computeHcPlan() {
   for (const d of HC_DEPTS) {
     staff[d.key] = roster.filter(p => p.dept === d.key).map(p => ({ ...p }));
     startTeams[d.key] = hcTeamHeads(staff[d.key]);
+    if (people) people.push(...staff[d.key]);
   }
 
   for (const p of BUD_P) {
@@ -3745,16 +3779,25 @@ function computeHcPlan() {
           const split = hcHireTeams(d.key, list, startTeams[d.key], heads);
           Object.keys(split).forEach(team => {
             teamHires[team] = (teamHires[team] || 0) + split[team];
-            list.push({
-              id: r.id,
-              level: r.level || WF_GROUPS.NO_LEVEL,
-              salary,
-              bonusAnnual: salary * bonusPct / 100,
-              merit: false,
-              start: r.start,
-              team,
-              heads: split[team],
-            });
+            for (let i = 0; i < split[team]; i++) {
+              const person = {
+                id: r.id,
+                req: r,
+                seatKey: r.source === 'sales' ? r.seatKey : '',
+                dept: d.key,
+                level: r.level || WF_GROUPS.NO_LEVEL,
+                role: r.role || '',
+                region: r.region || '',
+                salary,
+                bonusAnnual: salary * bonusPct / 100,
+                merit: false,
+                start: r.start,
+                team,
+                heads: 1,
+              };
+              list.push(person);
+              if (people) people.push(person);
+            }
           });
           levelHires[r.level || WF_GROUPS.NO_LEVEL] = (levelHires[r.level || WF_GROUPS.NO_LEVEL] || 0) + heads;
           hireTot += heads;
@@ -3781,13 +3824,23 @@ function computeHcPlan() {
         if (monthDays) healthHeads += h * (days / monthDays);
       });
 
+      let staffed = people ? list.slice() : null;
+      const markLeft = kind => {
+        if (!staffed) return;
+        const here = new Set(list);
+        staffed.forEach(person => { if (!here.has(person)) { person.end = p; person.endKind = kind; } });
+        staffed = list.slice();
+      };
       let attrExits = 0;
       let rifExitCount = 0;
       let severanceAmt = 0;
       const avgSal = hcPoolAvgSalary(list);
       if (d.fromSales) {
-        const attrN = salesAuto[p] ? ((d.key === 'sales' ? salesAuto[p].salesAttr : salesAuto[p].csAttr) || 0) : 0;
-        if (attrN > 0) attrExits = hcExitsByMix(list, attrN);
+        const attrN = salesAuto[p] ? (salesAuto[p][d.key + 'Attr'] || 0) : 0;
+        // The people the Sales tab took out of quota capacity are the ones who leave payroll.
+        if (attrN > 0) attrExits = hcRemoveNamed(list, salesAuto[p][d.key + 'Leavers'] || []);
+        if (attrN > attrExits) attrExits += hcExitsByMix(list, attrN - attrExits);
+        markLeft('Attrition');
       } else {
         const attrN = (attritionPlan[d.key] && attritionPlan[d.key][p]) || 0;
         if (attrN > 0) attrExits = hcExitsByMix(list, attrN);
@@ -3796,6 +3849,7 @@ function computeHcPlan() {
           const n = hl[lv] || 0;
           if (n < 0) attrExits += hcReduce(list, lv, -n);
         });
+        markLeft('Attrition');
         const deptRifs = periodRifs.filter(r => r.dept === d.key);
         for (const rif of deptRifs) {
           const n = Math.max(0, Math.round(Number(rif.heads) || 0));
@@ -3805,6 +3859,7 @@ function computeHcPlan() {
           const weeks = rif.weeks != null ? Math.max(0, Number(rif.weeks) || 0) : (hcPolicySeveranceWeeks(d.key, p, rates) || 0);
           severanceAmt += actually * avgSal * (weeks / 52);
         }
+        markLeft('Reduction');
       }
 
       const endingByLevel = {};
@@ -4030,7 +4085,7 @@ function salesTeamPlan() {
     const s = segs[id] || (segs[id] = { id, region: territory, group, role: e.role, heads: 0, annual: 0, members: [], rampCount: {} });
     s.heads += 1;
     s.annual += e.annual_quota_arr || 0;
-    s.members.push({ tenure: e.tenure_months, monthly: (e.annual_quota_arr || 0) / 12, curve });
+    s.members.push({ id: e.employee_id, hire: e.hire_period || '', tenure: e.tenure_months, monthly: (e.annual_quota_arr || 0) / 12, curve });
     if (e.ramp_months != null) s.rampCount[e.ramp_months] = (s.rampCount[e.ramp_months] || 0) + 1;
   }
   const groupHeads = { nb: 0, cs: 0 };
@@ -4055,6 +4110,7 @@ function salesTeamPlan() {
       fy27PerHead,
       fy27Existing: s.heads * fy27PerHead,
       monthlyFull: fy27PerHead / 12,
+      members: s.members.map(m => ({ id: m.id, hire: m.hire, tenure: m.tenure, annual: m.monthly * 12 * lift, curve: m.curve })),
       benchMonths: BUD_P.map((_, mi) => s.members.reduce((n, m) => n + m.monthly * lift * rampPct(m.curve, m.tenure + mi + 1), 0)),
       groupLabel: s.group === 'nb' ? 'New Business' : 'Customer Success',
     };
@@ -13277,32 +13333,148 @@ function budgetGlDetailRows(vid, org, asOf) {
   return out;
 }
 
-/** Heads, hires and exits by department from the Headcount tab, with pay and stock comp from the same budget's accounts. */
-function budgetHeadcountRows(vid, org, asOf, detail) {
+/**
+ * Everyone this budget pays: the December roster, then one person per planned hire. A hire has no employee number
+ * yet, so it takes a budget one. Headcount, requisitions and quota rows all read this list.
+ */
+function budgetPeople() {
+  const people = [];
+  computeHcPlan(people);
+  let n = 0;
+  people.filter(x => !x.emp)
+    .sort((a, b) => String(a.start).localeCompare(String(b.start)) || String(a.id).localeCompare(String(b.id)) || a.team.localeCompare(b.team))
+    .forEach(x => { n += 1; x.empId = 'BEMP-' + String(BUDGET_YEAR).slice(2) + String(n).padStart(3, '0'); });
+  people.forEach(x => { if (x.emp) x.empId = x.id; });
+  return people;
+}
+
+function budgetOnStaff(person, p) {
+  return !(person.start && person.start.slice(0, 7) > p) && !(person.end && person.end <= p);
+}
+
+/** Quota by person and month: closers and CSMs as the Sales tab counts them, everyone else in Sales at their own quota. */
+function budgetQuotaLines(people) {
+  const sales = computeSalesPlan();
+  const team = salesTeamInputs() || {};
+  const curves = (team.ramp && team.ramp.curves) || {};
+  const types = team.quota_types || {};
+  const byKey = {};
+  people.forEach(x => { byKey[x.emp ? x.empId : x.seatKey] = x; });
+  const out = [];
+  BUD_P.forEach((p, mi) => {
+    const counted = new Set();
+    sales.byPeriod[p].reps.forEach(r => {
+      const person = byKey[r.id || r.seat];
+      if (r.id) counted.add(r.id);
+      if (!person || !budgetOnStaff(person, p)) return;
+      out.push({ p, person, type: r.group === 'nb' ? 'Bookings ARR' : 'Expansion ARR', annual: r.annual, ramp: r.ramp });
+    });
+    (team.employees || []).forEach(e => {
+      const type = types[e.role];
+      const person = byKey[e.employee_id];
+      if (!type || counted.has(e.employee_id) || !person || !budgetOnStaff(person, p) || type === 'Bookings ARR') return;
+      const curve = curves[String(e.ramp_months)];
+      const annual = e.annual_quota_arr || 0;
+      if (type === 'Expansion ARR' && annual > 0) return;
+      out.push({ p, person, type, annual, ramp: annual && curve ? rampPct(curve, e.tenure_months + mi + 1) : 1 });
+    });
+  });
+  return out;
+}
+
+function budgetQuotaRows(vid, org, asOf, lines) {
+  const cents = v => Math.round(v * 100) / 100;
+  return lines.map(({ p, person, type, annual, ramp }) => ({
+    budget_version_id: vid, organization_id: org, version: 'Budget', period: p, as_of_period: asOf,
+    employee_id: person.empId, rep_name: person.emp ? person.emp.name || '' : '', quota_status: person.emp ? 'Filled' : 'Open Req',
+    role: person.role, sub_department: person.emp ? person.emp.sub || '' : '', department: person.team, region: person.region,
+    quota_type: type, hire_period: String(person.emp ? person.emp.hire || '' : person.start).slice(0, 7),
+    annual_quota_arr: cents(annual), monthly_quota_arr: cents(annual / 12), ramp_pct: ramp,
+    ramped_monthly_quota_arr: cents(annual / 12 * ramp),
+    source: 'Budget Engine Sales tab',
+  }));
+}
+
+/** The people list, in the employee file's own columns. Benefits load is this budget's payroll tax, 401(k) and health rates. */
+function budgetRosterRows(vid, org, asOf, people, quotaLines) {
+  const rates = hcPayrollRates();
+  const cents = v => Math.round(v * 100) / 100;
+  const health = rates.health.reduce((s, v) => s + (v || 0), 0);
+  const quotaOf = new Map();
+  quotaLines.forEach(l => { if (!quotaOf.has(l.person)) quotaOf.set(l.person, l.annual); });
+  const target = {};
+  ((salesTeamInputs() || {}).employees || []).forEach(e => { if (e.commission_target != null) target[e.role] = e.commission_target; });
+  const raise = rates.meritMonth != null && rates.meritRate ? BUDGET_YEAR + '-' + String(rates.meritMonth + 1).padStart(2, '0') + '-01' : '';
+  return people.map(x => {
+    const e = x.emp;
+    const commission = e ? Number(e.commission) || 0 : (quotaOf.has(x) ? target[x.role] || 0 : 0);
+    const pay = x.salary + x.bonusAnnual;
+    const load = pay > 0 ? (rates.taxRate || 0) + (rates.k401Rate || 0) + health / pay : 0;
+    const cash = (pay + commission) * (1 + load);
+    const sbc = e && e.sbc != null ? Number(e.sbc) : null;
+    const quota = quotaOf.get(x) || 0;
+    const end = x.end ? x.end + '-' + String(new Date(Number(x.end.slice(0, 4)), Number(x.end.slice(5, 7)), 0).getDate()).padStart(2, '0') : '';
+    return {
+      budget_version_id: vid, organization_id: org, version: 'Budget', scenario: 'Budget', as_of_period: asOf,
+      employee_id: x.empId, employee_name: e ? e.name || '' : '', department: x.team, sub_department: e ? e.sub || '' : '',
+      role: x.role, level: x.level, region: x.region, employment_status: e ? 'Active' : 'Planned',
+      hire_date: e ? e.hire || '' : x.start, termination_date: end, termination_type: x.endKind || '',
+      base_salary: cents(x.salary), variable_comp: cents(x.bonusAnnual + commission), commission_target: cents(commission),
+      merit_increase_pct: x.merit && raise ? rates.meritRate : '', merit_effective_date: x.merit ? raise : '',
+      equity_sbc_annual: sbc == null ? '' : sbc, benefits_load_pct: Math.round(load * 1e6) / 1e6,
+      fully_loaded_cash_cost: cents(cash), fully_loaded_gaap_cost: cents(cash + (sbc || 0)),
+      quota_carrying: quota > 0 ? 'Yes' : 'No', annual_quota_arr: cents(quota),
+      productivity_ramp_months: e && e.ramp != null ? e.ramp : '',
+      source: e ? 'December ' + (BUDGET_YEAR - 1) + ' forecast roster' : 'Budget planned hire (' + hcReqShown(x.req) + ')',
+    };
+  });
+}
+
+/** Every requisition on the Headcount tab, one row per seat. A frozen department's seats are on hold and are not in headcount. */
+function budgetRequisitionRows(vid, org, asOf, people) {
+  const rows = [];
+  const cfg = activeHcCfg();
+  (STATE.hcReqs || []).forEach(r => {
+    const hired = people.filter(x => !x.emp && x.id === r.id);
+    const heads = Math.max(0, Math.round(Number(r.heads) || 0));
+    const group = HC_DEPTS.find(d => d.key === r.dept) || {};
+    const held = !group.fromSales && !!(cfg.freeze && cfg.freeze[r.dept]);
+    for (let i = 0; i < heads; i++) {
+      const x = hired[i];
+      const replaces = r.kind === 'backfill' && r.fills ? r.fills : '';
+      rows.push({
+        budget_version_id: vid, organization_id: org, version: 'Budget', scenario: 'Budget', as_of_period: asOf,
+        req_id: hcReqShown(r) + (i ? '-' + (i + 1) : ''), department: x ? x.team : hcDeptLabel(r.dept),
+        role: r.role || '', level: r.level || '', region: r.region || '',
+        status: held ? 'On hold' : 'Open', approved_flag: held ? 'No' : 'Yes',
+        replacement_vs_new: replaces ? 'Replacement' : 'New', replaces_employee_id: replaces,
+        planned_start_date: r.start || '', target_hire_date: r.start || '',
+        salary_annual_override: Math.round((Number(r.salary) || 0) * 100) / 100,
+        source: x ? x.empId + ' planned start ' + r.start : '',
+      });
+    }
+  });
+  return rows;
+}
+
+/** Heads, hires and exits by department from the Headcount tab, with pay and stock comp from the same budget's accounts and quota from its Sales tab. */
+function budgetHeadcountRows(vid, org, asOf, detail, quotaLines, reqs) {
   const plan = computeHcPlan();
-  const pay = {};
-  detail.forEach(r => {
-    if (r.line_type === 'cogs') return;
-    const kind = r.expense_type === PL_GL_SBC_TYPE ? 'sbc'
-      : (/^(Salaries and Wages|Bonus|Severance|Payroll Taxes|Benefits|Retirement Match)$/.test(r.expense_type) ? 'cash' : null);
-    if (!kind) return;
-    const slot = pay[r.period + '|' + r.department] || (pay[r.period + '|' + r.department] = { cash: 0, sbc: 0 });
-    slot[kind] += r.amount;
+  const pay = WF_GROUPS.payByDepartment(detail);
+  const quota = {};
+  quotaLines.forEach(l => {
+    const key = l.p + '|' + l.person.team;
+    const slot = quota[key] || (quota[key] = { annual: 0, ramped: 0 });
+    slot.annual += l.annual;
+    slot.ramped += l.annual * l.ramp;
   });
   const rows = [];
   BUD_P.forEach(p => HC_DEPTS.forEach(d => {
     const teams = plan[p].teams[d.key];
     Object.keys(teams).sort().forEach(team => {
-      const h = teams[team];
-      const cost = pay[p + '|' + team];
-      rows.push({
-        budget_version_id: vid, organization_id: org, version: 'Budget', scenario: 'Budget', period: p, as_of_period: asOf,
-        department: team, headcount_beginning: h.bop, new_hires: h.hires, attrition: h.exits, headcount_ending: h.ending,
-        monthly_cash_payroll_cost: cost ? Math.round(cost.cash * 100) / 100 : '',
-        monthly_gaap_payroll_cost: cost ? Math.round((cost.cash + cost.sbc) * 100) / 100 : '',
-        monthly_sbc: cost ? Math.round(cost.sbc * 100) / 100 : '',
-        plan_source: 'engine',
-      });
+      const stamp = { budget_version_id: vid, organization_id: org, version: 'Budget', scenario: 'Budget', period: p, as_of_period: asOf };
+      const open = reqs.filter(r => r.department === team && r.planned_start_date.slice(0, 7) === p).length;
+      rows.push(WF_GROUPS.headcountRow(stamp, team, teams[team], pay[p + '|' + team], quota[p + '|' + team], open));
     });
   }));
   return rows;
@@ -13322,6 +13494,8 @@ function budgetSaveProblems(tables) {
     ['rd', 'research_and_development', 'Research & Development'], ['ga', 'general_and_administrative', 'General & Administrative'],
     ['da', 'depreciation_and_amortization', 'Depreciation'], ['interest', 'interest_expense', 'Interest'], ['tax', 'tax_expense', 'Tax']];
   const plan = computeHcPlan();
+  const sales = computeSalesPlan();
+  const moved = new Set((STATE.hcReqs || []).filter(r => r.seatKey && r.source !== 'sales').map(r => r.seatKey));
   const gtm = computeGtmPlan();
   if (BUD_P.some(p => gtm[p].mqls == null)) out.push('Marketing program spend is not planned, so it would save as $0. ' + (gtmDataFlags()[0] || ''));
   const names = { cogsPct: 'Cost of revenue', da: 'Depreciation', interest: 'Interest', taxPct: 'Tax' };
@@ -13340,6 +13514,15 @@ function budgetSaveProblems(tables) {
     const heads = (tables.budget_headcount_plan || []).filter(r => r.period === p).reduce((t, r) => t + r.headcount_ending, 0);
     if (!heads) out.push(month(p) + ': no headcount.');
     else if (heads !== plan[p].headsTotal) out.push(month(p) + ': headcount by department is ' + heads + ' and the plan is ' + plan[p].headsTotal + '.');
+    const listed = (tables.budget_employees || []).filter(r => !(r.hire_date && r.hire_date.slice(0, 7) > p)
+      && !(r.termination_date && r.termination_date.slice(0, 7) <= p)).length;
+    if (heads && listed !== plan[p].headsTotal) out.push(month(p) + ': the people list has ' + listed + ' and the plan is ' + plan[p].headsTotal + '.');
+    // A seat moved out of Sales takes its quota with it.
+    const team = sales.byPeriod[p];
+    const capacity = team.totalMonthQuota - team.reps.filter(r => r.seat && moved.has(r.seat)).reduce((t, r) => t + r.annual / 12 * r.ramp, 0);
+    const quota = (tables.budget_sales_quotas || []).filter(r => r.period === p && /^(Bookings|Expansion) ARR$/.test(r.quota_type))
+      .reduce((t, r) => t + r.ramped_monthly_quota_arr, 0);
+    if (Math.abs(quota - capacity) > 1) out.push(month(p) + ': quota by person is ' + money(quota) + ' and the Sales tab is ' + money(capacity) + '.');
   });
   return out;
 }
@@ -13433,7 +13616,10 @@ function buildBudgetTableRows(vid, orgId) {
     };
   });
   const detail = budgetGlDetailRows(vid, org, asOf);
-  const headcount = budgetHeadcountRows(vid, org, asOf, detail);
+  const people = budgetPeople();
+  const quotaLines = budgetQuotaLines(people);
+  const requisitions = budgetRequisitionRows(vid, org, asOf, people);
+  const headcount = budgetHeadcountRows(vid, org, asOf, detail, quotaLines, requisitions);
   const marketing = [];
   BUD_P.forEach(p => {
     const g = gtm[p];
@@ -13461,6 +13647,9 @@ function buildBudgetTableRows(vid, orgId) {
     budget_bookings_summary: bookings,
     budget_marketing_pipeline: marketing,
     budget_headcount_plan: headcount,
+    budget_employees: budgetRosterRows(vid, org, asOf, people, quotaLines),
+    budget_open_requisitions: requisitions,
+    budget_sales_quotas: budgetQuotaRows(vid, org, asOf, quotaLines),
   };
   if (detail.length) tables.budget_gl_detail = detail;
   return Object.assign(tables, buildBudgetCommissionRows(vid, org, asOf));
