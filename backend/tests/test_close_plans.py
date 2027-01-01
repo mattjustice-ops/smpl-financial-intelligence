@@ -25,6 +25,7 @@ def books(monkeypatch):
         {"id": "b26", "name": "2026 Budget"}, {"id": "b27", "name": "2027 Budget"}])
     monkeypatch.setattr(cp, "reporting_forecast_version_id", lambda db, org: "q4")
     monkeypatch.setattr(cp, "get_active_budget_version", lambda db, org: SimpleNamespace(id="b26"))
+    monkeypatch.setattr(cp, "ledger_version_names", lambda db, org_id: {"Actual", "Forecast", "Forecast:q4", "Budget"})
     saved = {"2026-07": dict(JULY)}
     monkeypatch.setattr(cp, "saved_plans", lambda db, org_id, period: saved.get(period))
     return saved
@@ -65,6 +66,21 @@ def test_blank_picks_save_the_versions_in_use(books):
         "forecast_version_id": "q4", "forecast_name": "Q4 forecast", "budget_version_id": "b26", "budget_name": "2026 Budget"}
     with pytest.raises(ValueError, match="plan_not_loaded"):
         cp.plans_in_view(None, ORG, "not-there", None)
+
+
+@pytest.mark.parametrize("loaded, kept", [
+    ({"Actual"}, (None, None)),
+    ({"Actual", "Budget"}, (None, "2026 Budget")),
+    ({"Actual", "Forecast"}, ("Q4 forecast", None)),
+])
+def test_a_company_without_a_forecast_or_budget_still_closes(books, monkeypatch, loaded, kept):
+    monkeypatch.setattr(cp, "ledger_version_names", lambda db, org_id: loaded)
+    plans = cp.plans_in_view(None, ORG, None, None)
+    assert (plans["forecast_name"], plans["budget_name"]) == kept
+    status = ve.record_allow(_db_with_blob(_blob()), ORG.id, "2026-07", allowed_by="Owner", plans=plans)
+    assert status["allowed"] is True
+    books["2026-07"] = plans
+    assert _open("2026-07")[2]["missing"] == []
 
 
 def test_finalize_saves_them_and_reopening_keeps_them():
