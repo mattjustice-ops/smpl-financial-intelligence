@@ -279,6 +279,8 @@ class Question:
     customer_action: str = ""
     # SMPL default shown on the call sheet; a gate still resolves only on an explicit answer.
     default: str | None = None
+    # A dollar amount is accepted as well as ``choices``.
+    amount: bool = False
 
 
 READINESS_GATES: tuple[Question, ...] = (
@@ -398,6 +400,15 @@ CASE_CASH_PCT = tuple(str(p) for p in range(1, 26))
 CASE_AMOUNT = ("100000", "250000", "500000", "1000000", "2500000", "5000000", "10000000")
 OVERSPEND_PCT = tuple(str(p) for p in range(5, 55, 5))
 
+# The lowest cash balance the company wants to hold. The amount is the company's cash floor setting
+# (organization_profiles.cash_floor), so the board, exports and engines read the answer itself. Not a gate.
+CASH_MINIMUM_ID = "7.60"
+CASH_MINIMUM: tuple[Question, ...] = (
+    Question(CASH_MINIMUM_ID, "cash_minimum",
+             "Is there a cash minimum you want to hold or compare against? Enter the dollar amount, or no minimum",
+             ("none",), amount=True),
+)
+
 # The company's plan risk appetite: when a plan is on watch or breaks, and the levers management will pull.
 # The Forecast and Budget Engines and the Plan Assurance service read them (plan_risk_policy.py); with no
 # answer, the cutoff or lever is reported as not set. No module is gated on them.
@@ -512,7 +523,7 @@ SCORE_INPUTS: tuple[Question, ...] = (
 ALL_QUESTIONS: dict[str, Question] = {
     q.id: q
     for q in (*READINESS_GATES, *SUBSCRIPTION_GATE, *CUSTOMER_RETURNS, *CRM_STAGE_GATE, *COMMISSION_POLICY_GATE,
-              *SALES_PLAN, *PLAN_RISK, *DATA_SOURCES, *SCORE_INPUTS)
+              *SALES_PLAN, *CASH_MINIMUM, *PLAN_RISK, *DATA_SOURCES, *SCORE_INPUTS)
 }
 
 NORMALIZATION_GATES: dict[str, dict[str, object]] = {
@@ -562,6 +573,11 @@ NORMALIZATION_GATES: dict[str, dict[str, object]] = {
             "7.29": ("7.14", ("capitalized", "expensed")),
         },
     },
+    "cash_minimum": {
+        "name": "Cash Minimum",
+        "questions": CASH_MINIMUM,
+        "resolved_values": None,
+    },
     "plan_risk": {
         "name": "Plan Risk Policy",
         "questions": PLAN_RISK,
@@ -583,6 +599,8 @@ def catalog() -> dict[str, object]:
 
     def q(x: Question) -> dict[str, object]:
         out: dict[str, object] = {"id": x.id, "section": x.section, "prompt": x.prompt, "choices": list(x.choices)}
+        if x.amount:
+            out["amount"] = True
         if x.effect:
             out.update(effect=x.effect, consequence=x.consequence, customer_action=x.customer_action)
         return out

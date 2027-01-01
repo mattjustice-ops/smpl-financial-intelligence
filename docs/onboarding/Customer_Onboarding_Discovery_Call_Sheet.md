@@ -280,6 +280,14 @@ Ask which they trust and can supply; skip what is irrelevant:
 
 7.25 and 7.26 are always asked; 7.27–7.29 are asked when commissions are paid (7.14 capitalized or expensed).
 
+### Cash minimum *(Recommended)*
+
+> **How SMPL uses the answer:** this is the company's cash floor. The board, the MD&A exports, and the Forecast and Budget Engines compare cash to it, and 7.45–7.47 below are measured against it. With no minimum, those comparisons are left out.
+
+| # | Question | Choices | Answer |
+|---|----------|---------|--------|
+| 7.60 | **Is there a cash minimum** you want to hold or compare against? | Dollar amount / no minimum | |
+
 ### Plan risk policy *(Recommended)*
 
 > **How SMPL uses the answers:** these are the company's own cutoffs for when a Budget or Forecast is on watch or breaks, and the levers management says it will pull. The Forecast and Budget Engine stress tests and the Plan Assurance service read them: the cash watch and alarm bands (7.43–7.44) and the ARR miss line (7.51) set what each Monte Carlo trial counts as a shortfall; 7.45 decides when a December cash floor breach is high severity; 7.46–7.50 and 7.52 turn the stress results into Healthy / Watch / Break; 7.53–7.54 size the "cut programs" and "collect faster" management actions; 7.55–7.58 decide when one named stress case (a deal slip, a lead-cost overshoot) is a watch or a break. SMPL does not supply defaults. An unanswered cutoff or lever is shown as "not set", and the rate or action that depends on it is not reported.
@@ -410,7 +418,7 @@ Ask only if CRM or HRIS is in scope and ambiguity appears after (or before) conn
 Data ownership + readiness gates (Section 0) → company snapshot → systems & owners → ARR/MRR/churn definitions → trials / past_due / usage min-vs-overage → ARR methodology → rev-rec & renewal/cancel → systems of record → modules → FYE/currency/entities.
 
 **Should cover if time:**  
-Pipeline stage meanings · headcount/contractor · multi-account billing · live-only data · cost of revenue policy + payroll by department (7.7–7.8) · commission capitalization policy, payout timing and clawbacks (7.14–7.20, 7.41–7.42) · quota and comp plan (7.25–7.29) · plan risk policy (7.43–7.58) · payroll register, AP and AR subledgers, supporting schedules, collections history, first MRR dates, expansion/contraction reasons, and usage or compute suppliers (7.30–7.40, 7.59) · access acknowledgment (Section 10).
+Pipeline stage meanings · headcount/contractor · multi-account billing · live-only data · cost of revenue policy + payroll by department (7.7–7.8) · commission capitalization policy, payout timing and clawbacks (7.14–7.20, 7.41–7.42) · quota and comp plan (7.25–7.29) · cash minimum (7.60) · plan risk policy (7.43–7.58) · payroll register, AP and AR subledgers, supporting schedules, collections history, first MRR dates, expansion/contraction reasons, and usage or compute suppliers (7.30–7.40, 7.59) · access acknowledgment (Section 10).
 
 **Recommended extras (label clearly):**  
 How Forecast is built today · trusted drivers · multiple ARR intents · adjusted metrics by audience · close calendar + GL cutoff artifacts · allocations, accrual / reversal practice, audit adjustments (7.9–7.13).

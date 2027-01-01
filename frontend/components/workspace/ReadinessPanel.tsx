@@ -7,6 +7,7 @@ type Question = {
   section: string;
   prompt: string;
   choices: string[];
+  amount?: boolean;
   effect?: string;
   consequence?: string;
   customer_action?: string;
@@ -98,6 +99,11 @@ const KIND_LABEL: Record<string, string> = {
 
 function choiceLabel(c: string): string {
   return c.replace(/_/g, " ");
+}
+
+function withCommas(amount: string): string {
+  const [whole, ...cents] = amount.split(".");
+  return [whole.replace(/\B(?=(\d{3})+(?!\d))/g, ","), ...cents].join(".");
 }
 
 function pct(v: number): string {
@@ -193,6 +199,34 @@ export function ReadinessPanel({ organizationId }: { organizationId: string }) {
           </p>
         ) : null}
       </div>
+      {q.amount ? (
+        <div className="flex items-center gap-3 text-xs text-slate-200">
+          <label className="flex items-center gap-1">
+            <span className="text-slate-500">$</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label={q.prompt}
+              placeholder="Dollar amount"
+              disabled={answerFor(q.id) === "none"}
+              value={answerFor(q.id) === "none" ? "" : withCommas(answerFor(q.id))}
+              onChange={(e) => {
+                const typed = e.target.value.replace(/[^0-9.]/g, "");
+                setDraft((d) => ({ ...d, [q.id]: typed || null }));
+              }}
+              className="w-32 rounded-md border border-white/15 bg-slate-950 px-2 py-1 text-right disabled:opacity-40"
+            />
+          </label>
+          <label className="flex items-center gap-1 text-slate-400">
+            <input
+              type="checkbox"
+              checked={answerFor(q.id) === "none"}
+              onChange={(e) => setDraft((d) => ({ ...d, [q.id]: e.target.checked ? "none" : null }))}
+            />
+            No minimum
+          </label>
+        </div>
+      ) : (
       <select
         value={answerFor(q.id)}
         onChange={(e) => setDraft((d) => ({ ...d, [q.id]: e.target.value || null }))}
@@ -205,6 +239,7 @@ export function ReadinessPanel({ organizationId }: { organizationId: string }) {
           </option>
         ))}
       </select>
+      )}
     </li>
   );
 
