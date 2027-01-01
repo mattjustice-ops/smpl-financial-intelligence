@@ -163,6 +163,24 @@ def company_cash_floor(db: Session, organization_id: uuid.UUID) -> float | None:
     return None if not found or found[0] in (None, "") else float(found[0])
 
 
+def set_company_cash_floor(db: Session, organization_id: uuid.UUID, amount: str | None) -> None:
+    """Set or clear the cash floor and leave the rest of the profile alone. Caller owns the transaction."""
+    if not _has_column(db, PROFILE_TABLE, CASH_FLOOR):
+        if amount is None:
+            return
+        raise CompanyProfileRejected("The company profile table is not set up yet.")
+    values = {"org": str(organization_id), "floor": _clean_amount(amount)}
+    if amount is None:
+        sql = f"update {PROFILE_TABLE} set {CASH_FLOOR} = null, updated_at = current_timestamp where organization_id = :org"
+        values.pop("floor")
+    else:
+        sql = (
+            f"insert into {PROFILE_TABLE} (organization_id, {CASH_FLOOR}) values (:org, :floor) "
+            f"on conflict (organization_id) do update set {CASH_FLOOR} = excluded.{CASH_FLOOR}, updated_at = current_timestamp"
+        )
+    db.execute(text(sql), values)
+
+
 def upsert_company_profile(
     db: Session,
     organization_id: uuid.UUID,

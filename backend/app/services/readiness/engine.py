@@ -17,6 +17,7 @@ Rules carried from the spec:
 from __future__ import annotations
 
 from dataclasses import replace
+from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
 from app.services.readiness.registry import (
@@ -29,6 +30,7 @@ from app.services.readiness.registry import (
     SCORE_INPUTS,
     Module,
     ObjectEvidence,
+    Question,
 )
 
 READY = "READY"
@@ -38,15 +40,31 @@ UNAVAILABLE = "UNAVAILABLE"
 STATUS_FACTOR = {READY: 1.0, PARTIAL: 0.5, UNAVAILABLE: 0.0}
 
 
+def _clean_answer(question: Question, value: Any) -> str | None:
+    """The stored form of an answer, or None when it is not allowed."""
+    text = str(value).strip().lower()
+    if text in question.choices:
+        return text
+    if not question.amount:
+        return None
+    try:
+        amount = Decimal(text.replace("$", "").replace(",", "").strip())
+    except InvalidOperation:
+        return None
+    if not amount.is_finite() or amount <= 0:
+        return None
+    return str(int(amount)) if amount == int(amount) else f"{amount:.2f}"
+
+
 def normalize_answers(raw: Mapping[str, Any] | None) -> dict[str, str]:
-    """Keep only catalog questions with an allowed choice."""
+    """Keep only catalog questions with an allowed answer."""
     out: dict[str, str] = {}
     for qid, value in (raw or {}).items():
         q = ALL_QUESTIONS.get(str(qid))
         if q is None or value is None:
             continue
-        v = str(value).strip().lower()
-        if v in q.choices:
+        v = _clean_answer(q, value)
+        if v is not None:
             out[q.id] = v
     return out
 
@@ -58,8 +76,9 @@ def validate_answers(raw: Mapping[str, Any]) -> list[str]:
         q = ALL_QUESTIONS.get(str(qid))
         if q is None:
             errors.append(f"Unknown question id: {qid}")
-        elif value is not None and str(value).strip().lower() not in q.choices:
-            errors.append(f"{qid}: '{value}' is not one of {', '.join(q.choices)}")
+        elif value is not None and _clean_answer(q, value) is None:
+            allowed = f"a dollar amount above zero or {', '.join(q.choices)}" if q.amount else f"one of {', '.join(q.choices)}"
+            errors.append(f"{qid}: '{value}' is not {allowed}")
     return errors
 
 
