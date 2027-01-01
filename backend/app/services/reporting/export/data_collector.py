@@ -278,6 +278,7 @@ def collect_reporting_bundle(
         organization_id,
         start_period=start,
         end_period=end,
+        as_of=as_of,
         **dashboard_filters,
     )
     comparison_financial = collect_comparison_financial_statements(
@@ -285,6 +286,7 @@ def collect_reporting_bundle(
         organization_id,
         start_period=start,
         end_period=end,
+        as_of=as_of,
     )
     marketing_comparison = collect_marketing_comparison(
         db,
@@ -591,6 +593,7 @@ def collect_board_platform_bundle(
         organization_id,
         start_period=start,
         end_period=end,
+        as_of=as_of,
         **dashboard_filters,
     )
     comparison_financial = collect_comparison_financial_statements(
@@ -598,6 +601,7 @@ def collect_board_platform_bundle(
         organization_id,
         start_period=start,
         end_period=end,
+        as_of=as_of,
     )
 
     bundle = ReportingBundle(

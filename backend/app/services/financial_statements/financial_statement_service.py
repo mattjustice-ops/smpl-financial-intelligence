@@ -216,8 +216,11 @@ def _gl_statement_rows(
     start_period: date,
     end_period: date,
     which: Literal["balance_sheet", "cash_flow"],
+    as_of_period: date | None = None,
 ) -> list[dict[str, Any]]:
-    balance, cash_flow = gl_balance_sheet_and_cash_flow_by_period(session, organization_id, scenario)
+    """``as_of_period`` is the month being closed: forecast months after it open on that close, as on the board."""
+    close = {"roll_from_close": True, "as_of": to_period(as_of_period)} if as_of_period else {}
+    balance, cash_flow = gl_balance_sheet_and_cash_flow_by_period(session, organization_id, scenario, **close)
     built = balance if which == "balance_sheet" else cash_flow
     start, end = month_start(start_period), month_start(end_period)
     out: list[dict[str, Any]] = []
@@ -233,14 +236,18 @@ def _gl_statement_rows(
     return sorted(out, key=lambda r: r["period"])
 
 
-def gl_balance_rows(session: Session, organization_id: uuid.UUID, scenario: str, start_period: date, end_period: date) -> list[dict[str, Any]]:
+def gl_balance_rows(
+    session: Session, organization_id: uuid.UUID, scenario: str, start_period: date, end_period: date, as_of_period: date | None = None
+) -> list[dict[str, Any]]:
     """Monthly balance sheet rows built from GL activity and opening balances."""
-    return _gl_statement_rows(session, organization_id, scenario, start_period, end_period, "balance_sheet")
+    return _gl_statement_rows(session, organization_id, scenario, start_period, end_period, "balance_sheet", as_of_period)
 
 
-def gl_cash_flow_rows(session: Session, organization_id: uuid.UUID, scenario: str, start_period: date, end_period: date) -> list[dict[str, Any]]:
+def gl_cash_flow_rows(
+    session: Session, organization_id: uuid.UUID, scenario: str, start_period: date, end_period: date, as_of_period: date | None = None
+) -> list[dict[str, Any]]:
     """Monthly indirect cash flow rows built from the GL, with the cash check."""
-    return _gl_statement_rows(session, organization_id, scenario, start_period, end_period, "cash_flow")
+    return _gl_statement_rows(session, organization_id, scenario, start_period, end_period, "cash_flow", as_of_period)
 
 
 def row_value(row: dict[str, Any], key: str) -> Decimal:
@@ -433,11 +440,11 @@ def statement(
             mappings = INCOME_STATEMENT_LINES
         elif statement_type == "balance_sheet":
             table = GL_TABLE
-            source = gl_balance_rows(session, organization_id, scenario_name, s, e)
+            source = gl_balance_rows(session, organization_id, scenario_name, s, e, as_of_period)
             mappings = BALANCE_SHEET_LINES
         else:
             table = GL_TABLE
-            source = gl_cash_flow_rows(session, organization_id, scenario_name, s, e)
+            source = gl_cash_flow_rows(session, organization_id, scenario_name, s, e, as_of_period)
             mappings = CASH_FLOW_LINES
         periods.update(r["period"] for r in source)
         rows.extend(normalize_rows(organization_id, scenario_name, table, source, mappings))
@@ -570,11 +577,11 @@ def source_reconciliation_validations(
 
         # A GL balance sheet account the statements cannot classify is left out of every line,
         # so it would surface only as an unexplained balance check or cash flow difference.
-        for row in gl_balance_rows(session, organization_id, scenario_name, s, e):
+        for row in gl_balance_rows(session, organization_id, scenario_name, s, e, as_of_period):
             if row_value(row, "unmapped"):
                 results.append(_validation(scenario_name, row["period"], "gl_balance_sheet_accounts_classified", Decimal("0"), row_value(row, "unmapped"), [GL_TABLE]))
 
-        for row in gl_cash_flow_rows(session, organization_id, scenario_name, s, e):
+        for row in gl_cash_flow_rows(session, organization_id, scenario_name, s, e, as_of_period):
             if row_value(row, "unclassified"):
                 results.append(_validation(scenario_name, row["period"], "gl_cash_flow_activity_classified", Decimal("0"), row_value(row, "unclassified"), [GL_TABLE]))
             ocf = row_value(row, "net_cash_from_operating_activities")

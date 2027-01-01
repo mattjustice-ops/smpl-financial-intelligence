@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 from app.services.commentary.claim_verify import _to_decimal
@@ -23,9 +24,11 @@ from app.services.reporting.export.board_slide_commentary_payload import (
     fmt_deck_var,
     fmt_deck_var_pct,
 )
-from app.services.reporting.export.period_views import qtd_periods
+from app.services.reporting.export.period_views import qtd_periods, ytd_periods
 from app.services.reporting.export.deck_payload_enriched import build_pl_detail_block
 from app.services.reporting.export.prompt5_deck import _marketing_by_channel
+from app.services.reporting.export.mda_package_data import loaded_sides
+from app.services.reporting.export.metric_registry import compute_net_new_arr
 from app.services.reporting.export.schemas import ReportingBundle
 from app.services.reporting.period_utils import prior_period, to_period
 
@@ -167,15 +170,12 @@ def _headcount_horizon_blocks(bundle: ReportingBundle, as_of: str, snap) -> tupl
     budget, _ = headcount_totals(bundle, as_of, "Budget")
     if actual <= 0 and snap.headcount:
         actual = int(snap.headcount)
-    if budget <= 0:
-        budget, _ = headcount_totals(bundle, as_of, "Forecast")
-    if budget <= 0:
-        budget = actual
 
+    # A company without a headcount budget has no budget to show. Forecast or actual is not one.
     block = {
-        "actual": str(actual),
-        "budget": str(budget),
-        "var": _fmt_headcount_var(actual, budget),
+        "actual": str(actual) if actual else "",
+        "budget": str(budget) if budget else "",
+        "var": _fmt_headcount_var(actual, budget) if actual and budget else "",
         "open_reqs": str(open_reqs),
     }
     return block, dict(block), dict(block)
@@ -211,13 +211,20 @@ def build_mda_package_payload(
     ebitda = _matrix_row(matrix, "EBITDA")
     cash_row = _matrix_row(matrix, "Ending Cash")
 
-    nn_roll = rollup_waterfall_metric(bundle, "arr", "new_arr", flow=True)
-    if nn_roll.current_month == ZERO:
-        nn_roll = rollup_waterfall_metric(bundle, "arr", "new_business", flow=True)
-    nn_roll.budget_qtd = _budget_qtd_waterfall(bundle, "new_arr") or _budget_qtd_waterfall(  # type: ignore[attr-defined]
-        bundle, "new_business"
+    # New business alone is not net new ARR. This is every movement, the same figure the deck shows.
+    def _net_new(periods: list[str], scenario: str) -> Decimal:
+        return sum((compute_net_new_arr(bundle, p, scenario) for p in periods), ZERO)
+
+    nn_h = _rollup_horizons(
+        SimpleNamespace(
+            current_month=_net_new([as_of], "Actual"),
+            budget_cm=_net_new([as_of], "Budget"),
+            qtd=_net_new(qtd_periods(as_of), "Actual"),
+            budget_qtd=_net_new(qtd_periods(as_of), "Budget"),
+            ytd=_net_new(ytd_periods(as_of), "Actual"),
+            budget_ytd=_net_new(ytd_periods(as_of), "Budget"),
+        )
     )
-    nn_h = _rollup_horizons(nn_roll)
 
     pl_detail = build_pl_detail_block(bundle, ts_data)
     sm_cm, sm_qtd, sm_ytd = _pl_horizon_blocks(pl_detail, "sm")
@@ -327,6 +334,14 @@ def build_mda_package_payload(
             ytd=hc_ytd,
         ),
     ]
+
+    # A side with nothing loaded is blank. Zero would read as a real budget of zero.
+    sides = loaded_sides(bundle, ts_data)
+    for row, family in zip(variance_rows, ("arr", "arr", "pl", "pl", "pl", "pl", "cash", "headcount")):
+        for horizon in ("period", "qtd", "ytd"):
+            for side in ("actual", "budget"):
+                if not sides[side][family]:
+                    row[horizon] = {**row[horizon], side: "", "var": "", "variance": "", "var_pct": ""}
 
     # The QTD/YTD blocks carry variance already; the current-month block did not,
     # so component commentary computed its own and drifted off the engine value.
@@ -468,8 +483,13 @@ def build_mda_package_payload(
     scored: list[tuple[Decimal, str, dict[str, Any]]] = []
     for key, label, cat, blk, higher_is_better in ro_candidates:
         var_dec = _to_decimal(str(blk.get("var") or ""))
-        if var_dec is None or var_dec == 0:
+        family = {"ARR": "arr", "Retention": "arr", "Cash": "cash"}.get(cat, "pl")
+        if var_dec is None or var_dec == 0 or not (sides["actual"][family] and sides["budget"][family]):
             continue
+        if family == "arr" and cat == "Retention":
+            # Losses are stored as negatives, so a higher figure is a smaller loss.
+            base = _to_decimal(str(blk.get("actual") or "")) or _to_decimal(str(blk.get("budget") or "")) or ZERO
+            higher_is_better = base < 0
         favorable = (var_dec > 0) if higher_is_better else (var_dec < 0)
         var_abs = abs(var_dec)
         scored.append(

@@ -769,7 +769,9 @@ _CF_KEYS = {
 
 
 def _cf_side(raw: dict | None) -> dict[str, float] | None:
-    if not raw or not any(value not in (None, 0, 0.0) for value in raw.values()):
+    # A cash balance alone is not a statement. Without a flow, the column would be all zeros.
+    flows = [value for name, value in (raw or {}).items() if name not in ("beginning_cash", "ending_cash")]
+    if not any(value not in (None, 0, 0.0) for value in flows):
         return None
     return {name: float(raw.get(source) or 0) for name, source in _CF_KEYS.items()}
 
