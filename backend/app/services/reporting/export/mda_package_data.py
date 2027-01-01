@@ -46,20 +46,6 @@ def _set_cell(ws, row: int, col: int, value: Any, *, number_format: str | None =
     cell = ws.cell(row, col, value)
     if number_format is not None:
         cell.number_format = number_format
-SUBTOTAL_COLS = {
-    "q1_actual": 14,
-    "q2_actual": 15,
-    "h1_actual": 16,
-    "fy_actual": 17,
-    "q1_budget": 18,
-    "q2_budget": 19,
-    "h1_budget": 20,
-    "fy_budget": 21,
-    "q1_var": 22,
-    "q2_var": 23,
-    "h1_var": 24,
-    "fy_var": 25,
-}
 
 
 def _company_prefix(bundle: ReportingBundle | None) -> str:
@@ -84,7 +70,13 @@ def _to_m(val: Decimal | float | int | None) -> float | None:
 
 
 # Subtotal blocks in column order: name, first month, last month.
-SPANS = (("q1", 0, 3), ("q2", 3, 6), ("h1", 0, 6), ("fy", 0, 12))
+SPANS = (("q1", 0, 3), ("q2", 3, 6), ("h1", 0, 6), ("q3", 6, 9), ("q4", 9, 12), ("fy", 0, 12))
+# Column N on: every span for Actual, then Budget, then the dollar variance, then the percent variance.
+SUBTOTAL_COLS = {
+    f"{name}_{block}": 14 + b * len(SPANS) + i
+    for b, block in enumerate(("actual", "budget", "var", "var_pct"))
+    for i, (name, _lo, _hi) in enumerate(SPANS)
+}
 Series = list[Any]
 
 
@@ -125,12 +117,14 @@ def _subtotals(values: Series, how: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for name, lo, hi in SPANS:
         part = values[lo:hi]
-        if how == "first":
+        if any(v is None for v in part):
+            out[name] = None
+        elif how == "first":
             out[name] = part[0]
         elif how == "last":
             out[name] = part[-1]
         else:
-            out[name] = None if any(v is None for v in part) else sum(part)
+            out[name] = sum(part)
     return out
 
 
@@ -157,7 +151,7 @@ def _write_line(
         _put(ws, row, SUBTOTAL_COLS[f"{name}_actual"], act, fmt)
         _put(ws, row, SUBTOTAL_COLS[f"{name}_budget"], bud, fmt)
         _put(ws, row, SUBTOTAL_COLS[f"{name}_var"], var, FMT_PCT if ratio else FMT_VAR_M)
-        _put(ws, row, SUBTOTAL_COLS[f"{name}_var"] + 4, None if ratio or var is None or not bud else var / abs(bud), FMT_PCT)
+        _put(ws, row, SUBTOTAL_COLS[f"{name}_var_pct"], None if ratio or var is None or not bud else var / abs(bud), FMT_PCT)
 
 
 def _put(ws, row: int, col: int, value: Any, number_format: str) -> None:

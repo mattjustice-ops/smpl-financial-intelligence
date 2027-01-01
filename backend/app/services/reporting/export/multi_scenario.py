@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date
+from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
@@ -39,9 +40,13 @@ def collect_comparison_waterfalls(
     start_period: str,
     end_period: str,
     scenarios: tuple[str, ...] | None = None,
+    as_of: str | None = None,
     **filters,
 ) -> dict[str, list[WaterfallSummaryRow]]:
-    """Merge waterfall rows from Actual, Budget, and Forecast API calls."""
+    """Merge waterfall rows from Actual, Budget, and Forecast API calls.
+
+    ``as_of`` is the month being closed: forecast ARR and cash after it open on that close, as on the board.
+    """
     merged: dict[str, list[WaterfallSummaryRow]] = {}
     scenario_list = scenarios or EXPORT_SCENARIOS
     base = {
@@ -64,7 +69,51 @@ def collect_comparison_waterfalls(
             except Exception:
                 continue
         merged[waterfall_name] = rows
+    if as_of:
+        _open_forecast_on_close(db, organization_id, merged, as_of=to_period(as_of), end_period=to_period(end_period))
     return merged
+
+
+def _open_forecast_on_close(
+    db: Session,
+    organization_id: uuid.UUID,
+    waterfalls: dict[str, list[WaterfallSummaryRow]],
+    *,
+    as_of: str,
+    end_period: str,
+) -> None:
+    """Give forecast months after the close the board's own opening and ending balances.
+
+    The stored forecast opens on whatever month it was made from, so a later close would not roll into it.
+    A month the board has no balance for has none here either.
+    """
+    from app.services.reporting.cash_walk_gl import gl_cash_walk
+    from app.services.reporting.period_utils import period_range
+    from app.services.reporting.three_statement_payload import roll_forecast_arr
+
+    def apply(name: str, opening: str, ending: str, balances: dict[str, tuple[float | None, float | None]]) -> None:
+        kept = []
+        for row in waterfalls.get(name) or []:
+            period = to_period(str(row.period)[:7])
+            if row.scenario == "Forecast" and period > as_of and row.waterfall_type in (opening, ending):
+                value = balances.get(period, (None, None))[0 if row.waterfall_type == opening else 1]
+                if value is None:
+                    continue
+                row = row.model_copy(update={"amount": Decimal(str(round(value, 2)))})
+            kept.append(row)
+        waterfalls[name] = kept
+
+    stored: dict[str, dict[str, dict[str, float | None]]] = {"Actual": {}, "Forecast": {}}
+    for row in waterfalls.get("arr") or []:
+        key = {"beginning": "arr_bop", "ending": "arr_eop"}.get(row.waterfall_type)
+        if key and row.scenario in stored:
+            stored[row.scenario].setdefault(to_period(str(row.period)[:7]), {})[key] = float(row.amount)
+    rolled = roll_forecast_arr(stored["Actual"], stored["Forecast"], as_of=as_of, periods=period_range(as_of, end_period))
+    apply("arr", "beginning", "ending", {p: (m.get("arr_bop"), m.get("arr_eop")) for p, m in rolled.items()})
+
+    if any(row.scenario == "Forecast" for row in waterfalls.get("cash_flow") or []):
+        walk = gl_cash_walk(db, organization_id, "forecast", as_of=as_of)
+        apply("cash_flow", "beginning_cash", "ending_cash", {p: (m.get("beginning_cash"), m.get("ending_cash")) for p, m in walk.items()})
 
 
 def collect_comparison_financial_statements(
@@ -73,7 +122,9 @@ def collect_comparison_financial_statements(
     *,
     start_period: str,
     end_period: str,
+    as_of: str | None = None,
 ) -> SummaryResponse | None:
+    """Actual, Budget and Forecast statements. ``as_of`` is the month being closed, which the forecast opens on."""
     fs_start, fs_end = _statement_dates(start_period, end_period)
     income_rows = []
     balance_rows = []
@@ -89,6 +140,7 @@ def collect_comparison_financial_statements(
                 scenario=scenario,
                 start_period=fs_start,
                 end_period=fs_end,
+                as_of_period=date(int(as_of[:4]), int(as_of[5:7]), 1) if as_of else None,
             )
             loaded_any = True
             income_rows.extend(block.income_statement.rows)
