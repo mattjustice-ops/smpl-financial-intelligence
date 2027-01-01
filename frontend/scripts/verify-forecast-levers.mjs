@@ -89,6 +89,7 @@ const sandbox = {
     querySelectorAll: () => [],
     querySelector: () => null,
     createElement: () => fakeEl("anon"),
+    addEventListener: () => {},
   },
   console,
   Chart: function () {},

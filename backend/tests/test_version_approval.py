@@ -85,37 +85,58 @@ def test_forecast_promote_requires_approval(db_session, monkeypatch) -> None:
     assert org.active_forecast_version_id is None
 
 
-def test_forecast_save_clears_approval(db_session, monkeypatch) -> None:
+def test_an_approved_or_locked_forecast_refuses_changes_until_it_is_unlocked(db_session, monkeypatch) -> None:
     org = _org(db_session)
     monkeypatch.setattr(fvs, "require_org_promoter", lambda db, oid: (org, None))
     monkeypatch.setattr(fvs, "get_organization_or_404", lambda db, oid, module=None: org)
-    monkeypatch.setattr(
-        fvs,
-        "resolve_org_reporting_window",
-        lambda db, o, as_of_period=None: ("2026-09", None, None),
-    )
+    monkeypatch.setattr(fvs, "resolve_org_reporting_window", lambda db, o, as_of_period=None: ("2026-09", None, None))
     version = ForecastVersion(
-        organization_id=org.id,
-        version_name="Draft A",
-        status="draft",
-        as_of_period="2026-09",
-        approved_at=datetime.now(timezone.utc),
-        results={"tables": {"forecast_income_statement": [{"period": "2026-10"}]}},
+        organization_id=org.id, version_name="Draft A", status="draft", as_of_period="2026-09", results={"tables": TABLES}
     )
     db_session.add(version)
     db_session.commit()
-    saved = fvs.save_forecast_draft(
-        db_session,
-        org.id,
-        version_name="Draft A",
-        tables={"forecast_income_statement": [{"period": "2026-10", "revenue": "2"}]},
-        version_id=version.id,
+
+    def save():
+        return fvs.save_forecast_draft(
+            db_session, org.id, version_name="Draft A", tables=TABLES, version_id=version.id
+        )
+
+    save()
+    assert fvs.lock_forecast_version(db_session, org.id, version.id).status == "locked"
+    with pytest.raises(HTTPException) as exc:
+        save()
+    assert exc.value.status_code == 409 and "locked" in str(exc.value.detail)
+    assert fvs.unlock_forecast_version(db_session, org.id, version.id).status == "draft"
+    save()
+
+    approved = fvs.approve_forecast_version(db_session, org.id, version.id)
+    assert approved.status == "locked" and approved.approved_at is not None
+    with pytest.raises(HTTPException):
+        save()
+    opened = fvs.unlock_forecast_version(db_session, org.id, version.id)
+    assert opened.approved_at is None
+    with pytest.raises(HTTPException) as exc:
+        fvs.promote_forecast_version(db_session, org.id, version.id)
+    assert "Approve" in str(exc.value.detail)
+
+
+def test_a_loaded_forecast_cannot_be_unlocked(db_session, monkeypatch) -> None:
+    org = _org(db_session)
+    monkeypatch.setattr(fvs, "require_org_promoter", lambda db, oid: (org, None))
+    monkeypatch.setattr(fvs, "get_organization_or_404", lambda db, oid, module=None: org)
+    now = datetime.now(timezone.utc)
+    version = ForecastVersion(
+        organization_id=org.id, version_name="Loaded", status="final", as_of_period="2026-09", approved_at=now, promoted_at=now
     )
-    assert saved.approved_at is None
-    assert saved.id == version.id
+    db_session.add(version)
+    db_session.commit()
+    with pytest.raises(HTTPException) as exc:
+        fvs.unlock_forecast_version(db_session, org.id, version.id)
+    assert exc.value.status_code == 409
+    assert db_session.get(ForecastVersion, version.id).approved_at is not None
 
 
-def test_forecast_approve_writes_version_copy_and_leaves_the_book(db_session, monkeypatch) -> None:
+def test_forecast_approve_locks_and_writes_nothing_until_load(db_session, monkeypatch) -> None:
     org = _org(db_session)
     active_id = uuid.uuid4()
     org.active_forecast_version_id = active_id
@@ -148,7 +169,10 @@ def test_forecast_approve_writes_version_copy_and_leaves_the_book(db_session, mo
     db_session.commit()
     approved = fvs.approve_forecast_version(db_session, org.id, version.id)
     assert approved.approved_at is not None
-    assert approved.status == "draft"
+    assert approved.status == "locked"
+    assert calls == {}
+    loaded = fvs.promote_forecast_version(db_session, org.id, version.id)
+    assert loaded.promoted_at is not None
     assert calls["tables"] == version.id
     assert calls["row_version"] == f"Forecast:{version.id}"
     assert calls["ledger"] == f"Forecast:{version.id}"
@@ -206,14 +230,23 @@ def test_budget_save_clears_approval_and_promote_requires_it(db_session, monkeyp
     assert "Approve" in str(exc.value.detail)
 
 
-def test_compare_choices_keep_approved_and_the_book_in_use(db_session, monkeypatch) -> None:
+def test_compare_choices_are_loaded_versions_and_the_book_in_use(db_session, monkeypatch) -> None:
     org = _org(db_session)
     now = datetime.now(timezone.utc)
     approved = ForecastVersion(
         id=uuid.uuid4(),
         organization_id=org.id,
-        version_name="Approved draft",
-        status="draft",
+        version_name="Approved and loaded",
+        status="final",
+        as_of_period="2026-09",
+        approved_at=now,
+        promoted_at=now,
+    )
+    not_loaded = ForecastVersion(
+        id=uuid.uuid4(),
+        organization_id=org.id,
+        version_name="Approved, not loaded",
+        status="locked",
         as_of_period="2026-09",
         approved_at=now,
     )
@@ -233,20 +266,21 @@ def test_compare_choices_keep_approved_and_the_book_in_use(db_session, monkeypat
         promoted_at=now,
     )
     org.active_forecast_version_id = in_use.id
-    db_session.add_all([approved, hidden, in_use, org])
+    db_session.add_all([approved, not_loaded, hidden, in_use, org])
     db_session.commit()
     monkeypatch.setattr(
         fvs,
         "ledger_version_names",
-        lambda db, oid: {f"Forecast:{approved.id}", f"Forecast:{in_use.id}"},
+        lambda db, oid: {f"Forecast:{approved.id}", f"Forecast:{not_loaded.id}", f"Forecast:{in_use.id}"},
     )
     monkeypatch.setattr(fvs, "get_active_forecast_version", lambda db, o: in_use)
     choices = fvs.forecast_compare_choices(db_session, org)
     names = [row["name"] for row in choices]
-    assert "Approved draft" in names
+    assert "Approved and loaded" in names
+    assert "Approved, not loaded" not in names
     assert "Book in use" in names
     assert "Unapproved draft" not in names
-    approved_choice = next(row for row in choices if row["name"] == "Approved draft")
+    approved_choice = next(row for row in choices if row["name"] == "Approved and loaded")
     assert approved_choice["approved"] is True
     in_use_choice = next(row for row in choices if row["name"] == "Book in use")
     assert in_use_choice["in_use"] is True

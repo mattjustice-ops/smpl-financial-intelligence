@@ -232,6 +232,32 @@ def pipeline_views(tables: dict[str, Any], as_of: str) -> dict[str, Any]:
     }
 
 
+LIVE_SOURCES = (
+    ("Opportunities", "forecast_opportunities"),
+    ("Marketing", "forecast_marketing_pipeline"),
+    ("Renewals", "forecast_renewal_pipeline"),
+    ("Open requisitions", "forecast_open_requisitions"),
+)
+
+
+def live_source_dates(db: Session, organization_id: uuid.UUID) -> list[dict[str, str | None]]:
+    """The day each forward-looking file was loaded."""
+    from app.services.dashboard.query_utils import _table_columns, table_exists
+
+    out = []
+    for label, name in LIVE_SOURCES:
+        taken = None
+        if table_exists(db, name):
+            columns = set(_table_columns(db, name))
+            if "created_at" in columns:
+                own = " and forecast_version_id is null" if "forecast_version_id" in columns else ""
+                taken = db.execute(
+                    text(f'select max(cast(created_at as text)) from "{name}" where organization_id = :org{own}'), {"org": str(organization_id)}
+                ).scalar()
+        out.append({"label": label, "date": str(taken)[:10] if taken else None})
+    return out
+
+
 def load_newest_pipeline(db: Session, organization_id: uuid.UUID, as_of: str) -> dict[str, Any]:
     """The newest pipeline import for months after ``as_of``, and the day it was taken. Empty when none is loaded."""
     from app.services.dashboard.query_utils import table_exists

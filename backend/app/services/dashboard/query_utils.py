@@ -118,7 +118,23 @@ def _forecast_row_version_clause(params: dict[str, Any]) -> str:
     if chosen and chosen != "loaded":
         params["forecast_copy_version"] = f"forecast:{chosen}".lower()
         clause += " or lower(trim(cast(version as text))) = :forecast_copy_version"
+    else:
+        clause += " or lower(trim(cast(version as text))) = 'forecast:original'"
     return clause + ")"
+
+
+def _original_forecast_clause(table_name: str) -> str:
+    """Rows of the original forecast. Its own copy once a newer opportunity import is loaded, else the unstamped rows."""
+    from app.services.demo_csv.loader import ORIGINAL_STAMP, PIPELINE_IMPORT_TABLES
+
+    plain = "(forecast_version_id is null or trim(cast(forecast_version_id as text)) = '')"
+    if table_name not in PIPELINE_IMPORT_TABLES:
+        return plain
+    own = f"cast(forecast_version_id as text) = '{ORIGINAL_STAMP}'"
+    return (
+        f'({own} or ({plain} and not exists (select 1 from "{table_name}" _of '
+        f"where _of.organization_id = :organization_id and cast(_of.forecast_version_id as text) = '{ORIGINAL_STAMP}')))"
+    )
 
 
 def _forecast_version_predicates(
@@ -137,7 +153,7 @@ def _forecast_version_predicates(
 
     chosen = get_compare_forecast_version()
     if chosen == "loaded":
-        clauses.append("(forecast_version_id is null or trim(cast(forecast_version_id as text)) = '')")
+        clauses.append(_original_forecast_clause(table_name))
         return clauses, params
     if chosen:
         params["forecast_version_id"] = chosen
@@ -149,8 +165,8 @@ def _forecast_version_predicates(
     version_id = resolve_reporting_forecast_version_id(db, organization_id)
     if version_id is None:
         # An approved copy is not the book in use. With no loaded final version,
-        # reporting stays on the unstamped Forecast rows.
-        clauses.append("(forecast_version_id is null or trim(cast(forecast_version_id as text)) = '')")
+        # reporting stays on the original forecast.
+        clauses.append(_original_forecast_clause(table_name))
         return clauses, params
     params["forecast_version_id"] = str(version_id)
     # Prefer rows stamped with the reporting version. Unstamped legacy rows are

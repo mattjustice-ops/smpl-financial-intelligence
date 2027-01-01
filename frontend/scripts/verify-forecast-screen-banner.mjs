@@ -29,7 +29,7 @@ for (const rel of files) {
   must(html, 'id="fcScreenVersionLabel"', rel + " header names the screen version");
   must(html, "function fcPaintScreenIdentity()", rel + " paints the header name");
   must(html, 'fcPaintScreenNote(\'\')', rel + " successful show clears the banner");
-  must(html, "Save updates to this draft to keep them.", rel + " unsaved draft still notes");
+  must(html, "Save Draft to keep them.", rel + " unsaved draft still notes");
   must(html, "has no saved statements", rel + " missing statements still notes");
   mustNot(html, "These are the saved statements. They are not loaded into the warehouse.", rel + " standing warehouse banner");
   mustNot(html, "Showing the forecast in use:", rel + " standing in-use banner");

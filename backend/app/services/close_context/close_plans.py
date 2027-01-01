@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.organization import Organization
@@ -49,6 +50,23 @@ def saved_plans(db: Session, organization_id: uuid.UUID, period: str) -> dict[st
 
     plans = _sections(_get_blob(db, organization_id, period)).get("close_plans")
     return plans if isinstance(plans, dict) else None
+
+
+def months_finalized_with(db: Session, organization_id: uuid.UUID, forecast_version_id: str) -> list[str]:
+    """Closed months that open on this forecast."""
+    from app.models.close_context_blob import CloseContextBlob
+
+    # Only the saved plans are read. A month's whole freeze pack is tens of megabytes.
+    rows = db.execute(
+        select(CloseContextBlob.as_of_period, CloseContextBlob.sections_json["close_plans"]).where(
+            CloseContextBlob.organization_id == organization_id
+        )
+    ).all()
+    return sorted(
+        str(period)
+        for period, plans in rows
+        if isinstance(plans, dict) and plans.get("forecast_version_id") == forecast_version_id
+    )
 
 
 def plans_for_month(

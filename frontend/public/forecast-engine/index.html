@@ -251,7 +251,9 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 .versions-slide{max-width:880px}
 .fc-screen-note{display:flex;align-items:center;justify-content:flex-start;gap:12px;flex-wrap:wrap;padding:10px 16px;border-bottom:0.5px solid var(--border);background:rgba(184,144,96,.18);color:var(--text);font-size:13px;font-weight:500}
 .fc-screen-note[hidden]{display:none !important}
-.fc-screen-version{max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fc-screen-version{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fc-locked #slideArea .hc-hire:disabled,.fc-locked #slideArea .note-input:disabled,.fc-locked #slideArea select:disabled{background:transparent;border-color:transparent;color:inherit;opacity:1;-webkit-appearance:none;appearance:none}
+.fc-locked #slideArea button:disabled{display:none}
 .ver-name{font-size:12px;font-weight:500;color:var(--text)}
 .ver-meta{font-size:10px;color:var(--text3);margin-top:2px}
 .ver-stats{font-size:11px;font-family:var(--mono);color:var(--text2);text-align:right;white-space:nowrap}
@@ -450,8 +452,8 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
   <div class="logo">SMPL <span style="color:var(--text3);font-weight:300;font-size:13px">· We make finance simple</span></div>
   <div class="topbar-right">
     <span class="period-badge" id="warehouseStatus">Loading warehouse…</span>
-    <span class="period-badge fc-screen-version" id="fcScreenVersionLabel" title="Forecast version on this screen">Forecast in use</span>
-    <select class="period-badge" id="forecastVersionBadge" aria-label="Forecast version"><option value="loaded">Forecast</option></select>
+    <span class="period-badge fc-screen-version" id="fcScreenVersionLabel" title="What can be changed on this screen">Live</span>
+    <select class="period-badge" id="forecastVersionBadge" aria-label="Forecast on this screen"><option value="live">Live</option></select>
     <select class="period-badge" id="budgetVersionBadge" aria-label="Budget version"><option value="loaded">Budget</option></select>
     <div class="hz-tabs" id="hzTabs" title="Actual through close · forecast after close">
       <button class="hz-tab" onclick="setHz('3p9',this)">3 + 9</button>
@@ -499,15 +501,14 @@ tr.row-flash td{animation:rowFlash 1.8s ease-out}
 <div class="footer">
   <div class="footer-note">SMPL · Rolling Forecast Engine</div>
   <div style="display:flex;gap:8px">
-    <button class="act-btn outline" id="fcFooterSaveDraftBtn" onclick="fcFooterSaveDraft()">💾 Save Draft</button>
-    <button class="act-btn success" onclick="saveVersion('final')">✓ Load into warehouse</button>
+    <button class="act-btn outline" id="fcFooterSaveDraftBtn" onclick="fcFooterSaveDraft()">Create New Version</button>
   </div>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="/shared/smpl-skin.js?v=9"></script>
 <script>window.SMPL_PLANNING_ENGINE = true;</script>
-<script src="/shared/smpl-outlook.js?v=51"></script>
+<script src="/shared/smpl-outlook.js?v=52"></script>
 <script src="/shared/source-trace.js?v=6"></script>
 <script src="/shared/smpl-provenance.js?v=8"></script>
 <script src="/shared/smpl-pipeline.js?v=6"></script>
@@ -1618,8 +1619,8 @@ var _scenarioDirty=false;
 function invalidateCfsChain(){_cfsChainCache=null;_fcGlStmtCache=null;}
 var _fcPlCache=null;
 function markScenarioDirty(){
-  if (!window._fcSnapshotLock && window._fcScreenVersion && window._fcScreenVersion.status === 'draft' && typeof fcPaintScreenNote === 'function') {
-    fcPaintScreenNote('Editing "' + window._fcScreenVersion.name + '". Save updates to this draft to keep them. Not loaded into the warehouse.');
+  if (!window._fcSnapshotLock && window._fcUserEdited && window._fcScreenVersion && window._fcScreenVersion.status === 'draft' && typeof fcPaintScreenNote === 'function') {
+    fcPaintScreenNote('Editing "' + window._fcScreenVersion.name + '". Save Draft to keep them.');
   }
   _scenarioDirty=true;_resultsCache=null;_fcPlCache=null;_fcRevBridge=null;_fcFinFx=null;_fcCommissionRoll=null;invalidateCfsChain();
 }
@@ -2561,13 +2562,7 @@ function showTab(name,btn,opts){
   document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
   if(btn) btn.classList.add('active');
   else document.querySelectorAll('.nav-btn').forEach(b=>{
-    const t=b.textContent.toLowerCase().replace(/&amp;/g,'&').replace(/[^a-z0-9]/g,'');
-    const key=String(name||'').toLowerCase();
-    if((key==='overview' && (t.includes('overview')||t.includes('plan'))) ||
-       (key==='analytics' && t.includes('analytics')) ||
-       (key==='revenue' && t==='services') ||
-       t.includes(key.slice(0,3)) || (key==='pnl' && (t.includes('pl')||t.includes('pnl'))) || (key==='pipeline' && t.includes('gtm')))
-      b.classList.add('active');
+    if((b.getAttribute('onclick')||'').includes("showTab('"+name+"'")) b.classList.add('active');
   });
   // Rebuild sidebar on tab change; keep it mounted while dragging levers on the same tab.
   if(!opts.keepSidebar || prev!==name || !document.getElementById('leverSidebar') || document.getElementById('leverSidebar').dataset.tab!==name){
@@ -2581,6 +2576,7 @@ function showTab(name,btn,opts){
              bs:renderBS,pipeline:renderPipeline,revenue:renderRevenue,sales:renderSales,headcount:renderHC,
              sensitivity:renderSens,versions:renderVersions};
   if(fn[name]) fn[name](area);
+  if(typeof fcPaintLock==='function') fcPaintLock();
   if((name==='analytics' || name==='overview') && typeof ensureForecastAssessment==='function'){
     void ensureForecastAssessment({ render: name==='analytics' });
   }
@@ -9195,8 +9191,7 @@ function fcGtmEventRows(e, periods, pipeByP) {
   const input = p => {
     if (p <= close) return '—';
     const v = part(p, 'remaining');
-    const screen = window._fcScreenVersion;
-    if (fcScreenStmt(p, 'arr') && screen.status !== 'draft') return `<span title="A saved forecast is locked. Copy it to a draft to change this.">${money(v)}</span>`;
+    if (fcScreenLocked()) return `<span title="${FC_LOCKED_TITLE}">${money(v)}</span>`;
     const typed = fcArrGoals[p] && fcArrGoals[p][e.key] != null;
     const title = `${typed ? 'Typed. Clear the cell to go back to the base forecast. ' : ''}${e.label} still to come, in $ thousands. A new opportunity lowers this and the total holds.`;
     return `<input class="hc-hire" style="width:52px;max-width:100%;color:var(--amber)${typed ? ';font-weight:700;text-decoration:underline' : ''}" type="number" min="0" step="1"
@@ -12095,29 +12090,42 @@ window.fcExportForecastVersion = async function(id) {
   alert('The forecast export is downloading (' + n + ' files). Import that zip when you want it back in the warehouse.');
 };
 
-window.fcApproveForecastVersion = async function(id) {
-  if (window._fcApproveBusy) return;
-  window._fcApproveBusy = true;
-  const known = (window._fcSavedVersions || []).find(function(row){ return String(row.id) === String(id); });
-  const name = known && known.version_name ? known.version_name : 'this forecast';
-  document.querySelectorAll('[onclick="fcApproveForecastVersion(\'' + id + '\')"]').forEach(function(btn){
-    btn.disabled = true;
-    btn.textContent = 'Approving…';
-  });
+/** One change to a saved version. Returns false after telling the user why it did not happen. */
+async function fcVersionRequest(id, action, method){
+  const orgId = await fcForecastOrgId();
+  if (!orgId) { alert('Sign in, then try again.'); return false; }
+  let res;
   try {
-    let orgId = null;
-    try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
-    if (!orgId) { alert('Sign in to approve a forecast version.'); return; }
-    const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + '/approve?organization_id=' + encodeURIComponent(orgId), {
-      method: 'POST', credentials: 'include',
+    res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + (action ? '/' + action : '') + '?organization_id=' + encodeURIComponent(orgId), {
+      method: method || 'POST', credentials: 'include',
     });
-    if (!res.ok) { alert('Could not approve that forecast.\n\n' + (await res.text())); return; }
-    alert('Approved "' + name + '". This version stays saved for review and comparison. The board still reads the forecast already in use. Load into warehouse keeps this version in the warehouse so reporting can select it.');
-    if (typeof showTab === 'function') showTab('versions', null);
+  } catch (e) { alert('The server did not answer. Nothing changed. Try again.'); return false; }
+  if (!res.ok) { alert(forecastPromoteErrorText(await res.text()) || 'That did not finish. Nothing changed.'); return false; }
+  return true;
+}
+/** Lock, unlock, or approve, then draw the version again in its new state. */
+async function fcChangeVersionState(id, action, working){
+  if (window._fcStateBusy) return;
+  const onScreen = window._fcScreenVersion && String(window._fcScreenVersion.id) === String(id);
+  if (onScreen && window._fcUserEdited) { alert('This draft has changes that are not saved. Save Draft first.'); return; }
+  window._fcStateBusy = true;
+  document.querySelectorAll('[data-fc-' + action + '="' + id + '"]').forEach(function(btn){ btn.disabled = true; btn.textContent = working; });
+  try {
+    await fcVersionRequest(id, action);
+    await fcLoadScreenChoices();
+    if (onScreen) await fcShowForecastVersion(id);
   } finally {
-    window._fcApproveBusy = false;
+    window._fcStateBusy = false;
+    showTab('versions');
   }
+}
+window.fcLockForecastVersion = function(id){ return fcChangeVersionState(id, 'lock', 'Locking…'); };
+window.fcUnlockForecastVersion = function(id){
+  const known = (window._fcSavedVersions || []).find(function(row){ return String(row.id) === String(id); });
+  if (known && known.approved_at && !confirm('Unlocking clears the approval. It has to be approved again before it can be loaded.\n\nUnlock "' + known.version_name + '"?')) return;
+  return fcChangeVersionState(id, 'unlock', 'Unlocking…');
 };
+window.fcApproveForecastVersion = function(id){ return fcChangeVersionState(id, 'approve', 'Approving…'); };
 window.fcLoadForecastVersion = async function(id, opts) {
   const known = (window._fcSavedVersions || []).find(function(row){ return String(row.id) === String(id); });
   if (known && !known.approved_at) {
@@ -12125,7 +12133,7 @@ window.fcLoadForecastVersion = async function(id, opts) {
     return;
   }
   opts = opts || {};
-  if (!opts.confirmed && !confirm('Load this saved forecast into the warehouse? It stays its own version. Reporting can select it. The forecast already in use stays.')) return;
+  if (!opts.confirmed && !confirm('Load this saved forecast into the warehouse? It can no longer be changed. Reporting can select it. The forecast already in use stays.')) return;
   const orgId = await fcForecastOrgId();
   if (!orgId) { alert('Sign in to load a forecast into the warehouse.'); return; }
   const res = await fetch('/api/v1/forecast/versions/' + id + '/promote?organization_id=' + encodeURIComponent(orgId), {
@@ -12176,20 +12184,13 @@ window.importForecastExport = async function(input) {
   return;
 };
 
-/** Saved versions come from the server (GET /forecast/versions); save / promote is window.saveVersion. */
+/** Saved versions come from the server (GET /forecast/versions). The dropdown in the header picks what is on screen. */
 function renderVersions(area){
-  const openDraft = window._fcScreenVersion && window._fcScreenVersion.status === 'draft';
-  const saveButtons = openDraft
-    ? `<button type="button" class="act-btn outline" onclick="saveVersion('draft', { updateOpen: true })">Save updates to this draft</button>
-       <button type="button" class="act-btn outline" onclick="saveVersion('draft')">Save as a new draft</button>`
-    : `<button type="button" class="act-btn outline" onclick="saveVersion('draft')">Save working draft</button>`;
   area.innerHTML=`<div class="slide">
     <div class="slide-title">Version Management</div>
-    <div class="slide-sub">Save a draft to keep a named copy. Show in engine opens that copy on this screen. The header names the version on screen. Save updates to this draft writes over the draft you are showing. Save as a new draft keeps a separate copy. Show the forecast in use returns to the book already loaded.</div>
+    <div class="slide-sub">A new version starts from the forecast in the dropdown, with actuals to date and the newest opportunities. Lock stops changes. Approve lets a version be loaded. Load into warehouse makes it final, and the board can open it.</div>
     <div style="display:flex;gap:10px;margin-bottom:16px;align-items:center;flex-wrap:wrap">
-      <button type="button" class="act-btn outline" onclick="fcShowLoadedForecast()">Show the forecast in use</button>
-      ${saveButtons}
-      <button class="act-btn success" onclick="saveVersion('final')">\u2713 Load current plan into warehouse</button>
+      <button type="button" class="act-btn success" onclick="fcCreateVersion()">Create New Version</button>
       <button class="act-btn" onclick="document.getElementById('fcImportFile').click()">Import an export</button>
       <input id="fcImportFile" type="file" accept=".zip,application/zip" style="display:none" onchange="importForecastExport(this)">
     </div>
@@ -12211,44 +12212,39 @@ async function fcLoadVersionList(){
     if(!r.ok) throw new Error(r.status);
     list=await r.json();
   }catch(e){ show(msg('Could not load saved versions.')); return; }
-  if(!Array.isArray(list)||!list.length){ show(msg('No versions saved yet.<br>Save a draft, or import a zip from Export.')); return; }
+  if(!Array.isArray(list)||!list.length){ show(msg('No versions saved yet.<br>Create a new version, or import a zip from Export.')); return; }
   window._fcSavedVersions = list;
   const esc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const when=t=>t?new Date(t).toLocaleString():'';
   const pct=v=>v==null?'—':Math.round(v*100)+'%';
   const active=window.SMPL_ACTIVE_FORECAST&&window.SMPL_ACTIVE_FORECAST.id;
-  const ordered=list.slice().sort(function(a,b){
-    const aa=a.approved_at?1:0, bb=b.approved_at?1:0;
-    if (aa!==bb) return bb-aa;
-    return String(b.updated_at||b.created_at||'').localeCompare(String(a.updated_at||a.created_at||''));
-  });
+  fcPaintScreenChoices();
+  const ordered=list.slice().sort(function(a,b){ return String(b.created_at||'').localeCompare(String(a.created_at||'')); });
+  const badges={Loaded:'badge-final',Approved:'badge-final',Draft:'badge-draft',Locked:'badge-super',Superseded:'badge-super'};
   show(ordered.map(v=>{
     const lv=v.levers||{};
+    const state=fcVersionState(v);
     const inUse=active&&String(active)===String(v.id);
-    const showing=window._fcScreenVersion&&String(window._fcScreenVersion.id)===String(v.id);
-    const loaded=!!v.promoted_at;
-    const badge=inUse?'badge-final':loaded?'badge-final':v.status==='superseded'?'badge-super':'badge-draft';
-    const label=inUse?'In use':loaded?'Loaded':v.status==='superseded'?'Superseded':'Draft';
-    const approval=v.approved_at?'Approved':'Unapproved';
-    const approve=v.approved_at?'':`<button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcApproveForecastVersion('${v.id}')">Approve</button>`;
-    const load=loaded||inUse?'':`<button type="button" class="act-btn success" style="font-size:10px;padding:4px 10px" onclick="fcLoadForecastVersion('${v.id}')">Load into warehouse</button>`;
-    const remove=loaded||inUse?'':`<button type="button" class="act-btn" style="font-size:10px;padding:4px 10px;color:var(--red)" onclick="fcDeleteForecastVersion('${v.id}')">Delete</button>`;
+    const showing=fcScreenChoice()===String(v.id);
+    const button=(name,label,call,style)=>`<button type="button" class="act-btn${style==='success'?' success':''}" style="font-size:10px;padding:4px 10px${style==='red'?';color:var(--red)':''}" data-fc-${name}="${v.id}" onclick="${call}('${v.id}')">${label}</button>`;
+    const actions=[
+      state==='Draft'?button('lock','Lock','fcLockForecastVersion'):'',
+      state==='Locked'||state==='Approved'?button('unlock','Unlock','fcUnlockForecastVersion'):'',
+      state==='Draft'||state==='Locked'?button('approve','Approve','fcApproveForecastVersion'):'',
+      state==='Approved'?button('load','Load into warehouse','fcLoadForecastVersion','success'):'',
+      button('export','Export','fcExportForecastVersion'),
+      state==='Draft'||state==='Superseded'||(state==='Loaded'&&!inUse)?button('delete','Delete','fcDeleteForecastVersion','red'):'',
+    ].join('');
     return `<div class="ver-row${showing?' is-showing':''}"><div style="flex:1;min-width:0">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <span class="ver-name">${esc(v.version_name)}</span><span class="badge ${badge}">${label}</span>
-        <span class="badge ${v.approved_at?'badge-final':'badge-draft'}">${approval}</span>
-        ${showing?'<span class="badge badge-draft">Showing</span>':''}
+        <span class="ver-name">${esc(v.version_name)}</span><span class="badge ${badges[state]}">${state}</span>
+        ${inUse?'<span class="badge badge-final">In use</span>':''}
+        ${showing?'<span class="badge badge-draft">On screen</span>':''}
         <span style="font-size:9.5px;color:var(--text3)">as of ${esc(v.as_of_period)}</span>
       </div>
       <div class="ver-meta">Saved ${esc(when(v.updated_at||v.created_at))}${v.promoted_at?' · loaded '+esc(when(v.promoted_at)):''} · NB ${pct(lv.nb)} · Churn ${pct(lv.churn)} · Exp ${pct(lv.exp)}</div>
     </div>
-    <div class="ver-actions">
-      <button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" data-fc-show="${v.id}" onclick="fcShowForecastVersion('${v.id}')">${showing?'Showing':'Show in engine'}</button>
-      <button type="button" class="act-btn" style="font-size:10px;padding:4px 10px" onclick="fcExportForecastVersion('${v.id}')">Export</button>
-      ${approve}
-      ${load}
-      ${remove}
-    </div></div>`;
+    <div class="ver-actions">${actions}</div></div>`;
   }).join(''));
 }
 
@@ -12282,6 +12278,11 @@ function fcWithGeneratedStatements(fn){
 }
 function fcScreenStmt(p, kind){
   const screen = window._fcScreenVersion;
+  // The original is locked, so it shows its own book, rolled from the close, the same as the board.
+  if (window._fcOriginalOnScreen && !_fcGenerating) {
+    if (!isForecastPeriod(p)) return null;
+    return kind === 'is' ? getOutlookIS(p) : kind === 'cfs' ? getOutlookCFS(p) : kind === 'bs' ? getOutlookBS(p) : null;
+  }
   if (!screen || !screen.byPeriod || !screen.statements || _fcGenerating) return null;
   if (typeof isForecastPeriod === 'function' && !isForecastPeriod(p)) return null;
   if (screen.status === 'draft' && fcForecastGlBookReady() && (kind !== 'arr' || !fcArrLeversMatchOpenDraft())) return null;
@@ -12582,6 +12583,7 @@ function fcRestoreDraftPlan(levers){
 function fcPipelineSource(forSave){
   const has = function(v){ return !!(v && v.opp_pipeline && Object.keys(v.opp_pipeline).length); };
   const screen = window._fcScreenVersion;
+  if (!forSave && window._fcOriginalOnScreen) return { kind: 'original', view: window._fcLoadedPipeline };
   if (!forSave && screen && screen.status !== 'draft') return has(screen.pipeline) ? { kind: 'saved', view: screen.pipeline } : { kind: 'loaded', view: window._fcLoadedPipeline };
   if (has(window._fcNewestImport)) return { kind: 'import', view: window._fcNewestImport };
   return { kind: 'loaded', view: window._fcLoadedPipeline };
@@ -12673,6 +12675,7 @@ function fcDayLabel(day){
 function fcPipelineSourceText(){
   const kind = fcPipelineSource().kind;
   if (kind === 'saved') return 'Opportunities saved with this forecast';
+  if (kind === 'original') return 'Opportunities in the original forecast';
   if (kind !== 'import') return 'Opportunities from the forecast in use';
   const day = fcDayLabel(window._fcNewestImport.snapshot_date);
   return 'Opportunities from the newest import' + (day ? ', ' + day : '');
@@ -12704,7 +12707,8 @@ async function fcLoadInUseInputs(){
   window._fcInUseVersion = null;
   window._fcInputsMissing = false;
   const active = window.SMPL_ACTIVE_FORECAST;
-  if (!active || !active.id) return;
+  // The original forecast is the base book. A later version's edits are not its own.
+  if (window._fcOriginalOnScreen || !active || !active.id) return;
   const orgId = await window.SMPLOutlook.resolveOrgId({ waitForParent: true });
   const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(active.id) + '/export?organization_id=' + encodeURIComponent(orgId), { credentials: 'include' });
   if (!res.ok) throw new Error('The inputs saved with the forecast in use did not load (HTTP ' + res.status + ').');
@@ -12712,6 +12716,14 @@ async function fcLoadInUseInputs(){
   window._fcInUseVersion = { id: String(active.id), levers: packet.levers || null, req_active: packet.req_active || null, pipeline: packet.pipeline || null };
 }
 function fcApplyInUseInputs(){
+  if (window._fcOriginalOnScreen) {
+    fcResetPlanToLoaded();
+    fcArrState.nb = 100; fcArrState.exp = 100; fcArrState.churn = 100; fcArrState.ren = 0;
+    if (window._fcRoundsBeforeScreen) fcFinRounds = window._fcRoundsBeforeScreen.map(function(r){ return Object.assign({}, r); });
+    window._fcPlanBeforeScreen = null;
+    fcSeedLevers();
+    return;
+  }
   const levers = window._fcInUseVersion && window._fcInUseVersion.levers;
   if (!levers) { fcSeedLevers(); return; }
   fcApplyForecastLevers(levers);
@@ -12720,60 +12732,189 @@ function fcApplyInUseInputs(){
   fcPinLeverSeedTo(levers);
   if (window._fcInUseVersion.req_active) reqActive = fcReqActiveFrom(window._fcInUseVersion.req_active);
 }
+/** What is on screen: 'live', 'original', or a saved version's id. */
+function fcScreenChoice(){
+  if (window._fcScreenVersion) return String(window._fcScreenVersion.id);
+  return window._fcOriginalOnScreen ? 'original' : 'live';
+}
+const FC_LOCKED_TITLE = 'This forecast is locked. Unlock it on Versions, or create a new version from it.';
+/** Live and an unlocked draft can be changed. Everything else is locked. */
+function fcScreenLocked(){
+  const screen = window._fcScreenVersion;
+  return screen ? screen.status !== 'draft' : !!window._fcOriginalOnScreen;
+}
+function fcVersionState(v){
+  if (v.promoted_at || v.status === 'final') return 'Loaded';
+  if (v.approved_at) return 'Approved';
+  if (v.status === 'draft') return 'Draft';
+  return v.status === 'superseded' ? 'Superseded' : 'Locked';
+}
+/** A control on a forecast tab that changes the forecast. View buttons, links and file pickers are not. */
+function fcEditControl(target){
+  const el = target && target.closest ? target.closest('input,select,textarea,button') : null;
+  if (!el || curTab === 'versions' || !el.closest('#slideArea,#leverSidebar') || el.type === 'file') return null;
+  if (el.tagName !== 'BUTTON') return el;
+  return /^(?:add|remove|reset|fcFinAddRound|fcFinRemoveRound)/.test(el.getAttribute('onclick') || '') ? el : null;
+}
+function fcPaintLock(){
+  const locked = fcScreenLocked();
+  document.body.classList.toggle('fc-locked', locked);
+  if (!locked) return;
+  document.querySelectorAll('#slideArea input,#slideArea select,#slideArea textarea,#slideArea button,#leverSidebar input,#leverSidebar select').forEach(function(el){
+    if (fcEditControl(el) !== el) return;
+    el.disabled = true;
+    el.title = FC_LOCKED_TITLE;
+  });
+}
+['input', 'change', 'click'].forEach(function(kind){
+  document.addEventListener(kind, function(ev){
+    const el = fcEditControl(ev.target);
+    if (!el || (kind === 'click' && el.tagName !== 'BUTTON')) return;
+    if (fcScreenLocked()) { ev.preventDefault(); ev.stopImmediatePropagation(); return; }
+    // The boxes for a new financing round change nothing until the round is added.
+    if (!/^fcFin/.test(el.id || '')) window._fcUserEdited = true;
+  }, true);
+});
+window.SMPL_HAS_UNSAVED = function(){ return !!window._fcUserEdited; };
+/** True when it is fine to leave this screen. */
+function fcLeaveEdits(){
+  if (!window._fcUserEdited) return true;
+  const how = window._fcScreenVersion ? 'Save Draft keeps them.' : 'Create New Version keeps them.';
+  return confirm('Your changes on this screen are not saved. ' + how + '\n\nLeave without saving?');
+}
+/** Outlook asks for the forecast behind the screen. Only the original needs its own book. The board keeps its own pick. */
+window.SMPL_ENGINE_FORECAST = function(){ return window._fcOriginalOnScreen ? 'loaded' : ''; };
+/** The dropdown: Live, every saved version, then the original forecast. */
+window.SMPL_FORECAST_SELECT = function(meta){
+  window._fcHasOriginal = (meta && meta.forecast_compare || []).some(function(c){ return c.id === 'loaded'; });
+  fcPaintScreenChoices();
+  void fcLoadScreenChoices();
+};
+async function fcLoadScreenChoices(){
+  const orgId = await fcForecastOrgId();
+  if (!orgId) return;
+  try {
+    const res = await fetch('/api/v1/forecast/versions?organization_id=' + encodeURIComponent(orgId), { credentials: 'include' });
+    if (!res.ok) return;
+    const list = await res.json();
+    if (Array.isArray(list)) window._fcSavedVersions = list;
+  } catch (e) { console.warn('[forecast-engine] versions', e); }
+  fcPaintScreenChoices();
+}
+function fcPaintScreenChoices(){
+  const sel = document.getElementById('forecastVersionBadge');
+  if (!sel) return;
+  const inUse = window.SMPL_ACTIVE_FORECAST && window.SMPL_ACTIVE_FORECAST.id;
+  const choice = fcScreenChoice();
+  const list = (window._fcSavedVersions || []).slice().sort(function(a, b){ return String(b.created_at || '').localeCompare(String(a.created_at || '')); });
+  const options = [{ id: 'live', text: 'Live' }].concat(list.map(function(v){
+    return { id: String(v.id), text: v.version_name + ' · ' + fcVersionState(v) + (inUse && String(inUse) === String(v.id) ? ' · in use' : '') };
+  }));
+  if (window._fcHasOriginal || choice === 'original') options.push({ id: 'original', text: 'Original forecast · Loaded' });
+  if (!options.some(function(o){ return o.id === choice; })) options.push({ id: choice, text: window._fcScreenVersion.name });
+  sel.innerHTML = '';
+  options.forEach(function(o){
+    const opt = document.createElement('option');
+    opt.value = o.id;
+    opt.textContent = o.text;
+    sel.appendChild(opt);
+  });
+  sel.value = choice;
+  sel.onchange = function(){
+    const picked = sel.value;
+    if (picked === fcScreenChoice()) return;
+    if (!fcLeaveEdits()) { sel.value = fcScreenChoice(); return; }
+    void fcOpenForecast(picked);
+  };
+}
+/** Put a forecast on screen. The original reads its own book, so moving to or from it reloads the page's data. */
+async function fcOpenForecast(choice){
+  const orgId = await fcForecastOrgId();
+  if (!orgId) return;
+  window._fcUserEdited = false;
+  fcRememberScreen(orgId, choice);
+  if (choice === 'original' || window._fcOriginalOnScreen) {
+    window._fcOriginalOnScreen = choice === 'original';
+    window._fcScreenVersion = null;
+    window.SMPL_ON_ORG_READY();
+    return;
+  }
+  if (choice === 'live') { fcShowLoadedForecast(); return; }
+  await fcShowForecastVersion(choice);
+}
+function fcCreateVersion(){ return saveVersion('draft'); }
 function fcFooterSaveDraft(){
   if (window._fcScreenVersion && window._fcScreenVersion.status === 'draft') saveVersion('draft', { updateOpen: true });
-  else saveVersion('draft');
+  else fcCreateVersion();
 }
 function fcSyncFooterSave(){
   const btn = document.getElementById('fcFooterSaveDraftBtn');
   if (!btn) return;
   const open = window._fcScreenVersion && window._fcScreenVersion.status === 'draft';
-  btn.textContent = open ? 'Save updates to this draft' : '💾 Save Draft';
+  btn.textContent = open ? 'Save Draft' : 'Create New Version';
   btn.onclick = function(){ fcFooterSaveDraft(); };
 }
 function fcPaintScreenIdentity(){
   const el = document.getElementById('fcScreenVersionLabel');
   if (!el) return;
   const screen = window._fcScreenVersion;
-  el.textContent = screen && screen.name ? screen.name : 'Forecast in use';
+  const known = screen && (window._fcSavedVersions || []).find(function(v){ return String(v.id) === String(screen.id); });
+  el.title = FC_LOCKED_TITLE;
+  if (screen && screen.status === 'draft') {
+    el.textContent = 'Draft · can be changed';
+    el.title = 'Save Draft keeps your changes.';
+  } else if (screen) {
+    const state = known ? fcVersionState(known) : 'Locked';
+    el.textContent = state === 'Locked' ? 'Locked' : state + ' · locked';
+  } else if (window._fcOriginalOnScreen) {
+    el.textContent = 'Original · locked';
+  } else {
+    const sources = (window._fcNewestImport && window._fcNewestImport.sources) || [];
+    const opps = sources.find(function(s){ return s.label === 'Opportunities'; });
+    el.textContent = 'Live' + (opps ? ' · opportunities ' + (opps.date ? 'loaded ' + fcDayLabel(opps.date) : 'not loaded') : '');
+    el.title = 'Actuals through ' + CLOSE_MO_LABEL + ' ' + YEAR + ', then the newest data loaded. '
+      + sources.map(function(s){ return s.label + ': ' + (s.date ? 'loaded ' + fcDayLabel(s.date) : 'not loaded'); }).join('. ')
+      + (sources.length ? '. ' : '') + 'Changes here are not saved until you create a new version.';
+  }
 }
 function fcPaintScreenNote(text){
   fcSyncFooterSave();
   fcPaintScreenIdentity();
+  fcPaintScreenChoices();
   const note = document.getElementById('fcScreenNote');
   if (!note) return;
   if (!text) { note.hidden = true; note.innerHTML = ''; return; }
   const esc = function(t){ return String(t).replace(/[&<>]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c]; }); };
   const openDraft = window._fcScreenVersion && window._fcScreenVersion.status === 'draft';
-  const save = openDraft ? '<button type="button" class="act-btn" onclick="saveVersion(\'draft\', { updateOpen: true })">Save updates to this draft</button>' : '';
+  const save = openDraft ? '<button type="button" class="act-btn" onclick="fcFooterSaveDraft()">Save Draft</button>' : '';
   note.hidden = false;
-  note.innerHTML = '<span>' + esc(text) + '</span>' + save + '<button type="button" class="act-btn" onclick="fcShowLoadedForecast()">Show the forecast in use</button>';
+  note.innerHTML = '<span>' + esc(text) + '</span>' + save;
 }
 function fcScreenMemoryKey(orgId){
   return 'smpl.forecastEngine.screen.' + orgId;
 }
 function fcRememberScreen(orgId, versionId){
   if (!orgId) return;
-  try { localStorage.setItem(fcScreenMemoryKey(orgId), versionId || 'loaded'); } catch (e) { /* private mode */ }
+  try { localStorage.setItem(fcScreenMemoryKey(orgId), versionId || 'live'); } catch (e) { /* private mode */ }
+}
+function fcRememberedScreen(orgId){
+  try { return localStorage.getItem(fcScreenMemoryKey(orgId)) || 'live'; } catch (e) { return 'live'; }
 }
 async function fcRestoreRememberedScreen(){
   if (window._fcScreenRestored) return;
-  let orgId = null;
-  try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
+  const orgId = await fcForecastOrgId();
   if (!orgId) return;
   window._fcScreenRestored = true;
-  let remembered = null;
-  try { remembered = localStorage.getItem(fcScreenMemoryKey(orgId)); } catch (e) { remembered = null; }
-  if (!remembered || remembered === 'loaded') return;
+  const remembered = fcRememberedScreen(orgId);
+  // 'loaded' is what an earlier build kept for the forecast in use, which is Live now.
+  if (remembered === 'live' || remembered === 'loaded' || remembered === 'original') { fcPaintScreenNote(''); return; }
   await fcShowForecastVersion(remembered);
-  if (!window._fcScreenVersion || String(window._fcScreenVersion.id) !== String(remembered)) {
-    fcRememberScreen(orgId, 'loaded');
-  }
+  if (!window._fcScreenVersion || String(window._fcScreenVersion.id) !== String(remembered)) fcRememberScreen(orgId, 'live');
 }
 function fcShowLoadedForecast(){
   window._fcScreenVersion = null;
   if (window.SMPLOutlook && typeof window.SMPLOutlook.resolveOrgId === 'function') {
-    window.SMPLOutlook.resolveOrgId({ waitForParent: true }).then(function(orgId){ fcRememberScreen(orgId, 'loaded'); }).catch(function(){});
+    window.SMPLOutlook.resolveOrgId({ waitForParent: true }).then(function(orgId){ fcRememberScreen(orgId, 'live'); }).catch(function(){});
   }
   if (window._fcPlanBeforeScreen) {
     fcApplyPlanState(window._fcPlanBeforeScreen);
@@ -12792,11 +12933,10 @@ function fcShowLoadedForecast(){
   }
   fcUsePipeline();
   fcApplyInUseInputs();
+  window._fcUserEdited = false;
   markScenarioDirty();
-  const active = window.SMPL_ACTIVE_FORECAST;
-  const name = active && active.name ? active.name : 'the loaded forecast';
   fcPaintScreenNote('');
-  showTab('overview');
+  showTab(curTab);
 }
 async function fcShowForecastVersion(id){
   if (window._fcShowBusy) return;
@@ -12805,13 +12945,10 @@ async function fcShowForecastVersion(id){
   const known = list.find(function(row){ return String(row.id) === String(id); });
   const name = known && known.version_name ? known.version_name : 'this version';
   fcPaintScreenNote('Opening "' + name + '"…');
-  document.querySelectorAll('[data-fc-show]').forEach(function(btn){
-    if (btn.getAttribute('data-fc-show') === String(id)) btn.textContent = 'Opening…';
-  });
   try {
     let orgId = null;
     try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
-    if (!orgId) throw new Error('Sign in, then try Show in engine again.');
+    if (!orgId) throw new Error('Sign in, then pick it again.');
     const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + '/export?organization_id=' + encodeURIComponent(orgId), { credentials: 'include' });
     if (!res.ok) throw new Error('The saved plan did not load (HTTP ' + res.status + ').');
     const packet = await res.json();
@@ -12822,7 +12959,7 @@ async function fcShowForecastVersion(id){
     const byPeriod = fcIndexSavedForecast(tables, levers);
     const statements = fcSavedStatementCount(byPeriod);
     if (!window._fcScreenVersion && !window._fcPlanBeforeScreen) {
-      window._fcPlanBeforeScreen = fcCapturePlanState();
+      window._fcPlanBeforeScreen = window._fcLivePlan || fcCapturePlanState();
     }
     const levered = fcApplyForecastLevers(levers);
     const label = packet && packet.version_name ? packet.version_name : name;
@@ -12864,6 +13001,7 @@ async function fcShowForecastVersion(id){
       const lbl = document.getElementById('hzLabel');
       if (lbl) lbl.textContent = HORIZON[packet.horizon].label;
     }
+    window._fcUserEdited = false;
     window._fcSnapshotLock = true;
     markScenarioDirty();
     window._fcSnapshotLock = false;
@@ -12872,7 +13010,7 @@ async function fcShowForecastVersion(id){
     } else {
       fcPaintScreenNote('"' + label + '" has no saved statements, so the statements are the loaded forecast with its saved levers.');
     }
-    showTab('overview');
+    showTab(curTab);
   } catch (err) {
     fcPaintScreenNote('Could not show "' + name + '". ' + (err && err.message ? err.message : 'Try again.') + ' Nothing was loaded into the warehouse.');
   } finally {
@@ -12880,36 +13018,15 @@ async function fcShowForecastVersion(id){
   }
 }
 async function fcDeleteForecastVersion(id){
-  const list = window._fcSavedVersions || [];
-  const known = list.find(function(row){ return String(row.id) === String(id); });
+  const known = (window._fcSavedVersions || []).find(function(row){ return String(row.id) === String(id); });
   const name = known && known.version_name ? known.version_name : 'this version';
-  if (!confirm('Delete "' + name + '"? This removes the saved copy. The forecast loaded in the warehouse stays.')) return;
-  fcPaintScreenNote('Deleting "' + name + '"…');
-  try {
-    let orgId = null;
-    try { orgId = window.SMPLOutlook && await window.SMPLOutlook.resolveOrgId({ waitForParent: true }); } catch (e) { orgId = null; }
-    if (!orgId) throw new Error('Sign in, then try Delete again.');
-    const res = await fetch('/api/v1/forecast/versions/' + encodeURIComponent(id) + '?organization_id=' + encodeURIComponent(orgId), { method: 'DELETE', credentials: 'include' });
-    if (!res.ok) {
-      let detail = 'Could not delete that version.';
-      try {
-        const body = await res.json();
-        if (body && typeof body.detail === 'string') detail = body.detail;
-      } catch (e) { /* the response is already text */ }
-      throw new Error(detail);
-    }
-    if (window._fcScreenVersion && String(window._fcScreenVersion.id) === String(id)) {
-      window._fcScreenVersion = null;
-      fcUsePipeline();
-    }
-    let remembered = null;
-    try { remembered = localStorage.getItem(fcScreenMemoryKey(orgId)); } catch (e) { remembered = null; }
-    if (remembered === String(id)) fcRememberScreen(orgId, 'loaded');
-    fcPaintScreenNote('Deleted "' + name + '". The forecast loaded in the warehouse is unchanged.');
-    showTab('versions');
-  } catch (err) {
-    fcPaintScreenNote('Could not delete "' + name + '". ' + (err && err.message ? err.message : 'Try again.'));
-  }
+  const loaded = known && fcVersionState(known) === 'Loaded';
+  if (!confirm('Delete "' + name + '"?' + (loaded ? ' It leaves the warehouse and the board can no longer open it.' : '') + '\n\nThis cannot be undone. Export it first if you may want it again.')) return;
+  if (!(await fcVersionRequest(id, '', 'DELETE'))) return;
+  if (window._fcScreenVersion && String(window._fcScreenVersion.id) === String(id)) await fcOpenForecast('live');
+  await fcLoadScreenChoices();
+  showTab('versions');
+  fcPaintScreenNote('Deleted "' + name + '".');
 }
 window.fcShowForecastVersion = fcShowForecastVersion;
 window.fcShowLoadedForecast = fcShowLoadedForecast;
@@ -12951,6 +13068,8 @@ if(getCloseMonth()) updLabels();
   }
   async function smplHydrate(){
     setWarehouseStatus('Loading the warehouse', 'warn');
+    const screenOrg = await fcForecastOrgId();
+    window._fcOriginalOnScreen = !!screenOrg && fcRememberedScreen(screenOrg) === 'original';
     await window.SMPLOutlook.hydrate({
       endpoint: 'reporting/outlook',
       hooks: {
@@ -12983,6 +13102,8 @@ if(getCloseMonth()) updLabels();
           }
         };
         var paint = function () {
+          window._fcUserEdited = false;
+          window._fcLivePlan = window._fcScreenVersion || window._fcOriginalOnScreen ? null : fcCapturePlanState();
           if (window._fcScreenVersion) window._fcSnapshotLock = true;
           markScenarioDirty();
           window._fcSnapshotLock = false;
@@ -13055,7 +13176,7 @@ if(getCloseMonth()) updLabels();
       try { await loadForecastGlBook(); } catch (e) { /* The save still writes the statements already on screen. */ }
     }
     const inUseId = window.SMPL_ACTIVE_FORECAST && window.SMPL_ACTIVE_FORECAST.id;
-    if (!window._fcScreenVersion && (window._fcInputsMissing || (inUseId && !window._fcInUseVersion))) {
+    if (!window._fcScreenVersion && !window._fcOriginalOnScreen && (window._fcInputsMissing || (inUseId && !window._fcInUseVersion))) {
       alert('The edits saved with the forecast in use did not load, so nothing was saved. Refresh the page and save again.');
       return;
     }
@@ -13073,12 +13194,12 @@ if(getCloseMonth()) updLabels();
       ? window._fcScreenVersion
       : null;
     if (opts.updateOpen && !openDraft) {
-      alert('Show a draft in the engine before saving updates to it. Save as a new draft still makes a separate copy.');
+      alert('Pick a draft in the dropdown before saving to it. Create New Version makes a separate copy.');
       return;
     }
     const name = openDraft
       ? openDraft.name
-      : prompt('Name this '+(status==='final'?'FINAL':'draft')+' version:','Forecast '+new Date().toLocaleDateString());
+      : prompt('Name the new version:','Forecast '+new Date().toLocaleDateString());
     if(!name) return;
     const vid='V'+Date.now();
     const asOf=getCloseMonth();
@@ -13151,6 +13272,7 @@ if(getCloseMonth()) updLabels();
         statements: fcSavedStatementCount(savedByPeriod) > 0,
       };
       fcPinLeverSeedTo(lv);
+      window._fcUserEdited = false;
       const updatedLine = 'Updated "' + (draft.version_name || name) + '". This is the same draft. The board still reads the forecast already in use.';
       fcPaintScreenNote(updatedLine);
       alert(updatedLine);
@@ -13188,8 +13310,9 @@ if(getCloseMonth()) updLabels();
       refresh({ skipDirty: true });
       window._fcSnapshotLock = false;
     } else {
-      alert('Draft saved. The board still reads the current forecast. Export is on this version in the list.'+fileNote+paNote);
-      if(typeof showTab==='function') showTab('versions',null);
+      await fcLoadScreenChoices();
+      await fcOpenForecast(String(draft.id));
+      alert('Created "' + (draft.version_name || name) + '". It is on screen now and can be changed. Save Draft keeps your changes.' + paNote);
     }
   };
   window.SMPL_ON_ORG_READY=function(){

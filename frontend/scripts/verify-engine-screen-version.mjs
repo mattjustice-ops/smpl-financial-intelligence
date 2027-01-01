@@ -23,7 +23,7 @@ for (const rel of forecastFiles) {
   must(html, "fcRememberScreen(orgId, String(id))", rel + " show remembers");
   must(html, "fcRememberScreen(orgId, String(draft.id))", rel + " save remembers");
   must(html, "fcRestoreRememberedScreen()", rel + " reopen restores");
-  must(html, "fcRememberScreen(orgId, 'loaded')", rel + " show in use clears");
+  must(html, "fcRememberScreen(orgId, 'live')", rel + " Live clears");
 }
 
 must(budget, "smpl.budgetEngine.screen.", "budget memory key");

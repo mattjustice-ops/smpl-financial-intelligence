@@ -567,6 +567,8 @@ def _forecast_pipeline_by_type(db: Session, org: str, period: str) -> dict[str, 
         {"org": org, "period": period},
     ).mappings():
         row = dict(raw)
+        if row.get("forecast_version_id") == "original":
+            continue
         key = str(row.get("opportunity_type") or row.get("movement_type") or "").strip()
         if key:
             found[key] = row

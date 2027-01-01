@@ -861,6 +861,52 @@ def _delete_org_rows(
 # The open pipeline as the CRM has it. Each saved forecast keeps its own copy in the same tables.
 PIPELINE_IMPORT_TABLES = {"forecast_opportunities": "forecast_period", "forecast_pipeline_waterfall": "period"}
 
+# The original forecast has no version id. Its opportunities are kept under this name once a newer import replaces them.
+ORIGINAL_STAMP = "original"
+
+
+def _keep_original_pipeline(session: Session, organization_id: uuid.UUID, table_name: str, columns: dict[str, str]) -> None:
+    """Give the original forecast its own copy of the opportunities before the first new import replaces them.
+
+    Every saved version already has a copy. This runs once: after it, an import only ever changes the live rows.
+    """
+    from app.services.dashboard.query_utils import table_exists
+
+    if not {"forecast_version_id", "version"}.issubset(columns) or not table_exists(session, "gl_actuals"):
+        return
+    params = {"organization_id": str(organization_id), "stamp": ORIGINAL_STAMP}
+    q_table = _quote_ident(table_name)
+    has_forecast = session.execute(
+        text("select 1 from gl_actuals where organization_id = :organization_id and version = 'Forecast' limit 1"),
+        {"organization_id": params["organization_id"]},
+    ).first()
+    kept = session.execute(
+        text(f"select 1 from {q_table} where organization_id = :organization_id and forecast_version_id = :stamp limit 1"),
+        params,
+    ).first()
+    if has_forecast is None or kept is not None:
+        return
+    values = {
+        "version": f"'Forecast:{ORIGINAL_STAMP}'",
+        "forecast_version_id": f"'{ORIGINAL_STAMP}'",
+        "source_filename": "'Original forecast'",
+        "source_row_number": (
+            f"(select coalesce(max(source_row_number), 1) from {q_table} where organization_id = :organization_id)"
+            " + row_number() over (order by source_row_number)"
+        ),
+    }
+    names = list(columns)
+    session.execute(
+        text(
+            f"insert into {q_table} ({', '.join(_quote_ident(c) for c in names)}) "
+            f"select {', '.join(values.get(c, _quote_ident(c)) for c in names)} from {q_table} "
+            "where organization_id = :organization_id "
+            "and (forecast_version_id is null or trim(cast(forecast_version_id as text)) = '') "
+            "and (version is null or lower(trim(cast(version as text))) in ('', 'forecast'))"
+        ),
+        {"organization_id": params["organization_id"]},
+    )
+
 
 def _replace_pipeline_import(
     session: Session,
@@ -899,6 +945,8 @@ def _replace_pipeline_import(
                 ),
                 {"organization_id": org, "stamp": stamp},
             )
+    if not stamps:
+        _keep_original_pipeline(session, organization_id, table_name, columns)
     when = next((c for c in (PIPELINE_IMPORT_TABLES[table_name], "period") if c in columns), None)
     if when is None or not months:
         session.execute(text(f"delete from {q_table} where organization_id = :organization_id{live}"), {"organization_id": org})
@@ -1510,6 +1558,35 @@ def promote_forecast_tables(
                 replace_forecast_copy_version=stored_version,
             )
     return loaded
+
+
+def remove_forecast_copy(session: Session, organization_id: uuid.UUID, forecast_version_id: uuid.UUID) -> None:
+    """Delete one version's warehouse rows: its ledger copy and its rows in the forecast tables.
+
+    Every row carries the version's own id, so the original forecast and the other versions stay.
+    """
+    params = {
+        "organization_id": str(organization_id),
+        "version_id": str(forecast_version_id),
+        "copy_version": f"forecast:{forecast_version_id}".lower(),
+    }
+    for table_name in (*PROMOTABLE_FORECAST_TABLES, "gl_actuals"):
+        columns = _physical_column_types(session, table_name)
+        matches = []
+        if "forecast_version_id" in columns:
+            matches.append("cast(forecast_version_id as text) = :version_id")
+        if "version" in columns:
+            matches.append("lower(trim(cast(version as text))) = :copy_version")
+        if not matches or "organization_id" not in columns:
+            continue
+        used = {k: v for k, v in params.items() if k == "organization_id" or any(f":{k}" in m for m in matches)}
+        session.execute(
+            text(
+                f"delete from {_quote_ident(table_name)} "
+                f"where cast(organization_id as text) = :organization_id and ({' or '.join(matches)})"
+            ),
+            used,
+        )
 
 
 def promote_budget_tables(

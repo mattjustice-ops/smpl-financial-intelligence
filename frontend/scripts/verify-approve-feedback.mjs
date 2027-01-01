@@ -19,9 +19,9 @@ function must(source, needle, label) {
 
 for (const rel of forecastFiles) {
   const html = readFileSync(path.join(root, rel), "utf8");
-  must(html, "btn.textContent = 'Approving…'", rel + " approving label");
-  must(html, "The board still reads the forecast already in use.", rel + " approve success");
-  must(html, "Load into warehouse keeps this version in the warehouse so reporting can select it.", rel + " load stays separate");
+  must(html, "fcChangeVersionState(id, 'approve', 'Approving…')", rel + " approving label");
+  must(html, "Approve lets a version be loaded.", rel + " load stays separate");
+  must(html, "The board still reads the forecast already in use.", rel + " load success");
   must(html, "The forecast already in use stays.", rel + " load leaves the book");
 }
 

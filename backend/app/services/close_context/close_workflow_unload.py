@@ -61,9 +61,11 @@ def unload_entity_dataset(
 
     table = PHYSICAL_ENTITY_TABLES.get(kind)
     if table:
+        # Saved forecasts, and the original, keep their own opportunities.
+        own = " and coalesce(cast(forecast_version_id as text), '') = ''" if table == "forecast_opportunities" else ""
         try:
             result = db.execute(
-                text(f'delete from "{table}" where organization_id = :organization_id'),
+                text(f'delete from "{table}" where organization_id = :organization_id{own}'),
                 {"organization_id": str(organization_id)},
             )
             deleted_physical = int(result.rowcount or 0)
