@@ -2,6 +2,7 @@
 
 Finalize saves both with the month. Opening that month on the board or the close
 screens reads the same two, whoever opens it. Reopening the month keeps them.
+A company without a forecast, a budget, or both still finalizes. That side is saved blank.
 """
 
 from __future__ import annotations
@@ -14,25 +15,30 @@ from sqlalchemy.orm import Session
 from app.models.organization import Organization
 from app.services.budget_version_service import budget_compare_choices, get_active_budget_version
 from app.services.forecast_version_service import forecast_compare_choices, reporting_forecast_version_id
+from app.services.reporting.engine_ledger import ledger_version_names
 
 
 def _name(choices: list[dict[str, Any]], version_id: str) -> str | None:
     return next((str(c["name"]) for c in choices if c["id"] == version_id), None)
 
 
-def plans_in_view(db: Session, org: Organization, forecast: str | None, budget: str | None) -> dict[str, str]:
-    """The two versions on screen, by id and name. A blank pick is the version in use."""
+def plans_in_view(db: Session, org: Organization, forecast: str | None, budget: str | None) -> dict[str, str | None]:
+    """The two versions on screen, by id and name. A blank pick is the version in use.
+
+    A side the company has not loaded is blank. Only a version that was picked and is gone stops the close.
+    """
+    books = {name.split(":")[0] for name in ledger_version_names(db, org.id)}
     active_budget = get_active_budget_version(db, org)
     forecast_id = forecast or reporting_forecast_version_id(db, org) or "loaded"
     budget_id = budget or (str(active_budget.id) if active_budget is not None else "loaded")
-    forecast_name = _name(forecast_compare_choices(db, org), forecast_id)
-    budget_name = _name(budget_compare_choices(db, org), budget_id)
-    if forecast_name is None or budget_name is None:
+    forecast_name = _name(forecast_compare_choices(db, org), forecast_id) if "Forecast" in books else None
+    budget_name = _name(budget_compare_choices(db, org), budget_id) if "Budget" in books else None
+    if ("Forecast" in books and forecast_name is None) or ("Budget" in books and budget_name is None):
         raise ValueError("plan_not_loaded")
     return {
-        "forecast_version_id": forecast_id,
+        "forecast_version_id": forecast_id if forecast_name else None,
         "forecast_name": forecast_name,
-        "budget_version_id": budget_id,
+        "budget_version_id": budget_id if budget_name else None,
         "budget_name": budget_name,
     }
 
@@ -69,11 +75,15 @@ def plans_for_month(
     forecast_ids = {c["id"] for c in forecast_compare_choices(db, org)}
     budget_ids = {c["id"] for c in budget_compare_choices(db, org)}
     missing = []
-    if saved.get("forecast_version_id") not in forecast_ids:
+    if not saved.get("forecast_version_id"):
+        pass
+    elif saved["forecast_version_id"] not in forecast_ids:
         missing.append(str(saved.get("forecast_name") or "Forecast"))
     elif plans_month != period:
         forecast = saved["forecast_version_id"]
-    if saved.get("budget_version_id") not in budget_ids:
+    if not saved.get("budget_version_id"):
+        pass
+    elif saved["budget_version_id"] not in budget_ids:
         missing.append(str(saved.get("budget_name") or "Budget"))
     elif plans_month != period:
         budget = saved["budget_version_id"]
