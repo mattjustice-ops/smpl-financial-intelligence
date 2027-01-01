@@ -51,12 +51,35 @@ def reporting_outlook_payload(
     ),
     forecast_version_id: str | None = Query(None),
     budget_version_id: str | None = Query(None),
+    close_plans: bool = False,
+    plans_month: str | None = None,
+    own_forecast_version_id: str | None = None,
+    own_budget_version_id: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Single warehouse outlook payload — both board and forecast surfaces hydrate from this."""
+    """Single warehouse outlook payload — both board and forecast surfaces hydrate from this.
+
+    ``close_plans`` opens a finalized month on the forecast and budget it was finalized with. The engines leave it
+    off because they plan forward from the version picked.
+    """
     org = get_organization_or_404(db, organization_id)
     forecast_compare = _compare_version_id(forecast_version_id)
     budget_compare = _compare_version_id(budget_version_id)
+    month_plans = None
+    if close_plans:
+        from app.services.close_context.close_plans import plans_for_month
+
+        ensure_org_reporting_defaults(db, org)
+        forecast_compare, budget_compare, month_plans = plans_for_month(
+            db,
+            org,
+            to_period(as_of_period) if as_of_period else to_period(org.close_month or ""),
+            forecast=forecast_compare,
+            budget=budget_compare,
+            plans_month=plans_month,
+            own_forecast=_compare_version_id(own_forecast_version_id),
+            own_budget=_compare_version_id(own_budget_version_id),
+        )
     if forecast_compare is None:
         from app.services.forecast_version_service import reporting_forecast_version_id
 
@@ -105,7 +128,10 @@ def reporting_outlook_payload(
             finally:
                 reset_compare_versions(tokens)
 
-        return get_or_build(key, build)
+        payload = get_or_build(key, build)
+        if month_plans is None:
+            return payload
+        return {**payload, "meta": {**payload["meta"], "close_plans": month_plans}}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

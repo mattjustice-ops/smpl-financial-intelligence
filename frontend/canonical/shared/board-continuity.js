@@ -774,16 +774,10 @@
 
   /** The forecast and budget picked in the header. A rebuild on this screen keeps them. */
   function pickedPlans() {
-    var query = "";
-    try {
-      var forecast = sessionStorage.getItem("smpl.forecastCompare");
-      var budget = sessionStorage.getItem("smpl.budgetCompare");
-      if (forecast) query += "&forecast_version_id=" + encodeURIComponent(forecast);
-      if (budget) query += "&budget_version_id=" + encodeURIComponent(budget);
-    } catch (err) {
-      /* private mode */
-    }
-    return query;
+    var plans = global.SMPLOutlook && typeof global.SMPLOutlook.planParams === "function" ? global.SMPLOutlook.planParams() : {};
+    return Object.keys(plans)
+      .map(function (key) { return "&" + key + "=" + encodeURIComponent(plans[key]); })
+      .join("");
   }
 
   function refreshCalculatedOutlook(opts) {
@@ -2100,6 +2094,8 @@
     var finalizedDetail = allowOk
       ? "Finalized by " + (reviewer || "the reviewer") + (finalizedWhen && finalizedWhen !== "—" ? " · " + finalizedWhen : "")
       : "Not finalized";
+    var closePlans = s.close_plans;
+    if (closePlans) finalizedDetail += " · " + closePlans.forecast_name + " · " + closePlans.budget_name;
     return (
       '<div class="card-title" style="margin-bottom:12px">' +
       (global.SMPL_REPORTING_ENGINE ? "Finalize" : "Approval") +
@@ -3465,6 +3461,12 @@
   function postAllow(allowedBy, notes) {
     var oid = orgId();
     if (!oid) return Promise.reject(new Error("no_org"));
+    var month = closeMonth();
+    var picked = global.SMPLOutlook && typeof global.SMPLOutlook.planParams === "function" ? global.SMPLOutlook.planParams() : null;
+    var plans = picked && {
+      forecast_version_id: picked.forecast_version_id || null,
+      budget_version_id: picked.budget_version_id || null,
+    };
     var url =
       apiBase() +
       "/validation-engine/allow?organization_id=" +
@@ -3475,10 +3477,12 @@
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ allowed_by: allowedBy || "owner", notes: notes || null }),
+      body: JSON.stringify({ allowed_by: allowedBy || "owner", notes: notes || null, plans: plans }),
     }).then(function (r) {
       return r.json().then(function (body) {
+        if (!r.ok && body.detail === "plan_not_loaded") throw new Error("The forecast or budget picked is not loaded. Pick another version, then finalize.");
         if (!r.ok) throw new Error(body.detail || body.message || "allow_failed");
+        if (plans && global.SMPLOutlook.holdOwnPicks) global.SMPLOutlook.holdOwnPicks(month);
         global.SMPL_VALIDATION_STATUS = body;
         refreshValidatedStamp();
         notePublication();

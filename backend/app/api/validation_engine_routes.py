@@ -28,9 +28,17 @@ from app.services.validation_engine import (
 validation_engine_router = APIRouter(prefix="/validation-engine", tags=["validation-engine"])
 
 
+class ClosePlans(BaseModel):
+    """The forecast and budget picked on the screen. Blank is the version in use."""
+
+    forecast_version_id: str | None = None
+    budget_version_id: str | None = None
+
+
 class AllowRequest(BaseModel):
     allowed_by: str = Field(..., min_length=1, max_length=256)
     notes: str | None = Field(default=None, max_length=2000)
+    plans: ClosePlans | None = None
 
 
 class RevokeRequest(BaseModel):
@@ -152,14 +160,26 @@ def validation_allow(
     as_of_period: str = Query(..., min_length=7, max_length=7),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    get_organization_or_404(db, organization_id)
+    org = get_organization_or_404(db, organization_id)
     try:
+        plans = None
+        if body.plans is not None:
+            from app.services.close_context.close_plans import plans_in_view
+            from app.services.reporting.package_plan import parse_compare_version_id
+
+            plans = plans_in_view(
+                db,
+                org,
+                parse_compare_version_id(body.plans.forecast_version_id),
+                parse_compare_version_id(body.plans.budget_version_id),
+            )
         return record_allow(
             db,
             organization_id,
             as_of_period,
             allowed_by=body.allowed_by,
             notes=body.notes,
+            plans=plans,
         )
     except ValueError as exc:
         code = str(exc)
@@ -168,6 +188,7 @@ def validation_allow(
             "freeze_not_complete",
             "mapping_queue_open",
             "commentary_review_open",
+            "plan_not_loaded",
         ) else 400
         raise HTTPException(status_code=status, detail=code) from exc
 
