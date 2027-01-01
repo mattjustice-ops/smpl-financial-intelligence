@@ -52,7 +52,7 @@ Terms as used by the platform and principles layer.
 | Line source | The records behind one amount. Click the number for that month. A label link goes to where the assumption was built. |
 | Approved version | A saved forecast that has been approved. It is locked and can be loaded, and it is not in the warehouse yet. Unlocking it clears the approval. On a budget, Approve still writes the reporting copy `Budget:<id>`. |
 | Engine version on screen | The version picked in the engine's dropdown. The engine reopens on it. The forecast engine header names its state. The board keeps its own pick. |
-| Live forecast | The first choice in the forecast engine's dropdown: actuals to date, the newest opportunities imported, and the forecast in use for the rest. Changes there are not saved until Create New Version. |
+| Live forecast | The first choice in the forecast engine's dropdown: actuals to date, the newest opportunities imported, and the forecast in use for the rest. A new import changes Live only. Every version, and the original, keeps the opportunities it had. Changes there are not saved until Create New Version. |
 | Locked version | A saved forecast that cannot be changed until it is unlocked. |
 | Loaded version | A saved forecast that is in the warehouse and can be picked in reporting. It can never be changed. |
 | Close Engine / Table Update / Freeze | Customer close compile → grain/insight packs → month freeze artifacts. |

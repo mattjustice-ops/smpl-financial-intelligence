@@ -111,3 +111,42 @@ def test_a_deal_keeps_its_customer_id() -> None:
     rows = [{"opportunity_id": "A", "customer_id": "CUST-7", "period": "2026-10", "opportunity_type": "Churn", "amount_arr": 10, "weighted_arr": 5}]
     view = pipeline_views({"forecast_opportunities": rows}, "2026-09")
     assert view["opp_pipeline"]["2026-10"]["Churn"]["deals"][0]["customer_id"] == "CUST-7"
+
+
+def _original(db) -> list[tuple[str, str]]:
+    from app.services.dashboard.query_utils import _original_forecast_clause
+
+    rows = db.execute(
+        text("select opportunity_id, period from forecast_opportunities where organization_id = :organization_id and "
+             + _original_forecast_clause("forecast_opportunities") + " order by period, opportunity_id"),
+        {"organization_id": str(ORG)},
+    )
+    return [tuple(r) for r in rows]
+
+
+def test_the_original_forecast_keeps_its_opportunities_when_new_ones_are_loaded(db) -> None:
+    db.execute(text("create table gl_actuals (organization_id text, version text)"))
+    db.execute(text("insert into gl_actuals values (:o, 'Forecast')"), {"o": str(ORG)})
+    for month in ("2026-09", "2026-10"):
+        _row(db, "A", month)
+    _row(db, "A", "2026-10", SAVED)
+    was = _original(db)
+    assert was == [("A", "2026-09"), ("A", "2026-10")]
+    for opp in ("B", "C"):  # two weekly loads
+        loader._replace_pipeline_import(db, ORG, table_name="forecast_opportunities", rows=[{"period": "2026-10"}])
+        _row(db, opp, "2026-10", day="2026-10-23")
+        assert _original(db) == was
+    got = load_newest_pipeline(db, ORG, "2026-09")
+    assert [d["id"] for d in got["opp_pipeline"]["2026-10"]["New Business"]["deals"]] == ["C"]
+    saved = db.execute(text("select opportunity_id from forecast_opportunities where forecast_version_id = :s"), {"s": SAVED})
+    assert saved.scalars().all() == ["A"]
+
+
+def test_won_open_and_lost_deals_in_one_mid_month_file(db) -> None:
+    rows = [
+        {"opportunity_id": "W", "period": "2026-10", "opportunity_type": "New Business", "amount_arr": 100, "weighted_arr": 100, "probability": 1, "close_status": "Closed Won"},
+        {"opportunity_id": "O", "period": "2026-10", "opportunity_type": "New Business", "amount_arr": 100, "weighted_arr": 50, "probability": 0.5, "close_status": "Open"},
+        {"opportunity_id": "L", "period": "2026-10", "opportunity_type": "New Business", "amount_arr": 100, "weighted_arr": 0, "probability": 0, "close_status": "Closed Lost"},
+    ]
+    bucket = pipeline_views({"forecast_opportunities": rows}, "2026-09")["opp_pipeline"]["2026-10"]["New Business"]
+    assert bucket["weighted"] == 150.0 and bucket["lost_total"] == 100.0

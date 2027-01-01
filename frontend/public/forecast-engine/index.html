@@ -12871,9 +12871,9 @@ function fcPaintScreenIdentity(){
   } else {
     const sources = (window._fcNewestImport && window._fcNewestImport.sources) || [];
     const opps = sources.find(function(s){ return s.label === 'Opportunities'; });
-    el.textContent = 'Live' + (opps ? ' · opportunities ' + (opps.date ? 'as of ' + fcDayLabel(opps.date) : 'not loaded') : '');
+    el.textContent = 'Live' + (opps ? ' · opportunities ' + (opps.date ? 'loaded ' + fcDayLabel(opps.date) : 'not loaded') : '');
     el.title = 'Actuals through ' + CLOSE_MO_LABEL + ' ' + YEAR + ', then the newest data loaded. '
-      + sources.map(function(s){ return s.label + ': ' + (s.date ? fcDayLabel(s.date) : 'not loaded'); }).join('. ')
+      + sources.map(function(s){ return s.label + ': ' + (s.date ? 'loaded ' + fcDayLabel(s.date) : 'not loaded'); }).join('. ')
       + (sources.length ? '. ' : '') + 'Changes here are not saved until you create a new version.';
   }
 }

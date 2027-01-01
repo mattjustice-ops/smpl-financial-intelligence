@@ -241,7 +241,7 @@ LIVE_SOURCES = (
 
 
 def live_source_dates(db: Session, organization_id: uuid.UUID) -> list[dict[str, str | None]]:
-    """How old the forward-looking imports are. The file's snapshot date, or the day it was imported."""
+    """The day each forward-looking file was loaded."""
     from app.services.dashboard.query_utils import _table_columns, table_exists
 
     out = []
@@ -249,12 +249,10 @@ def live_source_dates(db: Session, organization_id: uuid.UUID) -> list[dict[str,
         taken = None
         if table_exists(db, name):
             columns = set(_table_columns(db, name))
-            dates = [f"cast({c} as text)" for c in ("snapshot_date", "created_at") if c in columns]
-            if dates:
+            if "created_at" in columns:
                 own = " and forecast_version_id is null" if "forecast_version_id" in columns else ""
-                value = f"coalesce({', '.join(dates)})" if len(dates) > 1 else dates[0]
                 taken = db.execute(
-                    text(f'select max({value}) from "{name}" where organization_id = :org{own}'), {"org": str(organization_id)}
+                    text(f'select max(cast(created_at as text)) from "{name}" where organization_id = :org{own}'), {"org": str(organization_id)}
                 ).scalar()
         out.append({"label": label, "date": str(taken)[:10] if taken else None})
     return out
