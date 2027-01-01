@@ -296,10 +296,10 @@ def mark_blob_stale(
 
 
 def keep_owner_sections(sections: dict[str, Any], prior: dict[str, Any]) -> None:
-    """Keep mapping, finalize, and commentary wording. Drop line reviews."""
+    """Keep mapping, finalize, its forecast and budget, and commentary wording. Drop line reviews."""
     from app.services.validation_engine import _queue_without_samples
 
-    for key in ("mapping_queue", "mapping_decisions", "mapping_queue_source", "validation_allow"):
+    for key in ("mapping_queue", "mapping_decisions", "mapping_queue_source", "validation_allow", "close_plans"):
         if key in prior and key not in sections:
             sections[key] = (
                 _queue_without_samples(prior[key]) if key == "mapping_queue" and isinstance(prior[key], list) else prior[key]

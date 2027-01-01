@@ -283,6 +283,7 @@ def get_validation_status(
         "freeze_built_at": blob.built_at.isoformat() if blob and blob.built_at else None,
         "freeze_rebuild": freeze_rebuild,
         "validation_allow": allow,
+        "close_plans": sections.get("close_plans"),
         "allowed": bool(allow and allow.get("allowed")),
         "mapping_queue": queue,
         "mapping_queue_source": queue_source,
@@ -608,7 +609,9 @@ def record_allow(
     allowed_by: str,
     notes: str | None = None,
     commentary_package: dict | None = None,
+    plans: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """Finalize the month. ``plans`` is the forecast and budget it was closed with."""
     blob = _get_blob(db, organization_id, as_of_period)
     if blob is None:
         raise ValueError("no_freeze_pack")
@@ -641,6 +644,8 @@ def record_allow(
         "freeze_status": blob.status,
     }
     sections["validation_allow"] = allow
+    if plans:
+        sections["close_plans"] = plans
     blob.sections_json = sections
     blob.updated_at = _utcnow()
     db.add(blob)

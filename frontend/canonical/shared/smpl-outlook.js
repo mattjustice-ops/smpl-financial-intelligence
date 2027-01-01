@@ -696,9 +696,105 @@
     };
   }
 
+  // A finalized month opens on the forecast and budget it was finalized with. The reader's own pick is set
+  // aside while that month is open and comes back in any other month. The engines plan forward, so they keep
+  // the reader's own pick.
+  var FORECAST_PICK = "smpl.forecastCompare";
+  var BUDGET_PICK = "smpl.budgetCompare";
+  var PLANS_MONTH = "smpl.plansMonth";
+  var OWN_PICKS = "smpl.ownPicks";
+
+  function readPick(key) {
+    try { return sessionStorage.getItem(key) || ""; } catch (err) { return ""; }
+  }
+
+  function writePick(key, value) {
+    try {
+      if (value) sessionStorage.setItem(key, value);
+      else sessionStorage.removeItem(key);
+    } catch (err) {
+      /* private mode */
+    }
+  }
+
+  function ownPicks() {
+    if (!readPick(PLANS_MONTH)) return { forecast: readPick(FORECAST_PICK), budget: readPick(BUDGET_PICK) };
+    try {
+      return JSON.parse(readPick(OWN_PICKS)) || {};
+    } catch (err) {
+      return {};
+    }
+  }
+
+  function restoreOwnPicks() {
+    if (!readPick(PLANS_MONTH)) return;
+    var own = ownPicks();
+    writePick(FORECAST_PICK, own.forecast);
+    writePick(BUDGET_PICK, own.budget);
+    writePick(PLANS_MONTH, "");
+    writePick(OWN_PICKS, "");
+  }
+
+  function holdOwnPicks(month) {
+    writePick(OWN_PICKS, JSON.stringify(ownPicks()));
+    writePick(PLANS_MONTH, month);
+  }
+
+  /** The version fields of an outlook request. */
+  function planParams() {
+    if (global.SMPL_PLANNING_ENGINE) restoreOwnPicks();
+    var params = {};
+    if (readPick(FORECAST_PICK)) params.forecast_version_id = readPick(FORECAST_PICK);
+    if (readPick(BUDGET_PICK)) params.budget_version_id = readPick(BUDGET_PICK);
+    if (global.SMPL_PLANNING_ENGINE) return params;
+    params.close_plans = "true";
+    if (readPick(PLANS_MONTH)) {
+      var own = ownPicks();
+      params.plans_month = readPick(PLANS_MONTH);
+      if (own.forecast) params.own_forecast_version_id = own.forecast;
+      if (own.budget) params.own_budget_version_id = own.budget;
+    }
+    return params;
+  }
+
+  function adoptClosePlans(meta) {
+    var plans = meta && meta.close_plans;
+    if (!plans) {
+      restoreOwnPicks();
+      return;
+    }
+    if (readPick(PLANS_MONTH) !== meta.close_month) holdOwnPicks(meta.close_month);
+    var inUse = meta.reporting_forecast_version_id || meta.active_forecast_version_id || "loaded";
+    writePick(FORECAST_PICK, plans.shown_forecast && plans.shown_forecast !== String(inUse) ? plans.shown_forecast : "");
+    writePick(BUDGET_PICK, plans.shown_budget || "");
+  }
+
+  function fillVersionSelects(meta) {
+    if (!meta || typeof document === "undefined" || typeof document.getElementById !== "function") return;
+    var forecastId = meta.reporting_forecast_version_id || meta.active_forecast_version_id;
+    fillVersionSelect(
+      "forecastVersionBadge",
+      meta.forecast_compare,
+      FORECAST_PICK,
+      forecastId ? String(forecastId) : "",
+      meta.active_forecast_version_name || "Forecast",
+    );
+    fillVersionSelect(
+      "budgetVersionBadge",
+      meta.budget_compare,
+      BUDGET_PICK,
+      meta.active_budget_version_id ? String(meta.active_budget_version_id) : "loaded",
+      meta.active_budget_version_name || "Budget",
+    );
+  }
+
+  if (global.SMPL_PLANNING_ENGINE) restoreOwnPicks();
+
   function applyOutlook(data, hooks) {
     hooks = hooks || {};
     if (!outlookPayloadValid(data)) return false;
+    adoptClosePlans(data.meta);
+    fillVersionSelects(data.meta);
 
     if (data.meta && data.meta.close_month) {
       global.SMPL_CLOSE_MONTH = data.meta.close_month;
@@ -847,14 +943,8 @@
 
     var params = new URLSearchParams(query || {});
     params.set("organization_id", orgId);
-    try {
-      var forecastCompare = sessionStorage.getItem("smpl.forecastCompare");
-      var budgetCompare = sessionStorage.getItem("smpl.budgetCompare");
-      if (forecastCompare) params.set("forecast_version_id", forecastCompare);
-      if (budgetCompare) params.set("budget_version_id", budgetCompare);
-    } catch (compareErr) {
-      /* private mode */
-    }
+    var plans = planParams();
+    Object.keys(plans).forEach(function (key) { params.set(key, plans[key]); });
     var url = buildOutlookFetchUrl(endpoint, params);
     var res = await fetch(url, {
       credentials: "include",
@@ -1136,24 +1226,12 @@
         global.SMPL_ACTIVE_BUDGET = budgetId
           ? { id: String(budgetId), name: budgetLabel || "" }
           : null;
-        fillVersionSelect(
-          "forecastVersionBadge",
-          result.data.meta && result.data.meta.forecast_compare,
-          "smpl.forecastCompare",
-          forecastId ? String(forecastId) : "",
-          forecastLabel || "Forecast",
-        );
-        fillVersionSelect(
-          "budgetVersionBadge",
-          result.data.meta && result.data.meta.budget_compare,
-          "smpl.budgetCompare",
-          budgetId ? String(budgetId) : "loaded",
-          budgetLabel || "Budget",
-        );
         var versionNames = [forecastLabel, budgetLabel].filter(Boolean);
         var label = orgName ? "Live · " + orgName : "Live warehouse";
         if (versionNames.length) label += " · " + versionNames.join(" · ");
-        config.onStatus(label, "ok");
+        var gone = (result.data.meta && result.data.meta.close_plans && result.data.meta.close_plans.missing) || [];
+        if (gone.length) label += " · This month closed on " + gone.join(" and ") + ", which is not loaded now";
+        config.onStatus(label, gone.length ? "warn" : "ok");
       }
       if (config.onApplied) {
         try {
@@ -1437,6 +1515,8 @@
     monthLabel: monthLabel,
     resolveOrgId: resolveOrgId,
     applyOutlook: applyOutlook,
+    planParams: planParams,
+    holdOwnPicks: holdOwnPicks,
     hydrate: hydrate,
     outlookPayloadValid: outlookPayloadValid,
     replaceArrWaterfallTable: replaceArrWaterfallTable,
