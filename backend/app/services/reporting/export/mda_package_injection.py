@@ -38,16 +38,8 @@ VARIANCE_ROW_MAP: dict[str, int] = {
     "vc_headcount": 10,
 }
 
-RISKS_ROW_MAP: dict[str, int] = {
-    "ro_gtm_paid_search": 3,
-    "ro_retention_smb": 4,
-    "ro_pipeline": 5,
-    "ro_cash_h2": 6,
-    "ro_opp_gtm": 7,
-    "ro_opp_expansion": 8,
-    "ro_opp_margin": 9,
-    "ro_opp_cash": 10,
-}
+# First row of each block on the Risks & Opportunities tab. Four rows each.
+RISKS_FIRST_ROW = {"RISK": 3, "OPP": 7}
 
 COMMENTARY_HEADERS = (
     "Period vs Budget Commentary",
@@ -142,8 +134,8 @@ def _copy_cell_style(src, dst) -> None:
 
 
 def _style_template_cell(ws, row: int, col: int):
-    """Prefer an existing body cell; fall back to header row for new columns."""
-    if ws.cell(row, col).value is not None or row == HEADER_ROW:
+    """Prefer the cell's own style; fall back to the first data row for new columns."""
+    if ws.cell(row, col).has_style or row == HEADER_ROW:
         return ws.cell(row, col)
     return ws.cell(DATA_STYLE_ROW, col)
 
@@ -164,6 +156,9 @@ def _metric_value_and_format(value: Any, *, value_kind: str) -> tuple[Any, str]:
         except ValueError:
             return raw, FMT_HEADCOUNT
     if value_kind == "percent":
+        text = str(value or "").strip()
+        if text.endswith("bps"):
+            return float(text[:-3].replace(",", "")) / 10_000, FMT_PCT
         return parse_deck_pct_to_ratio(value), FMT_PCT
     if isinstance(value, (int, float)):
         return float(value), FMT_MONEY_M
@@ -179,7 +174,8 @@ def _apply_metric_cell(ws, row: int, col: int, value: Any, *, value_kind: str) -
     row, col = _resolve_write_cell(ws, row, col)
     numeric, num_fmt = _metric_value_and_format(value, value_kind=value_kind)
     style_src = _style_template_cell(ws, DATA_STYLE_ROW, col)
-    cell = ws.cell(row, col, numeric)
+    cell = ws.cell(row, col)
+    cell.value = numeric
     _copy_cell_style(style_src, cell)
     cell.number_format = num_fmt
 
@@ -222,8 +218,6 @@ def resolve_mda_package_template() -> Path | None:
     candidates.extend(
         [
             _BACKEND_ROOT / "templates" / "mda" / "SMPL_MDA_Package_Template.xlsx",
-            Path.home() / "Downloads" / "SMPL_MDA_Package_June2026.xlsx",
-            Path.home() / "OneDrive" / "SMPL_MDA_Package_June2026.xlsx",
         ]
     )
     for path in candidates:
@@ -364,6 +358,11 @@ def apply_variance_metrics(ws, display: dict[str, Any], close_period: str) -> Va
             ytd.get("budget", ""),
             ytd.get("var", ""),
         ]
+        if value_kind == "percent":
+            for i in (0, 3, 6):
+                actual, budget = (parse_deck_pct_to_ratio(v) for v in values[i : i + 2])
+                if not values[i + 2] and actual is not None and budget is not None:
+                    values[i + 2] = actual - budget
         for offset, val in enumerate(values):
             col = layout.metric_start_col + offset
             _apply_metric_cell(ws, excel_row, col, val, value_kind=value_kind)
@@ -384,6 +383,8 @@ def inject_commentary(
     *,
     close_period: str,
     display: dict[str, Any] | None = None,
+    risks: list[dict[str, Any]] | None = None,
+    company: str = "",
 ) -> None:
     """Write commentary strings into template workbook."""
     if VARIANCE_SHEET in workbook.sheetnames:
@@ -404,10 +405,26 @@ def inject_commentary(
     if RISKS_SHEET in workbook.sheetnames:
         ws = workbook[RISKS_SHEET]
         ro = commentary.get("risks_and_opportunities") or {}
-        for row_id, excel_row in RISKS_ROW_MAP.items():
-            cols = ro.get(row_id) or {}
-            _set_cell(ws, excel_row, 4, cols.get("description", ""))
-            _set_cell(ws, excel_row, 6, cols.get("recommended_action", ""))
+        _set_cell(ws, 1, 1, f"{company}Risks & Opportunities \u00b7 {_month_label(close_period)} {close_period[:4]}")
+        next_row = dict(RISKS_FIRST_ROW)
+        for risk in risks or []:
+            excel_row = next_row[risk["type"]]
+            next_row[risk["type"]] += 1
+            data = risk.get("data") or {}
+            written = ro.get(risk["row_id"]) or {}
+            measured = f"YTD {data.get('metric')} {data.get('actual')} against budget {data.get('budget')}."
+            for col, value in enumerate(
+                (
+                    risk["type"],
+                    risk.get("category"),
+                    risk.get("impact"),
+                    written.get("description") or measured,
+                    data.get("var"),
+                    written.get("recommended_action"),
+                ),
+                start=1,
+            ):
+                _set_cell(ws, excel_row, col, value)
 
     _inject_sheet_commentary_cols(
         workbook, "ARR Waterfall", commentary.get("arr_waterfall") or {}, ws_name="ARR Waterfall"
@@ -558,10 +575,11 @@ def build_mda_package_xlsx_bytes(
     ts_data: dict[str, Any] | None = None,
     cash_bridge_data: dict[str, Any] | None = None,
     channels: list[dict[str, Any]] | None = None,
+    risks: list[dict[str, Any]] | None = None,
 ) -> bytes:
     import openpyxl
 
-    from app.services.reporting.export.mda_package_data import refresh_mda_workbook_data
+    from app.services.reporting.export.mda_package_data import _company_prefix, refresh_mda_workbook_data
 
     wb = openpyxl.load_workbook(template_path)
     if bundle is not None and deck is not None:
@@ -573,7 +591,11 @@ def build_mda_package_xlsx_bytes(
             cash_bridge_data=cash_bridge_data,
             channels=channels,
         )
-    inject_commentary(wb, commentary, close_period=close_period, display=display)
+    inject_commentary(
+        wb, commentary, close_period=close_period, display=display, risks=risks, company=_company_prefix(bundle)
+    )
+    if "Q2 vs Budget" in wb.sheetnames:
+        wb["Q2 vs Budget"].title = f"{_quarter_label(close_period)} vs Budget"
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

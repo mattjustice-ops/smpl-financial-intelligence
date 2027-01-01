@@ -9,6 +9,7 @@ from typing import Any
 
 from app.core.config import _BACKEND_ROOT
 from app.services.commentary.llm_factory import build_commentary_llm_client
+from app.services.reporting.export.mda_package_data import loaded_sides
 from app.services.reporting.export.mda_package_injection import (
     build_mda_package_xlsx_bytes,
     resolve_mda_package_template,
@@ -143,9 +144,15 @@ def build_claude_mda_package_xlsx_bytes(
     deck = payload.get("deck_payload") or {}
     channels = _marketing_by_channel(bundle, bundle.as_of_period)
     display = payload.get("variance_commentary_display")
+    risks = ((payload.get("sheets") or {}).get("risks_and_opportunities") or {}).get("rows") or []
 
-    if skip_claude:
+    # Every comment in this workbook is against budget. Without one there is nothing to write.
+    no_budget = not any(loaded_sides(bundle, ts_data)["budget"].values())
+    if skip_claude or no_budget:
         commentary: dict[str, Any] = {}
+        if no_budget:
+            note = f"No budget is loaded for {payload['close_period_label']}."
+            commentary = {"variance_commentary": {"vc_arr_ending": {"period_vs_budget": note}}}
         xlsx_bytes = build_mda_package_xlsx_bytes(
             template_path=template,
             commentary=commentary,
@@ -156,6 +163,7 @@ def build_claude_mda_package_xlsx_bytes(
             ts_data=ts_data,
             cash_bridge_data=cash_bridge_data,
             channels=channels,
+            risks=risks,
         )
         _archive_artifacts(bundle.as_of_period, payload, commentary, xlsx_bytes)
         return xlsx_bytes, "metrics_only"
@@ -339,6 +347,7 @@ def build_claude_mda_package_xlsx_bytes(
                 ts_data=ts_data,
                 cash_bridge_data=cash_bridge_data,
                 channels=channels,
+                risks=risks,
             )
             _archive_artifacts(bundle.as_of_period, payload, commentary, xlsx_bytes)
             return xlsx_bytes, "claude_prompt2"
