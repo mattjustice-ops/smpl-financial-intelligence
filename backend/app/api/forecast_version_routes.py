@@ -10,16 +10,25 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.schemas.forecast_version import ForecastDraftCreate, ForecastPromoteResponse, ForecastVersionOut
-from app.services.forecast_export_book import load_forecast_export_book, load_newest_pipeline, pipeline_views
+from app.services.forecast_export_book import (
+    live_source_dates,
+    load_forecast_export_book,
+    load_newest_pipeline,
+    pipeline_views,
+)
 from app.services.forecast_version_gl import forecast_gl_book
 from app.services.forecast_version_service import (
     approve_forecast_version,
     delete_forecast_version,
     get_forecast_version,
+    is_loaded,
+    is_locked,
     list_forecast_versions,
+    lock_forecast_version,
     promote_forecast_version,
     save_forecast_draft,
     stored_forecast_tables,
+    unlock_forecast_version,
 )
 
 forecast_versions_router = APIRouter(prefix="/forecast/versions", tags=["forecast-versions"])
@@ -89,7 +98,11 @@ def get_newest_pipeline(
     """The opportunities an open forecast works from: the newest import, for months after the close."""
     if not re.fullmatch(r"\d{4}-\d{2}", as_of or ""):
         raise HTTPException(status_code=400, detail="as_of must be YYYY-MM")
-    return {"as_of": as_of, **load_newest_pipeline(db, organization_id, as_of)}
+    return {
+        "as_of": as_of,
+        "sources": live_source_dates(db, organization_id),
+        **load_newest_pipeline(db, organization_id, as_of),
+    }
 
 
 @forecast_versions_router.get("/{version_id}/export")
@@ -104,7 +117,7 @@ def export_version(
     return {
         "id": str(version.id),
         "version_name": version.version_name,
-        "status": version.status,
+        "status": version.status if is_loaded(version) or not is_locked(version) else "locked",
         "as_of_period": version.as_of_period,
         "horizon": version.horizon,
         "levers": version.levers,
@@ -120,9 +133,27 @@ def delete_version(
     version_id: uuid.UUID,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    """Remove a saved forecast copy. Does not change the forecast loaded in the warehouse."""
+    """Remove a saved forecast and its warehouse copy. The forecast in use is refused."""
     name = delete_forecast_version(db, organization_id, version_id)
     return {"deleted": name}
+
+
+@forecast_versions_router.post("/{version_id}/lock", response_model=ForecastVersionOut)
+def lock_version(
+    organization_id: uuid.UUID,
+    version_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> ForecastVersionOut:
+    return ForecastVersionOut.model_validate(lock_forecast_version(db, organization_id, version_id))
+
+
+@forecast_versions_router.post("/{version_id}/unlock", response_model=ForecastVersionOut)
+def unlock_version(
+    organization_id: uuid.UUID,
+    version_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> ForecastVersionOut:
+    return ForecastVersionOut.model_validate(unlock_forecast_version(db, organization_id, version_id))
 
 
 @forecast_versions_router.post("/{version_id}/approve", response_model=ForecastVersionOut)

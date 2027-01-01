@@ -249,7 +249,7 @@ check("opening a draft does not keep the previous draft's edits",
   html.includes("fcRecSvcPctEdits = {}") &&
   html.includes("fcImplFeeEdits = {}") &&
   html.includes("fcSalesReqState = null") &&
-  html.includes("window._fcPlanBeforeScreen = fcCapturePlanState()"));
+  html.includes("window._fcPlanBeforeScreen = window._fcLivePlan || fcCapturePlanState()"));
 check("every version is generated from the ledger and its own saved inputs, counted once",
   html.includes("function fcLedgerIncome(") &&
   html.includes("function fcApplyInUseInputs(") &&

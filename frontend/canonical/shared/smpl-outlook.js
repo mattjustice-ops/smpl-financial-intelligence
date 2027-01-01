@@ -744,7 +744,9 @@
   function planParams() {
     if (global.SMPL_PLANNING_ENGINE) restoreOwnPicks();
     var params = {};
-    if (readPick(FORECAST_PICK)) params.forecast_version_id = readPick(FORECAST_PICK);
+    // The Forecast Engine has its own dropdown, with drafts on it. It neither reads nor changes the board's pick.
+    var forecast = typeof global.SMPL_ENGINE_FORECAST === "function" ? global.SMPL_ENGINE_FORECAST() : readPick(FORECAST_PICK);
+    if (forecast) params.forecast_version_id = forecast;
     if (readPick(BUDGET_PICK)) params.budget_version_id = readPick(BUDGET_PICK);
     if (global.SMPL_PLANNING_ENGINE) return params;
     params.close_plans = "true";
@@ -772,7 +774,8 @@
   function fillVersionSelects(meta) {
     if (!meta || typeof document === "undefined" || typeof document.getElementById !== "function") return;
     var forecastId = meta.reporting_forecast_version_id || meta.active_forecast_version_id;
-    fillVersionSelect(
+    if (typeof global.SMPL_FORECAST_SELECT === "function") global.SMPL_FORECAST_SELECT(meta);
+    else fillVersionSelect(
       "forecastVersionBadge",
       meta.forecast_compare,
       FORECAST_PICK,
@@ -921,7 +924,7 @@
   }
 
   global.smplSelectCompareVersion = function (storageKey, value, activeId) {
-    if (storageKey === "smpl.forecastCompare" && typeof _scenarioDirty !== "undefined" && _scenarioDirty) {
+    if (typeof global.SMPL_HAS_UNSAVED === "function" && global.SMPL_HAS_UNSAVED()) {
       if (!global.confirm("This screen has unsaved edits. Switch the version used for comparison?")) return false;
     }
     try {
@@ -1227,7 +1230,9 @@
           ? { id: String(budgetId), name: budgetLabel || "" }
           : null;
         var versionNames = [forecastLabel, budgetLabel].filter(Boolean);
-        var label = orgName ? "Live · " + orgName : "Live warehouse";
+        // On the forecast engine, Live is a choice in the dropdown.
+        var source = typeof global.SMPL_ENGINE_FORECAST === "function" ? "Warehouse" : "Live";
+        var label = orgName ? source + " · " + orgName : source === "Live" ? "Live warehouse" : source;
         if (versionNames.length) label += " · " + versionNames.join(" · ");
         var gone = (result.data.meta && result.data.meta.close_plans && result.data.meta.close_plans.missing) || [];
         if (gone.length) label += " · This month closed on " + gone.join(" and ") + ", which is not loaded now";

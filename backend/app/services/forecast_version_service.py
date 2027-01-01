@@ -14,7 +14,12 @@ from app.api.deps.request_context import get_request_user_id
 from app.models.forecast_version import ForecastVersion
 from app.models.organization import Organization
 from app.services.auth.service import AuthService
-from app.services.demo_csv.loader import PROMOTABLE_FORECAST_TABLES, RETIRED_CASH_TABLES, promote_forecast_tables
+from app.services.demo_csv.loader import (
+    PROMOTABLE_FORECAST_TABLES,
+    RETIRED_CASH_TABLES,
+    promote_forecast_tables,
+    remove_forecast_copy,
+)
 from app.services.forecast_waterfall_movements import normalize_forecast_waterfall_tables
 from app.services.forecast_version_gl import version_detail_problems, write_version_gl_detail
 from app.services.reporting.engine_ledger import ledger_version_names, post_engine_ledger
@@ -62,6 +67,16 @@ def get_forecast_version(db: Session, organization_id: uuid.UUID, version_id: uu
 
 
 ORIGINAL_FORECAST_NAME = "Original forecast"
+LOCKED_STATUS = "locked"
+
+
+def is_locked(version: ForecastVersion) -> bool:
+    """Only an unlocked draft can be changed. An approved or loaded version is always locked."""
+    return version.status != "draft" or version.approved_at is not None
+
+
+def is_loaded(version: ForecastVersion) -> bool:
+    return version.promoted_at is not None or version.status == "final"
 
 
 def get_active_forecast_version(db: Session, org: Organization) -> ForecastVersion | None:
@@ -101,7 +116,9 @@ def reporting_forecast_version_id(db: Session, org: Organization) -> str | None:
 
 
 def forecast_compare_choices(db: Session, org: Organization) -> list[dict[str, Any]]:
-    """Versions reporting can open: approved engine copies, then the original forecast.
+    """Versions reporting can open: approved versions loaded into the warehouse, then the original forecast.
+
+    A draft, a locked version, and an approved version that is not loaded show only in the Forecast Engine.
 
     The original forecast is the unstamped book. It covers the months before a later version starts, so an earlier
     close can be tied out against it. It is a choice, never the default while a version is loaded.
@@ -121,8 +138,8 @@ def forecast_compare_choices(db: Session, org: Organization) -> list[dict[str, A
     for row in rows:
         in_use = bool(reporting_id and reporting_id == str(row.id))
         approved = row.approved_at is not None
-        readable = in_use or f"Forecast:{row.id}" in present
-        if readable and (approved or in_use or (active and active.id == row.id)):
+        loaded = f"Forecast:{row.id}" in present and is_loaded(row)
+        if in_use or (loaded and (approved or (active and active.id == row.id))):
             choices.append({
                 "id": str(row.id),
                 "name": row.version_name,
@@ -177,9 +194,10 @@ def save_forecast_draft(
 
     if version_id:
         version = get_forecast_version(db, organization_id, version_id)
-        if version.status == "final" or version.promoted_at is not None:
+        if is_loaded(version):
             raise HTTPException(status_code=409, detail="Cannot edit a forecast version that is loaded into the warehouse.")
-        version.approved_at = None
+        if is_locked(version):
+            raise HTTPException(status_code=409, detail="This forecast version is locked. Unlock it before saving changes.")
     else:
         version = ForecastVersion(
             organization_id=organization_id,
@@ -262,15 +280,46 @@ def promote_forecast_version(
     return version
 
 
+def lock_forecast_version(db: Session, organization_id: uuid.UUID, version_id: uuid.UUID) -> ForecastVersion:
+    """Stop changes to a saved version until someone unlocks it."""
+    require_org_promoter(db, organization_id)
+    version = get_forecast_version(db, organization_id, version_id)
+    if version.status == "draft":
+        version.status = LOCKED_STATUS
+        db.add(version)
+        db.commit()
+        db.refresh(version)
+    return version
+
+
+def unlock_forecast_version(db: Session, organization_id: uuid.UUID, version_id: uuid.UUID) -> ForecastVersion:
+    """Open a locked version for changes. An approval is cleared, so the changed version is approved again."""
+    require_org_promoter(db, organization_id)
+    version = get_forecast_version(db, organization_id, version_id)
+    if is_loaded(version):
+        raise HTTPException(
+            status_code=409,
+            detail="This forecast version is loaded into the warehouse and cannot be unlocked. Create a new version from it.",
+        )
+    version.status = "draft"
+    version.approved_at = None
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    return version
+
+
 def approve_forecast_version(
     db: Session,
     organization_id: uuid.UUID,
     version_id: uuid.UUID,
 ) -> ForecastVersion:
-    """Mark a saved forecast approved and write the copy reporting reads. The book in use stays."""
+    """Approve and lock a saved forecast so it can be loaded. Reporting reads it once it is loaded."""
     require_org_promoter(db, organization_id)
     get_organization_or_404(db, organization_id, module="forecast_engine")
     version = get_forecast_version(db, organization_id, version_id)
+    if is_loaded(version):
+        raise HTTPException(status_code=409, detail="This forecast version is already loaded into the warehouse.")
     tables_payload = _extract_tables_from_version(version)
     if not tables_payload:
         raise HTTPException(
@@ -278,32 +327,11 @@ def approve_forecast_version(
             detail="No forecast table data on this version. Save the draft before approving it.",
         )
     _require_version_detail(tables_payload)
-    promote_forecast_tables(
-        db,
-        organization_id,
-        tables=tables_payload,
-        forecast_version_id=version.id,
-        as_of_period=version.as_of_period,
-        row_version=f"Forecast:{version.id}",
-    )
-    copy_name = f"Forecast:{version.id}"
-    post_engine_ledger(
-        db,
-        organization_id,
-        copy_name,
-        tables_payload,
-        income_table="forecast_income_statement",
-        balance_table="forecast_balance_sheet",
-        cash_flow_table="forecast_cash_flow_statement",
-    )
-    write_version_gl_detail(db, organization_id, copy_name, tables_payload)
+    version.status = LOCKED_STATUS
     version.approved_at = datetime.now(timezone.utc)
     db.add(version)
     db.commit()
     db.refresh(version)
-    from app.services.reporting.outlook_cache import forget_outlook
-
-    forget_outlook(organization_id)
     return version
 
 
@@ -312,23 +340,34 @@ def delete_forecast_version(
     organization_id: uuid.UUID,
     version_id: uuid.UUID,
 ) -> str:
-    """Remove a saved forecast copy. The loaded warehouse book is left in place."""
+    """Remove a saved forecast and, when it was loaded, its warehouse copy.
+
+    The forecast in use stays, and so does one a closed month was finalized with: that month opens on it.
+    """
+    from app.services.close_context.close_plans import months_finalized_with
+    from app.services.reporting.outlook_cache import forget_outlook
+
     org, _user_id = require_org_promoter(db, organization_id)
     version = get_forecast_version(db, organization_id, version_id)
-    active = get_active_forecast_version(db, org)
-    if active is not None and active.id == version.id:
+    if reporting_forecast_version_id(db, org) == str(version.id):
         raise HTTPException(
             status_code=409,
             detail="This forecast is in use. The warehouse still reads it, so it stays.",
         )
-    if version.promoted_at is not None:
+    months = months_finalized_with(db, organization_id, str(version.id))
+    if months:
         raise HTTPException(
             status_code=409,
-            detail="This forecast is loaded into the warehouse. Reporting can still select it, so it stays.",
+            detail=f"{', '.join(months)} closed on this forecast and still opens on it, so it stays.",
         )
+    if is_locked(version) and not is_loaded(version):
+        raise HTTPException(status_code=409, detail="This forecast version is locked. Unlock it before deleting it.")
     name = version.version_name
+    # An older approval wrote a copy without a load, so the copy is cleared for a draft too.
+    remove_forecast_copy(db, organization_id, version.id)
     db.delete(version)
     db.commit()
+    forget_outlook(organization_id)
     return name
 
 

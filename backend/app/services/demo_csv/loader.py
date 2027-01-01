@@ -1512,6 +1512,35 @@ def promote_forecast_tables(
     return loaded
 
 
+def remove_forecast_copy(session: Session, organization_id: uuid.UUID, forecast_version_id: uuid.UUID) -> None:
+    """Delete one version's warehouse rows: its ledger copy and its rows in the forecast tables.
+
+    Every row carries the version's own id, so the original forecast and the other versions stay.
+    """
+    params = {
+        "organization_id": str(organization_id),
+        "version_id": str(forecast_version_id),
+        "copy_version": f"forecast:{forecast_version_id}".lower(),
+    }
+    for table_name in (*PROMOTABLE_FORECAST_TABLES, "gl_actuals"):
+        columns = _physical_column_types(session, table_name)
+        matches = []
+        if "forecast_version_id" in columns:
+            matches.append("cast(forecast_version_id as text) = :version_id")
+        if "version" in columns:
+            matches.append("lower(trim(cast(version as text))) = :copy_version")
+        if not matches or "organization_id" not in columns:
+            continue
+        used = {k: v for k, v in params.items() if k == "organization_id" or any(f":{k}" in m for m in matches)}
+        session.execute(
+            text(
+                f"delete from {_quote_ident(table_name)} "
+                f"where cast(organization_id as text) = :organization_id and ({' or '.join(matches)})"
+            ),
+            used,
+        )
+
+
 def promote_budget_tables(
     session: Session,
     organization_id: uuid.UUID,
