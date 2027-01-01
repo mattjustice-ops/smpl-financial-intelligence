@@ -5387,7 +5387,7 @@
     var compButtons = (book.comparisons || []).map(function (comp) {
       var on = comp.id === item.id;
       var disabled = comp.available === false;
-      var why = comp.id === "forecast" ? "No forecast version loaded" : "No data for this comparison";
+      var why = comp.id === "forecast" ? "No forecast version loaded" : comp.id === "budget" ? "No budget loaded" : "No data for this comparison";
       return '<button type="button" data-comp="' + esc(comp.id) + '"' + (disabled ? ' disabled title="' + esc(why) + '"' : "") + ' class="' + (on ? "on" : "") + '">' + esc(COMPACT[comp.id] || comp.label) + "</button>";
     }).join("");
     var viewButtons = VIEWS.map(function (pair) {

@@ -281,6 +281,19 @@ def test_missing_quarter_month_is_blank_not_zero() -> None:
     assert "no comparison" in revenue["commentary"].lower()
 
 
+def test_a_company_without_a_budget_has_no_budget_lines_to_review() -> None:
+    ts, history, bridges = _books()
+    ts["Budget"] = {"is": {}, "bs": {}, "cfs": {}}
+    package = build_statement_commentary(close="2026-06", ts=ts, history=history, labor_bridges=bridges)
+    for plan in ("budget", "forecast"):
+        comparison = _comparison(package, plan)
+        assert comparison["available"] is False
+        assert comparison["note"] == f"No {plan} for June 2026."
+        assert comparison["statements"] == []
+    assert not [key for key in missing_review_keys(package, {}) if key.startswith(("budget", "forecast"))]
+    assert _comparison(package, "mom")["available"] is True
+
+
 def test_broken_net_income_walk_does_not_claim_a_tie() -> None:
     ts, history, bridges = _books()
     ts["Actual"]["is"]["2026-06"]["net_income"] = 99

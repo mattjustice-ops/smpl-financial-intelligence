@@ -2095,7 +2095,7 @@
       ? "Finalized by " + (reviewer || "the reviewer") + (finalizedWhen && finalizedWhen !== "—" ? " · " + finalizedWhen : "")
       : "Not finalized";
     var closePlans = s.close_plans;
-    if (closePlans) finalizedDetail += " · " + closePlans.forecast_name + " · " + closePlans.budget_name;
+    if (closePlans) finalizedDetail += " · " + (closePlans.forecast_name || "No forecast") + " · " + (closePlans.budget_name || "No budget");
     return (
       '<div class="card-title" style="margin-bottom:12px">' +
       (global.SMPL_REPORTING_ENGINE ? "Finalize" : "Approval") +

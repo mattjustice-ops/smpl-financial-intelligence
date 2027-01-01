@@ -141,7 +141,7 @@ def quarter_label(period: str) -> str:
 def comparison_windows(close: str) -> list[tuple[str, list[str], list[str], str, bool]]:
     """Each discussion comparison: id, current periods, base periods, base scenario, account detail.
 
-    Forecast is included. The caller still omits its statements when no forecast is loaded.
+    Budget and forecast are included. The caller omits the statements of one that is not loaded.
     """
     prior = shift_month(close, -1)
     year_ago = shift_month(close, -12)
@@ -879,6 +879,22 @@ def _comparison_statements(
     return [income, balance, cash]
 
 
+def _plan_loaded(books: dict, scenario: str, close: str) -> bool:
+    return any(_row((books.get(scenario) or {}), statement, close) is not _ABSENT for statement in ("is", "bs", "cfs"))
+
+
+def _plan_not_loaded(plan: str, close: str) -> dict[str, Any]:
+    """A company can close without a budget or a forecast. That comparison has no lines to write or review."""
+    return {
+        "id": plan,
+        "label": comparison_label(plan, close),
+        "available": False,
+        "note": f"No {plan} for {month_label(close)}.",
+        "statements": [],
+        "overview": "",
+    }
+
+
 def build_statement_commentary(
     *,
     close: str,
@@ -893,6 +909,9 @@ def build_statement_commentary(
         if comparison_id == "forecast":
             continue
         label = comparison_label(comparison_id, close)
+        if comparison_id == "budget" and not _plan_loaded(books, "Budget", close):
+            comparisons.append(_plan_not_loaded("budget", close))
+            continue
         statements = _comparison_statements(
             comparison=comparison_id,
             ts=books,
@@ -913,11 +932,7 @@ def build_statement_commentary(
                 "overview": "\n\n".join(statement["paragraph"] for statement in statements if statement["paragraph"]),
             }
         )
-    forecast_ready = any(
-        _row((books.get("Forecast") or {}), statement, close) is not _ABSENT
-        for statement in ("is", "bs", "cfs")
-    )
-    if forecast_ready:
+    if _plan_loaded(books, "Forecast", close):
         statements = _comparison_statements(
             comparison="forecast",
             ts=books,
@@ -939,16 +954,7 @@ def build_statement_commentary(
             }
         )
     else:
-        comparisons.append(
-            {
-                "id": "forecast",
-                "label": comparison_label("forecast", close),
-                "available": False,
-                "note": f"No forecast for {month_label(close)}.",
-                "statements": [],
-                "overview": "",
-            }
-        )
+        comparisons.append(_plan_not_loaded("forecast", close))
     return {
         "close": close,
         "cutoff": REVIEW_CUTOFF,
