@@ -14,12 +14,12 @@ from app.services.warehouse.close_insight_packs import (
     _cohort_curves,
     _customer_behavior,
     _retention,
-    _revenue_type_elements,
+    _with_gl_revenue,
     build_and_store_insight_packs,
     money,
 )
 from app.services.warehouse.compile_customer_grain import money as grain_money
-from app.services.warehouse.compile_revenue_feeds import DEFAULT_RECURRING_RATE, _dec
+from app.services.warehouse.compile_schedules import _remove_billing_revenue_estimates
 from app.services.warehouse.event_labels import EventLabels
 
 
@@ -48,16 +48,6 @@ def test_young_churn_is_no_start_and_winback_restarts_latest_nb() -> None:
     assert winback.line == "winback"
     assert winback.first_mrr_period == period
     assert winback.age_months == 0
-
-
-def test_billing_bundle_split_uses_default_recurring_rate() -> None:
-    bundle = Decimal("1100.00")
-    rate = DEFAULT_RECURRING_RATE
-    sub = (bundle / (Decimal("1") + rate)).quantize(Decimal("0.01"))
-    rsvc = bundle - sub
-    assert sub == Decimal("1000.00")
-    assert rsvc == Decimal("100.00")
-    assert _dec("42") == Decimal("42")
 
 
 def test_insight_behavior_pack_shape_with_no_history() -> None:
@@ -178,29 +168,47 @@ def test_upgrade_and_uom_keys_remain_empty(monkeypatch) -> None:
     assert behavior["uom_intensity"] == {}
 
 
-def test_revenue_type_elements_honest_split(monkeypatch) -> None:
+def test_recognized_revenue_is_the_gl_even_when_an_older_pack_stored_billings() -> None:
+    stored = {
+        "arr_vs_revenue_deferred": {
+            "net_new_arr": 1_200_000.0,
+            "recognized_revenue": 8_063_148.28,
+            "asc606_elements": {"basis": "actual_revenue_recognition.revenue_type"},
+        },
+        "meta": {"period": "2026-08"},
+    }
+    bridge = _with_gl_revenue(stored, 7_650_062.98)["arr_vs_revenue_deferred"]
+    assert bridge["recognized_revenue"] == 7_650_062.98
+    assert bridge["arr_vs_recognized_gap"] == 100_000.0 - 7_650_062.98
+    assert "asc606_elements" not in bridge
+
+
+def test_recognized_revenue_is_blank_when_the_gl_has_no_month() -> None:
+    bridge = _with_gl_revenue({"arr_vs_revenue_deferred": {"net_new_arr": 1.0, "recognized_revenue": 5.0}}, None)
+    assert bridge["arr_vs_revenue_deferred"]["recognized_revenue"] is None
+    assert bridge["arr_vs_revenue_deferred"]["arr_vs_recognized_gap"] is None
+
+
+def test_build_removes_only_the_billing_estimates(monkeypatch) -> None:
+    ran: list[tuple[str, dict]] = []
+
     class _DB:
-        def execute(self, *_args, **_kwargs):
+        def execute(self, statement, params):
+            ran.append((str(statement), params))
+
             class _R:
-                def all(self):
-                    return [
-                        ("Subscription", Decimal("900"), 2),
-                        ("Implementation & Onboarding", Decimal("100"), 1),
-                    ]
+                rowcount = 2
 
             return _R()
 
-    monkeypatch.setattr(
-        "app.services.warehouse.close_insight_packs.table_exists",
-        lambda *_a, **_k: True,
-    )
-    monkeypatch.setattr(
-        "app.services.warehouse.close_insight_packs._table_columns",
-        lambda *_a, **_k: {"recognized_revenue", "revenue_type"},
-    )
-    elements = _revenue_type_elements(_DB(), "org", "2026-07")
-    assert elements["by_revenue_type"]["Subscription"] == 900.0
-    assert "not ASC 606 SSP" in elements["note"]
+    monkeypatch.setattr("app.services.warehouse.compile_schedules.table_exists", lambda *_a, **_k: True)
+    assert _remove_billing_revenue_estimates(_DB(), "org") is True
+    assert all(sql.startswith("delete from ") and "source_filename like :name" in sql for sql, _ in ran)
+    assert {params["name"] for _, params in ran} == {
+        "compiled:billing_recognition:%",
+        "compiled:billing_rsvc:%",
+        "compiled:billing_impl:%",
+    }
 
 
 def test_build_insight_packs_returns_all_six_keys(monkeypatch) -> None:
@@ -239,7 +247,7 @@ def test_build_insight_packs_returns_all_six_keys(monkeypatch) -> None:
     assert packs["retention"]["cohort_curves"] == {}
     assert packs["customer_behavior"]["upgrade_subtype_mix"] == {}
     assert packs["customer_behavior"]["uom_intensity"] == {}
-    assert packs["arr_vs_revenue_deferred"]["asc606_elements"] == {}
+    assert packs["arr_vs_revenue_deferred"]["recognized_revenue"] is None
 
 
 def test_event_labels_map_opportunity_words() -> None:
@@ -259,6 +267,7 @@ def test_stored_commentary_cash_is_replaced_by_the_gl_walk(monkeypatch) -> None:
     from app.services.warehouse import close_insight_packs as packs_mod
 
     old = {"billings_cash": {"billings_by_cadence": {"annual": 5.0}, "collections": 11728852.36, "bridge_check": -710821.94}}
+    monkeypatch.setattr("app.services.warehouse.close_insight_packs._gl_revenue_by_period", lambda *_a: {})
     monkeypatch.setattr(packs_mod, "_stored_packs", lambda _db, _org, period: old if period != "2026-07" else None)
     monkeypatch.setattr(
         packs_mod,

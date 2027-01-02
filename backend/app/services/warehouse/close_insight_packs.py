@@ -78,11 +78,12 @@ def build_and_store_insight_packs(
         "schema_version": 1,
     }
     _store_packs(db, org, period, packs)
+    packs = _with_gl_revenue(packs, _gl_revenue_by_period(db, organization_id).get(period[:7]))
     return _with_gl_cash(packs, _gl_cash_by_period(db, organization_id).get(period[:7]))
 
 
 def load_insight_packs(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, Any] | None:
-    """One month's stored pack, with cash read from the GL walk."""
+    """One month's stored pack, with cash and recognized revenue read from the GL."""
     return load_insight_packs_by_period(db, organization_id, [period]).get(period)
 
 
@@ -115,7 +116,7 @@ def _stored_packs(db: Session, organization_id: uuid.UUID, period: str) -> dict[
 def stored_packs_by_period(
     db: Session, organization_id: uuid.UUID, periods: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """Packs as Table Update stored them. They hold no cash."""
+    """Packs as Table Update stored them. They hold no cash and no recognized revenue."""
     found = {period: _stored_packs(db, organization_id, period) for period in periods}
     return {period: packs for period, packs in found.items() if packs}
 
@@ -123,12 +124,16 @@ def stored_packs_by_period(
 def load_insight_packs_by_period(
     db: Session, organization_id: uuid.UUID, periods: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """Stored packs with each month's cash read from the GL walk."""
+    """Stored packs with each month's cash and recognized revenue read from the GL."""
     out = stored_packs_by_period(db, organization_id, periods)
     if not out:
         return out
     walk = _gl_cash_by_period(db, organization_id)
-    return {period: _with_gl_cash(packs, walk.get(period[:7])) for period, packs in out.items()}
+    revenue = _gl_revenue_by_period(db, organization_id)
+    return {
+        period: _with_gl_cash(_with_gl_revenue(packs, revenue.get(period[:7])), walk.get(period[:7]))
+        for period, packs in out.items()
+    }
 
 
 def _store_packs(db: Session, org: str, period: str, packs: dict[str, Any]) -> bool:
@@ -230,7 +235,6 @@ def _arr_vs_revenue_deferred(
     db: Session, org: str, period: str, deferred: dict[str, float] | None
 ) -> dict[str, Any]:
     waterfall = _waterfall_row(db, org, period)
-    recognized = _recognized_total(db, org, period)
     net_new = None
     if waterfall:
         net_new = money(
@@ -243,19 +247,32 @@ def _arr_vs_revenue_deferred(
     dr = deferred or _read_deferred(db, org, period) or {}
     return {
         "net_new_arr": net_new,
-        "recognized_revenue": money(recognized) if recognized is not None else None,
         "deferred_beginning": money(dr.get("beginning")),
         "deferred_billings": money(dr.get("billings")),
         "deferred_recognized": money(dr.get("recognized")),
         "deferred_ending": money(dr.get("ending")),
-        "arr_vs_recognized_gap": (
-            None
-            if net_new is None or recognized is None
-            else money(Decimal(str(net_new)) / 12 - recognized)
-        ),
-        # Honest naming: revenue-type split only — not ASC 606 SSP / PO allocation.
-        "asc606_elements": _revenue_type_elements(db, org, period),
     }
+
+
+def _gl_revenue_by_period(db: Session, organization_id: uuid.UUID) -> dict[str, float]:
+    """Revenue on the income statement, which is the GL."""
+    if not table_exists(db, "gl_actuals"):
+        return {}
+    from app.services.reporting.gl_income_statement import gl_income_statement_by_period
+
+    rows = gl_income_statement_by_period(db, organization_id, "actual")
+    return {period: row["revenue"] for period, row in rows.items() if row.get("revenue") is not None}
+
+
+def _with_gl_revenue(packs: dict[str, Any], revenue: float | None) -> dict[str, Any]:
+    """Put the month's GL revenue on the pack. An earlier stored amount is replaced, and a month with no GL stays blank."""
+    bridge = {key: value for key, value in (packs.get("arr_vs_revenue_deferred") or {}).items() if key != "asc606_elements"}
+    net_new = bridge.get("net_new_arr")
+    bridge["recognized_revenue"] = money(revenue)
+    bridge["arr_vs_recognized_gap"] = (
+        None if net_new is None or revenue is None else money(Decimal(str(net_new)) / 12 - _dec(revenue))
+    )
+    return {**packs, "arr_vs_revenue_deferred": bridge}
 
 
 def _billings_cash(db: Session, org: str, period: str) -> dict[str, Any]:
@@ -444,37 +461,6 @@ def _cohort_curves(db: Session, org: str, period: str) -> dict[str, Any]:
     return {"as_of_period": period, "vintages": vintages}
 
 
-def _revenue_type_elements(db: Session, org: str, period: str) -> dict[str, Any]:
-    """Sum recognized revenue by ``revenue_type`` — not true ASC 606 SSP."""
-    if not table_exists(db, "actual_revenue_recognition"):
-        return {}
-    columns = _table_columns(db, "actual_revenue_recognition")
-    if "recognized_revenue" not in columns or "revenue_type" not in columns:
-        return {}
-    rows = db.execute(
-        text(
-            """
-            select coalesce(nullif(trim(cast(revenue_type as text)), ''), 'unspecified') as revenue_type,
-                   sum(cast(recognized_revenue as numeric)) as tot,
-                   count(*) as n
-            from actual_revenue_recognition
-            where organization_id = :org and left(cast(period as text), 7) = :period
-            group by 1
-            having count(*) > 0
-            """
-        ),
-        {"org": org, "period": period},
-    ).all()
-    if not rows:
-        return {}
-    by_type = {str(rtype): money(_dec(tot)) for rtype, tot, _n in rows}
-    return {
-        "by_revenue_type": by_type,
-        "basis": "actual_revenue_recognition.revenue_type",
-        "note": "Revenue-type split only; not ASC 606 SSP or performance-obligation allocation.",
-    }
-
-
 def _history_rows(db: Session, org: str, period: str) -> list[dict[str, Any]]:
     if not table_exists(db, "actual_customer_arr_history"):
         return []
@@ -544,24 +530,6 @@ def _waterfall_row(db: Session, org: str, period: str) -> dict[str, Any] | None:
         {"org": org, "period": period},
     ).mappings().first()
     return dict(found) if found else None
-
-
-def _recognized_total(db: Session, org: str, period: str) -> Decimal | None:
-    if not table_exists(db, "actual_revenue_recognition"):
-        return None
-    found = db.execute(
-        text(
-            """
-            select coalesce(sum(cast(recognized_revenue as numeric)), 0), count(*)
-            from actual_revenue_recognition
-            where organization_id = :org and left(cast(period as text), 7) = :period
-            """
-        ),
-        {"org": org, "period": period},
-    ).first()
-    if not found or int(found[1] or 0) == 0:
-        return None
-    return _dec(found[0])
 
 
 def _read_deferred(db: Session, org: str, period: str) -> dict[str, float] | None:

@@ -20,10 +20,8 @@ pipeline waterfall rows, which are always compiled (never a customer upload).
 
 from __future__ import annotations
 
-import calendar
 import logging
 import uuid
-from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
@@ -401,10 +399,9 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
 
     wrote = _compile_pipeline_waterfall(db, org, period) or wrote
 
-    # Customer-grain history + billing-derived recognition feeds when not uploaded.
+    # Customer-grain history. Revenue is the GL: nothing here makes recognized revenue from billings.
     try:
         from app.services.warehouse.compile_customer_grain import compile_customer_arr_history
-        from app.services.warehouse.compile_revenue_feeds import compile_revenue_feeds
 
         wrote = (
             compile_customer_arr_history(
@@ -417,17 +414,9 @@ def _compile(db: Session, organization_id: uuid.UUID, period: str) -> dict[str, 
             )
             or wrote
         )
-        wrote = (
-            compile_revenue_feeds(
-                db,
-                organization_id,
-                period,
-                subscriptions=_subscriptions(db, org, period),
-            )
-            or wrote
-        )
+        wrote = _remove_billing_revenue_estimates(db, org) or wrote
     except Exception:
-        logger.exception("customer grain / revenue feeds were not compiled for %s", period)
+        logger.exception("customer grain was not compiled for %s", period)
 
     try:
         from app.services.warehouse.compile_flux_events import compile_close_flux_events
@@ -764,63 +753,6 @@ def _contracts(db: Session, org: str) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def _subscriptions(db: Session, org: str, period: str) -> list[dict[str, Any]]:
-    year_text, month_text = period.split("-", 1)
-    year, month = int(year_text), int(month_text)
-    start = date(year, month, 1).isoformat()
-    end = date(year, month, calendar.monthrange(year, month)[1]).isoformat()
-    if table_exists(db, "actual_subscriptions"):
-        columns = {
-            str(name)
-            for (name,) in db.execute(
-                text(
-                    """
-                    select column_name
-                    from information_schema.columns
-                    where table_schema = 'public' and table_name = 'actual_subscriptions'
-                    """
-                )
-            ).all()
-        }
-        status_sql = ", status" if "status" in columns else ""
-        mrr_sql = ", current_mrr" if "current_mrr" in columns else ""
-        rows = db.execute(
-            text(
-                f"""
-                select customer_id,
-                       contract_start_date as start_date,
-                       contract_end_date as end_date,
-                       current_arr
-                       {mrr_sql}
-                       {status_sql}
-                from actual_subscriptions
-                where organization_id = :org
-                  and contract_start_date <= :end
-                  and (contract_end_date is null or contract_end_date = '' or contract_end_date >= :start)
-                """
-            ),
-            {"org": org, "start": start, "end": end},
-        ).mappings()
-        found = [dict(row) for row in rows]
-        if found:
-            return found
-    if not table_exists(db, "subscriptions"):
-        return []
-    rows = db.execute(
-        text(
-            """
-            select customer_id, start_date, end_date, current_arr
-            from subscriptions
-            where organization_id = :org
-              and start_date <= :end
-              and (end_date is null or end_date >= :start)
-            """
-        ),
-        {"org": org, "start": start, "end": end},
-    ).mappings()
-    return [dict(row) for row in rows]
-
-
 def _history(db: Session, org: str, period: str) -> list[dict[str, Any]]:
     if not table_exists(db, "actual_customer_arr_history"):
         return []
@@ -854,6 +786,28 @@ def _prior_ending(db: Session, org: str, period: str) -> Decimal | None:
     if found is None or found[0] in (None, ""):
         return None
     return _dec(found[0])
+
+
+# Revenue by customer that an earlier Build estimated from the billing schedule.
+_BILLING_REVENUE_ESTIMATES = {
+    "actual_revenue_recognition": "compiled:billing_recognition:%",
+    "actual_recurring_services_schedule": "compiled:billing_rsvc:%",
+    "actual_implementation_schedule": "compiled:billing_impl:%",
+}
+
+
+def _remove_billing_revenue_estimates(db: Session, org: str) -> bool:
+    """Delete the estimates an earlier Build wrote. A file the customer loaded is never touched."""
+    removed = 0
+    for table, name in _BILLING_REVENUE_ESTIMATES.items():
+        if not table_exists(db, table):
+            continue
+        found = db.execute(
+            text(f'delete from "{table}" where organization_id = :org and source_filename like :name'),
+            {"org": org, "name": name},
+        )
+        removed += int(getattr(found, "rowcount", 0) or 0)
+    return removed > 0
 
 
 def _billings(db: Session, org: str, period: str) -> Decimal | None:
