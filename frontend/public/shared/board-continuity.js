@@ -824,7 +824,7 @@
   var IMPORT_DOMAINS = [
     { id: "erp_gl", label: "ERP / General ledger", description: "Actual GL, income statement, balance sheet, cash flow", entity_types: ["gl_actuals", "forecast_gl_detail", "forecast_income_statement", "forecast_balance_sheet", "forecast_cash_flow_statement"], typical_systems: ["Campfire", "Rillet", "NetSuite", "QuickBooks", "Xero", "Sage"] },
     { id: "crm", label: "CRM / Pipeline", description: "Opportunities, closed-won, bookings", entity_types: ["opportunities", "forecast_opportunities", "forecast_bookings_summary", "forecast_marketing_pipeline"], typical_systems: ["Salesforce", "HubSpot"] },
-    { id: "billing_arr", label: "Billing / ARR", description: "MRR waterfall, subscriptions, invoices, deferred revenue", entity_types: ["mrr_waterfall", "forecast_mrr_waterfall", "subscriptions", "invoices", "payments", "forecast_deferred_revenue_waterfall", "forecast_revenue_schedule", "customers"], typical_systems: ["Campfire", "Rillet", "Stripe", "Chargebee", "Maxio", "Salesforce CPQ"] },
+    { id: "billing_arr", label: "Billing / ARR", description: "MRR waterfall, subscriptions, invoices, deferred revenue", entity_types: ["mrr_waterfall", "forecast_mrr_waterfall", "subscriptions", "invoices", "payments", "forecast_deferred_revenue_waterfall", "forecast_revenue_schedule", "customers"], typical_systems: ["Campfire", "Rillet", "Tabs", "Stripe", "Chargebee", "Maxio", "Salesforce CPQ"] },
     { id: "cash", label: "Cash / Treasury", description: "Collections and cash-true bridge inputs (vendor payments, payroll, commission payouts)", entity_types: ["forecast_cash_collections", "forecast_working_capital_metrics"], typical_systems: ["Treasury system", "Bank CSV via API", "AP payments", "Payroll"] },
     { id: "workforce", label: "Workforce / HRIS", description: "Headcount plan and workforce feeds", entity_types: ["headcount_plan", "forecast_headcount_plan", "workforce_employees", "workforce_open_requisitions", "workforce_hiring_ramp_assumptions", "workforce_compensation_bands", "workforce_department_allocation_rules"], typical_systems: ["BambooHR", "Workday", "ADP"] },
   ];
@@ -843,6 +843,7 @@
   var SYSTEM_DATASETS = {
     Campfire: ["General ledger", "Customers", "Invoices", "Subscriptions", "Payments"],
     Rillet: ["General ledger", "Customers", "Invoices", "Subscriptions", "Payments"],
+    Tabs: ["Customers", "Contract items", "Invoices", "Payments", "Revenue by item"],
     NetSuite: ["General ledger", "Invoices", "Customers", "Vendors", "Bills", "Fixed assets"],
     QuickBooks: ["General ledger", "Invoices", "Customers", "Vendors", "Bills"],
     Xero: ["General ledger", "Invoices", "Customers", "Vendors", "Bills"],
@@ -906,6 +907,8 @@
     Invoices: "billing_arr",
     Customers: "billing_arr",
     Subscriptions: "billing_arr",
+    "Contract items": "billing_arr",
+    "Revenue by item": "billing_arr",
     Payments: "billing_arr",
     Contracts: "billing_arr",
     Opportunities: "crm",
@@ -1681,6 +1684,8 @@
       '<div class="ve-check-meta">Choose the system, then the dataset that system owns for this customer. One dataset is one load.</div>' +
       (sourceSystem === "Campfire" || sourceSystem === "Rillet"
         ? '<div class="ve-check-meta" style="margin-top:8px">' + esc(sourceSystem) + " loads into the " + esc(sourceSystem) + " company. Open that company to review the general ledger, including accruals. Remove deletes that name there.</div>"
+        : sourceSystem === "Tabs"
+        ? '<div class="ve-check-meta" style="margin-top:8px">Tabs loads into the Tabs company. Contract items and revenue by item keep the customer and the item, and are checked against the ARR and revenue reports in Tabs. Tabs is not a general ledger. Remove deletes that name only.</div>'
         : "") +
       '<div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:10px">' +
       '<label class="ve-check-meta">Period<input id="vePushPeriod" type="month" class="ve-map-sel" style="display:block;margin-top:4px" value="' + esc(month) + '"></label>' +
@@ -2489,7 +2494,7 @@
             return;
           }
           st.importPeriod = month;
-          if (sourceSystem === "Campfire" || sourceSystem === "Rillet") {
+          if (sourceSystem === "Campfire" || sourceSystem === "Rillet" || sourceSystem === "Tabs") {
             var sandboxLabel = sourceSystem;
             st.importBusy = true;
             st.importNote = { ok: "wait", text: "Reading " + dataset + " for " + month + " from " + sourceSystem + "…" };

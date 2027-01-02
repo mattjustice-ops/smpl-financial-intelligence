@@ -1,6 +1,6 @@
 """One source system is one customer company.
 
-Campfire and Rillet each get their own company so a signed-in user can open
+Campfire, Rillet, and Tabs each get their own company so a signed-in user can open
 that profile and review the loaded books. Loads never write the board company.
 """
 

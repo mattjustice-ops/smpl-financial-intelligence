@@ -87,6 +87,17 @@ def remove_load(
             )
             forget_outlook()
             return removed
+        if system == "Tabs":
+            from app.services.tabs.sandbox_import import remove_sandbox_load as remove_tabs_load
+
+            removed = remove_tabs_load(
+                db,
+                dataset=body.dataset,
+                as_of_period=body.as_of_period,
+                scope="name",
+            )
+            forget_outlook()
+            return removed
         if system == "CSV":
             removed = remove_csv_load(
                 db,
