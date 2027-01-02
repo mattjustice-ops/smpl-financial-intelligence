@@ -448,7 +448,7 @@ def list_period_loads(db: Session, organization_id: uuid.UUID, as_of_period: str
     _month_bounds(period)
     names = _count_names(db, organization_id, period)
     receipts = _receipt_counts(db, organization_id, period)
-    for slug, prefix in (("campfire-sandbox", "Campfire · "), ("rillet-sandbox", "Rillet · ")):
+    for slug, prefix in (("campfire-sandbox", "Campfire · "), ("rillet-sandbox", "Rillet · "), ("tabs-sandbox", "Tabs · ")):
         sandbox = db.scalars(select(Organization).where(Organization.slug == slug)).first()
         if sandbox is None or sandbox.id == organization_id:
             continue

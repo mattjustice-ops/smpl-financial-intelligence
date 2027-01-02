@@ -37,6 +37,7 @@ from app.api.ops_routes import ops_router
 from app.api.usage_routes import usage_router
 from app.api.campfire_routes import campfire_router
 from app.api.rillet_routes import rillet_router
+from app.api.tabs_routes import tabs_router
 from app.api.ingest_routes import ingest_router
 from app.api.close_workflow_routes import close_workflow_router
 from app.api.workspace_routes import workspace_router
@@ -190,6 +191,7 @@ app.include_router(workspace_router, prefix="/api/v1")
 app.include_router(ingest_router, prefix="/api/v1")
 app.include_router(campfire_router, prefix="/api/v1")
 app.include_router(rillet_router, prefix="/api/v1")
+app.include_router(tabs_router, prefix="/api/v1")
 app.include_router(close_workflow_router, prefix="/api/v1")
 app.include_router(validation_engine_router, prefix="/api/v1")
 app.include_router(workforce_router, prefix="/api/v1")
